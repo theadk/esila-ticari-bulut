@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Plus, QrCode, Search, Filter, Package, Edit2, Trash2, X, Save, Upload, Download, Printer, TrendingUp, Mic, MicOff, Camera, CheckCircle } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Product, Warehouse, Category, Brand } from '../types';
-import { api } from '../lib/api';
+import { api, getCachedApiArray } from '../lib/api';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
 import { Pagination } from '../components/Pagination';
@@ -90,7 +90,7 @@ const resizeImage = (file: File): Promise<string> => {
 
 export const Urunler: React.FC = () => {
   const store = useAppStore();
-  const currentUser = store.users.find(u => u.id === localStorage.getItem('esila_user_id')) || store.users[0];
+  const currentUser = store.users.find(u => String(u.id) === String(localStorage.getItem('esila_user_id'))) || store.users[0];
   const canView = hasPermission(currentUser, 'urunler', 'view');
   const canCreate = hasPermission(currentUser, 'urunler', 'create');
   const canEdit = hasPermission(currentUser, 'urunler', 'edit');
@@ -108,10 +108,10 @@ export const Urunler: React.FC = () => {
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [activeScannerTarget, setActiveScannerTarget] = useState<'search' | 'form'>('search');
-  const [products, setProducts] = useState<Product[]>([]);
-  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [brands, setBrands] = useState<Brand[]>([]);
+  const [products, setProducts] = useState<Product[]>(() => store.products?.length ? store.products : (getCachedApiArray<Product>('/api/products') || []));
+  const [warehouses, setWarehouses] = useState<Warehouse[]>(() => store.warehouses?.length ? store.warehouses : (getCachedApiArray<Warehouse>('/api/warehouses') || []));
+  const [categories, setCategories] = useState<Category[]>(() => getCachedApiArray<Category>('/api/categories') || []);
+  const [brands, setBrands] = useState<Brand[]>(() => getCachedApiArray<Brand>('/api/brands') || []);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState<Product>(INITIAL_FORM);
   const [isEditing, setIsEditing] = useState(false);
@@ -256,12 +256,25 @@ export const Urunler: React.FC = () => {
   const [quickStockWarehouse, setQuickStockWarehouse] = useState<string>('');
   const [quickStockQuantity, setQuickStockQuantity] = useState<number | ''>('');
 
+  useEffect(() => {
+    if (store.products && store.products.length > 0 && products.length === 0) {
+      setProducts(store.products);
+    }
+  }, [store.products]);
+
+  useEffect(() => {
+    if (store.warehouses && store.warehouses.length > 0 && warehouses.length === 0) {
+      setWarehouses(store.warehouses);
+    }
+  }, [store.warehouses]);
+
   const loadData = async () => {
     try {
       const [prds, whs, cats, brs] = await Promise.all([api.getProducts(), api.getWarehouses(), api.getCategories(), api.getBrands()]);
       setProducts(prds);
-      if (store.setProducts) store.setProducts(prds);
+      store.hydrateProducts(prds);
       setWarehouses(whs);
+      store.hydrateWarehouses(whs);
       setCategories(cats);
       setBrands(brs);
     } catch (error) {
@@ -751,7 +764,7 @@ export const Urunler: React.FC = () => {
       
       const newProducts = products.map(p => p.id === updatedProduct.id ? updatedProduct : p);
       setProducts(newProducts);
-      if (store.setProducts) store.setProducts(newProducts);
+      store.hydrateProducts(newProducts);
       
       setQuickStockQuery('');
       setQuickStockProduct(null);
@@ -846,17 +859,15 @@ export const Urunler: React.FC = () => {
         await api.deleteProduct(deleteData.id);
         const updated = products.filter(p => p.id !== deleteData.id);
         setProducts(updated);
-        if (store.setProducts) store.setProducts(updated);
+        store.hydrateProducts(updated);
       } else if (deleteData.type === 'category') {
         await api.deleteCategory(deleteData.id);
         const updated = categories.filter(c => c.id !== deleteData.id);
         setCategories(updated);
-        if (store.setCategories) store.setCategories(updated);
       } else if (deleteData.type === 'brand') {
         await api.deleteBrand(deleteData.id);
         const updated = brands.filter(b => b.id !== deleteData.id);
         setBrands(updated);
-        if (store.setBrands) store.setBrands(updated);
       }
       toast.success(`${deleteData.type === 'product' ? 'Ürün' : deleteData.type === 'category' ? 'Kategori' : 'Marka'} başarıyla silindi.`);
       setDeleteData(null);
@@ -1090,7 +1101,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                       }
                       const updated = products.filter(p => !selectedProductIds.includes(p.id));
                       setProducts(updated);
-                      if (store.setProducts) store.setProducts(updated);
+                      store.hydrateProducts(updated);
                       setSelectedProductIds([]);
                       toast.success(`${selectedProductIds.length} ürün başarıyla silindi.`);
                     } catch (err) {

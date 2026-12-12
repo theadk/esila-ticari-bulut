@@ -171,7 +171,26 @@
       "vkn": "1111111111"
     }
   ],
-  "email_logs": [],
+  "email_logs": [
+    {
+      "id": "1797102321679dahz2ec",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-12T19:05:21.679Z"
+    },
+    {
+      "id": "179710266447596kqj",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-12T19:11:04.475Z"
+    }
+  ],
   "reminder_notes": [],
   "job_applications": [],
   "notifications": [

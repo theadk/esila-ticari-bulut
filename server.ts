@@ -41,6 +41,28 @@ import { sendMail, notifyAdminDbDisconnect, getDbAlertStatus, getAdminNotificati
 import { startMailScheduler } from "./server/mailScheduler.js";
 import { startBackupScheduler } from "./server/backupScheduler.js";
 import {
+  buildUblTrInvoiceXml,
+  testKolayConnection,
+  checkTaxpayerOnKolay,
+  sendDocumentToKolay,
+  queryDocumentStatusFromKolay,
+  queryDocumentsByDateRange,
+  cancelDocumentOnKolay,
+  sendApplicationResponseOnKolay,
+  generateUuidV4,
+  type KolayCredentials,
+} from "./server/kolayEntegrasyon.js";
+import {
+  listQueueJobs,
+  enqueueInvoices,
+  enqueueAllDraftsForTenant,
+  retryFailedJobs,
+  removeQueueJob,
+  clearCompletedJobs,
+  processDueQueueJobs,
+  startInvoiceQueueWorker,
+} from "./server/invoiceQueue.js";
+import {
   getFallbackTable,
   insertFallbackRow,
   updateFallbackRow,
@@ -983,204 +1005,602 @@ async function startServer() {
     }
   });
 
-  app.post("/api/earsiv/send", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
-    try {
-      const { username, password, invoice } = req.body;
-      // invoice object contains: documentUUID, xmlContent, destinationUrn, documentId, documentDate
+  async function resolveTenantKolayContext(req: express.Request): Promise<{
+    vkn: string;
+    settings: Record<string, any>;
+    creds: KolayCredentials;
+  }> {
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+    let settings: Record<string, any> = {};
 
-      if (!invoice || (!invoice.xmlContent && !invoice.documentUUID)) {
+    try {
+      const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      if (isMySQL) {
+        const pool = getPool();
+        const [rows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ? LIMIT 1", [vkn]);
+        if (Array.isArray(rows) && rows.length > 0) settings = rows[0];
+      } else {
+        const rows = getFallbackTable("settings", vkn);
+        if (Array.isArray(rows) && rows.length > 0) settings = rows[0];
+      }
+    } catch {
+      const rows = getFallbackTable("settings", vkn);
+      if (Array.isArray(rows) && rows.length > 0) settings = rows[0];
+    }
+
+    const body = req.body || {};
+    const username = String(body.username || settings.efatura_username || "").trim();
+    const password = String(body.password || settings.efatura_password || "").trim();
+    const apiKey = String(body.apiKey || settings.efatura_apikey || "").trim();
+
+    return {
+      vkn,
+      settings,
+      creds: { username, password, apiKey },
+    };
+  }
+
+  // 1. KolayEntegrasyon Connection, Credit & Alias Test
+  app.post("/api/kolayentegrasyon/test-connection", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
         return res.status(400).json({
           success: false,
-          error: "Gönderilecek fatura verisi hatalı.",
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Lütfen Ayarlar > E-Fatura bölümünden bilgilerinizi girin.",
         });
       }
+      const targetVkn = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await testKolayConnection(creds, targetVkn);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
 
-      // 1. Generate InputDocumentList xml string with XML/CDATA injection escaping
-      const safeXmlContent = String(invoice.xmlContent || "").replace(/\]\]>/g, "]]&gt;");
-      const soapEnvelopes = `
-            <inputDocumentList>
-                <documentUUID>${escapeXml(invoice.documentUUID)}</documentUUID>
-                <xmlContent><![CDATA[${safeXmlContent}]]></xmlContent>
-                <sourceUrn></sourceUrn>
-                <destinationUrn>${escapeXml(invoice.destinationUrn || "")}</destinationUrn>
-                <localId>${escapeXml(invoice.documentId)}</localId>
-                <documentDate>${escapeXml(invoice.documentDate)}</documentDate>
-                <documentId>${escapeXml(invoice.documentId)}</documentId>
-            </inputDocumentList>
-        `;
-
-      // 2. Wrap in SOAP Envelope
-      const soapBody = `<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ear="http://earsiv.kolayentegrasyon.net/">
-   <soapenv:Header/>
-   <soapenv:Body>
-      <ear:sendInvoice>
-         ${soapEnvelopes}
-      </ear:sendInvoice>
-   </soapenv:Body>
-</soapenv:Envelope>`;
-
-      // 3. Send via Fetch
-      let fetchResponse;
-      try {
-        fetchResponse = await fetch(
-          "https://servis.kolayentegrasyon.net/EArchiveInvoiceService/EArchiveInvoiceWS",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "text/xml;charset=UTF-8",
-              Username: username || "",
-              Password: password || "",
-            },
-            body: soapBody,
-          },
-        );
-      } catch (ferr) {
-        console.error("KolayEntegrasyon Fetch Hatası:", ferr);
-        return res.status(500).json({
+  // 2. KolayEntegrasyon GİB Taxpayer (Mükellef) & PK Alias Lookup
+  app.post("/api/kolayentegrasyon/check-taxpayer", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
           success: false,
-          error: "Servise bağlanılamadı. İnternet bağlantınızı kontrol edin.",
+          error: "Esila Efatura kullanıcı adı ve şifresi tanımlı değil.",
+        });
+      }
+      const taxNumber = String(req.body?.vkn || req.body?.taxNumber || "").replace(/\D/g, "");
+      const result = await checkTaxpayerOnKolay(creds, taxNumber);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 3. Unified Full E-Fatura & E-Arşiv Send (Real UBL-TR 1.2 XML + Auto Taxpayer Detection + SOAP 1.2)
+  app.post("/api/kolayentegrasyon/send", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura Entegrasyon sekmesinden tanımlayınız.",
         });
       }
 
-      const textResponse = await fetchResponse.text();
+      const {
+        invoice = {},
+        customer = {},
+        items = [],
+        channel: requestedChannel,
+        autoDetectChannel = true,
+        saveAsDraft = false,
+      } = req.body || {};
 
-      let success = false;
-      let errorMessage = "Bilinmeyen Hata";
+      const customerTaxNumber = String(customer.taxNumber || customer.tcNo || invoice.customerTaxNumber || "").replace(/\D/g, "");
+      let channel: "E-Fatura" | "E-Arşiv" =
+        requestedChannel === "E-Fatura" || requestedChannel === "e-Fatura"
+          ? "E-Fatura"
+          : requestedChannel === "E-Arşiv" || requestedChannel === "e-Arşiv Fatura" || requestedChannel === "E-Arşiv Fatura"
+            ? "E-Arşiv"
+            : invoice.type === "E-Fatura" || invoice.type === "e-Fatura"
+              ? "E-Fatura"
+              : "E-Arşiv";
 
-      if (
-        textResponse.includes("<code") ||
-        textResponse.includes("Explanation")
-      ) {
-        // Check for success code 0
-        if (textResponse.includes("<code>0</code>")) {
-          success = true;
-        } else {
-          // Try to extract explanation
-          const msgMatch = textResponse.match(
-            /<explanation>(.*?)<\/explanation>/,
-          );
-          if (msgMatch && msgMatch[1]) {
-            errorMessage = msgMatch[1];
-          } else if (fetchResponse.status === 500) {
-            errorMessage =
-              "Yetkisiz Kullanıcı veya Hatalı Giriş (" +
-              fetchResponse.status +
-              ")";
+      let destinationUrn = String(invoice.destinationUrn || customer.pkAlias || "").trim();
+
+      // Auto-detect e-Fatura taxpayer & PK alias via KolayEntegrasyon when VKN/TCKN is present
+      if (autoDetectChannel && (customerTaxNumber.length === 10 || customerTaxNumber.length === 11)) {
+        const taxpayerCheck = await checkTaxpayerOnKolay(creds, customerTaxNumber);
+        if (taxpayerCheck.success) {
+          channel = taxpayerCheck.isEFaturaUser ? "E-Fatura" : "E-Arşiv";
+          if (taxpayerCheck.isEFaturaUser && !destinationUrn && taxpayerCheck.defaultPkAlias) {
+            destinationUrn = taxpayerCheck.defaultPkAlias;
           }
         }
       }
 
-      res.json({
-        success,
-        responseText: textResponse,
-        error: success ? undefined : errorMessage,
+      const isEArchive = channel === "E-Arşiv";
+      const sourceUrn = String(invoice.sourceUrn || settings.efatura_gb_alias || "").trim();
+      const autoNumber = settings.efatura_auto_number !== false;
+      const prefix = isEArchive
+        ? String(settings.prefix_earsiv || "EAR").trim()
+        : String(settings.prefix_efatura || "ESL").trim();
+
+      let xmlContent = String(invoice.xmlContent || "").trim();
+      let documentUUID = String(invoice.uuid || invoice.documentUUID || "").trim();
+      if (!/^[0-9a-f-]{36}$/i.test(documentUUID)) {
+        documentUUID = generateUuidV4();
+      }
+      const rawDate = invoice.date ? new Date(invoice.date) : new Date();
+      const issueDate = !isNaN(rawDate.getTime())
+        ? rawDate.toISOString().slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+
+      // Build valid GİB UBL-TR 1.2 XML unless caller already supplied real <Invoice XML
+      if (!xmlContent.includes("<Invoice")) {
+        const normalizedLines = Array.isArray(items) && items.length > 0
+          ? items.map((it: any) => ({
+              name: String(it.productName || it.name || "Ürün / Hizmet"),
+              code: String(it.code || it.sku || ""),
+              quantity: Number(it.quantity) || 1,
+              unit: String(it.unit || "Adet"),
+              unitPrice: Number(it.price ?? it.unitPrice ?? 0),
+              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : 20,
+              discountRate: Number(it.discount) || 0,
+              exceptionCode: it.exceptionCode || invoice.exceptionCode,
+            }))
+          : [
+              {
+                name: "Muhtelif Ürün / Hizmet Satışı",
+                quantity: 1,
+                unit: "Adet",
+                unitPrice: Number(invoice.total || invoice.amount || 0),
+                taxRate: 20,
+                exceptionCode: invoice.exceptionCode,
+              },
+            ];
+
+        const built = buildUblTrInvoiceXml({
+          uuid: documentUUID,
+          documentId: autoNumber ? "" : String(invoice.id || ""),
+          issueDate,
+          profileId: isEArchive ? "EARSIVFATURA" : (invoice.scenario || "TEMELFATURA"),
+          invoiceTypeCode: invoice.invoiceType || (invoice.exceptionCode ? "ISTISNA" : "SATIS"),
+          currency: invoice.currency || "TRY",
+          exchangeRate: Number(invoice.exchangeRate) || 1,
+          notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
+          orderId: invoice.orderId,
+          exceptionCode: invoice.exceptionCode,
+          pricesIncludeTax: true,
+          isEArchive,
+          supplier: {
+            name: settings.companyName || "Firma",
+            taxNumber: String(settings.taxNumber || vkn || "1111111111"),
+            taxOffice: settings.taxOffice || "Vergi Dairesi",
+            address: settings.address || "Merkez",
+            city: settings.city || "İstanbul",
+            district: settings.district || "Merkez",
+            phone: settings.phone || "",
+            email: settings.email || "",
+            website: settings.website || "",
+          },
+          customer: {
+            name: customer.companyName || customer.name || invoice.customerName || "Müşteri",
+            taxNumber: customerTaxNumber || "11111111111",
+            taxOffice: customer.taxOffice || "",
+            address: customer.address || "Merkez",
+            city: customer.city || "İstanbul",
+            district: customer.district || "Merkez",
+            phone: customer.phone || "",
+            email: customer.email || "",
+          },
+          lines: normalizedLines,
+        });
+
+        xmlContent = built.xml;
+        documentUUID = built.uuid;
+      }
+
+      const sendResult = await sendDocumentToKolay(creds, {
+        channel,
+        documentUUID,
+        xmlContent,
+        sourceUrn,
+        destinationUrn: isEArchive ? String(customer.email || destinationUrn || "") : destinationUrn,
+        documentNoPrefix: prefix,
+        localId: String(invoice.id || documentUUID),
+        documentId: autoNumber ? "" : String(invoice.id || ""),
+        documentDate: issueDate,
+        note: String(invoice.notes || invoice.note || ""),
+        autoGenerateNumber: autoNumber,
+        saveAsDraft: Boolean(saveAsDraft),
+      });
+
+      return res.json({
+        success: sendResult.success,
+        channel,
+        code: sendResult.code,
+        explanation: sendResult.explanation,
+        cause: sendResult.cause,
+        documentUUID: sendResult.documentUUID || documentUUID,
+        documentID: sendResult.documentID || invoice.id,
+        destinationUrn,
+        xmlContent,
+        error: sendResult.success ? undefined : (sendResult.cause ? `${sendResult.explanation} (${sendResult.cause})` : sendResult.explanation),
       });
     } catch (error: any) {
-      console.error("EARSIV POST ERR", error);
-      res.status(500).json({ success: false, error: String(error.message) });
+      console.error("KolayEntegrasyon Send Err:", error?.message || error);
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 4. Live Status Query (Single or Batch)
+  app.post("/api/kolayentegrasyon/status", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik.",
+        });
+      }
+
+      const list = Array.isArray(req.body?.invoices)
+        ? req.body.invoices
+        : req.body?.uuid || req.body?.documentId
+          ? [req.body]
+          : [];
+
+      if (list.length === 0) {
+        return res.status(400).json({ success: false, error: "Sorgulanacak fatura belirtilmedi." });
+      }
+
+      const boundedList = list.slice(0, 50);
+      const results = await Promise.all(
+        boundedList.map(async (item: any) => {
+          const isEArchive =
+            item.channel === "E-Arşiv" ||
+            String(item.type || "").toLowerCase().includes("arşiv") ||
+            String(item.type || "").toLowerCase().includes("arsiv") ||
+            item.scenario === "EARSIVFATURA";
+
+          const r = await queryDocumentStatusFromKolay(creds, {
+            channel: isEArchive ? "E-Arşiv" : "E-Fatura",
+            uuid: item.uuid || item.documentUUID,
+            documentId: item.documentId || item.id,
+            direction: item.direction === "inbox" ? "inbox" : "outbox",
+            withXML: "NONE",
+          });
+          return {
+            id: item.id || item.documentId,
+            uuid: item.uuid || item.documentUUID,
+            ...r,
+          };
+        })
+      );
+
+      return res.json({ success: true, results });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 5. Sync Live Incoming E-Invoices (Gelen Kutusu)
+  app.post("/api/kolayentegrasyon/inbox", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura sekmesinden tanımlayınız.",
+        });
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const rawStart = String(req.body?.startDate || "").slice(0, 10);
+      const rawEnd = String(req.body?.endDate || "").slice(0, 10);
+      const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : monthAgo;
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : today;
+
+      const result = await queryDocumentsByDateRange(creds, {
+        direction: "inbox",
+        channel: "E-Fatura",
+        startDate,
+        endDate,
+        withXML: "YES",
+      });
+
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, documents: [], error: String(error?.message || error) });
+    }
+  });
+
+  // 6. Sync Live Outgoing E-Fatura & E-Arşiv (Giden Kutusu)
+  app.post("/api/kolayentegrasyon/outbox", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik.",
+        });
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const rawStart = String(req.body?.startDate || "").slice(0, 10);
+      const rawEnd = String(req.body?.endDate || "").slice(0, 10);
+      const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : monthAgo;
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : today;
+      const requestedChannel = req.body?.channel || "ALL";
+
+      const tasks: Promise<any>[] = [];
+      if (requestedChannel === "ALL" || requestedChannel === "E-Fatura") {
+        tasks.push(
+          queryDocumentsByDateRange(creds, {
+            direction: "outbox",
+            channel: "E-Fatura",
+            startDate,
+            endDate,
+            withXML: "NO",
+          })
+        );
+      }
+      if (requestedChannel === "ALL" || requestedChannel === "E-Arşiv") {
+        tasks.push(
+          queryDocumentsByDateRange(creds, {
+            direction: "outbox",
+            channel: "E-Arşiv",
+            startDate,
+            endDate,
+            withXML: "NO",
+          })
+        );
+      }
+
+      const settled = await Promise.all(tasks);
+      const documents = settled.flatMap((r) => (r.success && Array.isArray(r.documents) ? r.documents : []));
+      const errors = settled.filter((r) => !r.success && r.error).map((r) => r.error);
+
+      return res.json({
+        success: documents.length > 0 || errors.length === 0,
+        count: documents.length,
+        documents,
+        error: documents.length === 0 && errors.length > 0 ? errors.join(" | ") : undefined,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, documents: [], error: String(error?.message || error) });
+    }
+  });
+
+  // 7. Download Official PDF / HTML / XML from KolayEntegrasyon
+  app.post("/api/kolayentegrasyon/document", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila Efatura bilgileri eksik." });
+      }
+      const { channel, direction, uuid, documentId, format = "PDF" } = req.body || {};
+      const safeFormat = ["PDF", "HTML", "XML"].includes(String(format).toUpperCase())
+        ? (String(format).toUpperCase() as "PDF" | "HTML" | "XML")
+        : "PDF";
+      const resolvedChannel =
+        channel === "E-Arşiv" || String(channel || "").toLowerCase().includes("arşiv")
+          ? "E-Arşiv"
+          : "E-Fatura";
+
+      const result = await queryDocumentStatusFromKolay(creds, {
+        channel: resolvedChannel,
+        uuid,
+        documentId,
+        direction: direction === "inbox" ? "inbox" : "outbox",
+        withXML: safeFormat,
+      });
+
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 8. Cancel E-Arşiv / E-Fatura on KolayEntegrasyon
+  app.post("/api/kolayentegrasyon/cancel", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila Efatura bilgileri eksik." });
+      }
+      const { channel, uuid, cancelReason, cancelDate } = req.body || {};
+      const resolvedChannel =
+        channel === "E-Arşiv" || String(channel || "").toLowerCase().includes("arşiv")
+          ? "E-Arşiv"
+          : "E-Fatura";
+
+      const result = await cancelDocumentOnKolay(creds, {
+        channel: resolvedChannel,
+        uuid: String(uuid || ""),
+        cancelReason: String(cancelReason || "Müşteri talebi ile iptal"),
+        cancelDate: cancelDate ? String(cancelDate).slice(0, 10) : undefined,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 9. Commercial E-Fatura Application Response (Ticari Fatura KABUL / RED)
+  app.post("/api/kolayentegrasyon/app-response", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila Efatura bilgileri eksik." });
+      }
+      const { uuid, responseCode, responseExplanation } = req.body || {};
+      const result = await sendApplicationResponseOnKolay(creds, {
+        uuid: String(uuid || ""),
+        responseCode: responseCode === "RED" ? "RED" : "KABUL",
+        responseExplanation: String(responseExplanation || ""),
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 10. Persistent E-Invoice Send Queue Endpoints (Bulk Send & Auto-Queue)
+  app.get("/api/kolayentegrasyon/queue", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const data = await listQueueJobs(vkn);
+      return res.json({ success: true, ...data });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, jobs: [], error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/kolayentegrasyon/queue/enqueue", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const { items, enqueueAllDrafts, processNow = true } = req.body || {};
+
+      let result: { enqueued: any[]; skipped: number };
+      if (enqueueAllDrafts) {
+        result = await enqueueAllDraftsForTenant(vkn);
+      } else if (Array.isArray(items) && items.length > 0) {
+        result = await enqueueInvoices(vkn, items);
+      } else {
+        return res.status(400).json({ success: false, error: "Kuyruğa alınacak fatura belirtilmedi." });
+      }
+
+      if (processNow && result.enqueued.length > 0) {
+        // Trigger background processing without blocking HTTP response
+        setImmediate(() => {
+          processDueQueueJobs(vkn, 15).catch((err) => {
+            console.warn("Immediate queue process error:", err?.message || err);
+          });
+        });
+      }
+
+      const queueState = await listQueueJobs(vkn);
+      return res.json({
+        success: true,
+        enqueuedCount: result.enqueued.length,
+        skippedCount: result.skipped,
+        ...queueState,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/kolayentegrasyon/queue/process", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const summary = await processDueQueueJobs(vkn, 20);
+      const queueState = await listQueueJobs(vkn);
+      return res.json({ success: true, ...summary, ...queueState });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/kolayentegrasyon/queue/retry", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const rawJobId = req.body?.jobId ? sanitizeRecordId(req.body.jobId) : undefined;
+      const retriedCount = await retryFailedJobs(vkn, rawJobId || undefined);
+      if (retriedCount > 0) {
+        setImmediate(() => {
+          processDueQueueJobs(vkn, 15).catch(() => {});
+        });
+      }
+      const queueState = await listQueueJobs(vkn);
+      return res.json({ success: true, retriedCount, ...queueState });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.delete("/api/kolayentegrasyon/queue/:id", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const jobId = sanitizeRecordId(req.params.id);
+      if (!jobId) {
+        return res.status(400).json({ success: false, error: "Geçersiz kuyruk kayıt kimliği." });
+      }
+      const removed = await removeQueueJob(vkn, jobId);
+      const queueState = await listQueueJobs(vkn);
+      return res.json({ success: removed, ...queueState });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/kolayentegrasyon/queue/clear-completed", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const clearedCount = await clearCompletedJobs(vkn);
+      const queueState = await listQueueJobs(vkn);
+      return res.json({ success: true, clearedCount, ...queueState });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // Legacy compatibility wrappers using fixed SOAP 1.2 KolayEntegrasyon engine
+  app.post("/api/earsiv/send", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      const { invoice } = req.body || {};
+      if (!invoice || (!invoice.xmlContent && !invoice.documentUUID)) {
+        return res.status(400).json({ success: false, error: "Gönderilecek fatura verisi hatalı." });
+      }
+      const result = await sendDocumentToKolay(creds, {
+        channel: "E-Arşiv",
+        documentUUID: String(invoice.documentUUID || generateUuidV4()),
+        xmlContent: String(invoice.xmlContent || ""),
+        destinationUrn: String(invoice.destinationUrn || ""),
+        localId: String(invoice.documentId || ""),
+        documentId: String(invoice.documentId || ""),
+        documentDate: String(invoice.documentDate || new Date().toISOString().slice(0, 10)),
+      });
+      return res.json({
+        success: result.success,
+        documentUUID: result.documentUUID,
+        documentID: result.documentID,
+        error: result.success ? undefined : result.explanation,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
     }
   });
 
   app.post("/api/efatura/send", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
     try {
-      const { username, password, invoice } = req.body;
-      // invoice object contains: documentUUID, xmlContent, destinationUrn, documentId, documentDate
-
+      const { creds } = await resolveTenantKolayContext(req);
+      const { invoice } = req.body || {};
       if (!invoice || (!invoice.xmlContent && !invoice.documentUUID)) {
-        return res.status(400).json({
-          success: false,
-          error: "Gönderilecek fatura verisi hatalı.",
-        });
+        return res.status(400).json({ success: false, error: "Gönderilecek fatura verisi hatalı." });
       }
-
-      // 1. Generate InputDocumentList xml string with XML/CDATA injection escaping
-      const safeXmlContent = String(invoice.xmlContent || "").replace(/\]\]>/g, "]]&gt;");
-      const soapEnvelopes = `
-            <inputDocumentList>
-                <documentUUID>${escapeXml(invoice.documentUUID)}</documentUUID>
-                <xmlContent><![CDATA[${safeXmlContent}]]></xmlContent>
-                <sourceUrn></sourceUrn>
-                <destinationUrn>${escapeXml(invoice.destinationUrn || "")}</destinationUrn>
-                <localId>${escapeXml(invoice.documentId)}</localId>
-                <documentDate>${escapeXml(invoice.documentDate)}</documentDate>
-                <documentId>${escapeXml(invoice.documentId)}</documentId>
-            </inputDocumentList>
-        `;
-
-      // 2. Wrap in SOAP Envelope
-      // Assuming the namespace target for invoice WS is something generic or http://invoice.kolayentegrasyon.net/
-      const soapBody = `<?xml version="1.0" encoding="utf-8"?>
-<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:inv="http://invoice.kolayentegrasyon.net/">
-   <soapenv:Header/>
-   <soapenv:Body>
-      <inv:sendInvoice>
-         ${soapEnvelopes}
-      </inv:sendInvoice>
-   </soapenv:Body>
-</soapenv:Envelope>`;
-
-      // 3. Send via Fetch
-      let fetchResponse;
-      try {
-        fetchResponse = await fetch(
-          "https://servis.kolayentegrasyon.net/InvoiceService/InvoiceWS",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "text/xml;charset=UTF-8",
-              Username: username || "",
-              Password: password || "",
-            },
-            body: soapBody,
-          },
-        );
-      } catch (ferr) {
-        console.error("KolayEntegrasyon Fetch Hatası (E-Fatura):", ferr);
-        return res.status(500).json({
-          success: false,
-          error: "Servise bağlanılamadı. İnternet bağlantınızı kontrol edin.",
-        });
-      }
-
-      const textResponse = await fetchResponse.text();
-
-      let success = false;
-      let errorMessage = "Bilinmeyen Hata";
-
-      if (
-        textResponse.includes("<code") ||
-        textResponse.includes("Explanation")
-      ) {
-        // Check for success code 0
-        if (textResponse.includes("<code>0</code>")) {
-          success = true;
-        } else {
-          // Try to extract explanation
-          const msgMatch = textResponse.match(
-            /<explanation>(.*?)<\/explanation>/,
-          );
-          if (msgMatch && msgMatch[1]) {
-            errorMessage = msgMatch[1];
-          } else if (fetchResponse.status === 500) {
-            errorMessage =
-              "Yetkisiz Kullanıcı veya Hatalı Giriş (" +
-              fetchResponse.status +
-              ")";
-          }
-        }
-      }
-
-      res.json({
-        success,
-        responseText: textResponse,
-        error: success ? undefined : errorMessage,
+      const result = await sendDocumentToKolay(creds, {
+        channel: "E-Fatura",
+        documentUUID: String(invoice.documentUUID || generateUuidV4()),
+        xmlContent: String(invoice.xmlContent || ""),
+        destinationUrn: String(invoice.destinationUrn || ""),
+        localId: String(invoice.documentId || ""),
+        documentId: String(invoice.documentId || ""),
+        documentDate: String(invoice.documentDate || new Date().toISOString().slice(0, 10)),
+      });
+      return res.json({
+        success: result.success,
+        documentUUID: result.documentUUID,
+        documentID: result.documentID,
+        error: result.success ? undefined : result.explanation,
       });
     } catch (error: any) {
-      console.error("EFATURA POST ERR", error);
-      res.status(500).json({ success: false, error: String(error.message) });
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
     }
   });
 
@@ -1694,12 +2114,16 @@ async function startServer() {
           ...row,
           warehouseStocks:
             typeof row.warehouseStocks === "string"
-              ? JSON.parse(row.warehouseStocks)
+              ? (() => { try { return JSON.parse(row.warehouseStocks); } catch { return []; } })()
               : row.warehouseStocks || [],
+          variants:
+            typeof row.variants === "string"
+              ? (() => { try { return JSON.parse(row.variants); } catch { return []; } })()
+              : row.variants || [],
         })),
       );
     } catch (e) {
-      res.status(500).json({ error: String(e) });
+      res.json(getFallbackTable("products", vkn));
     }
   });
 
@@ -2115,13 +2539,13 @@ async function startServer() {
         "INSERT INTO warehouses (vkn, id, name, address, capacity) VALUES (?, ?, ?, ?, ?)",
         [
           (req.headers["x-tenant-id"] as string) || "1111111111",
-          id,
-          name,
-          address,
-          capacity,
+          id || `WH-${Date.now()}`,
+          name || "",
+          address ?? "",
+          Number(capacity) || 0,
         ],
       );
-      res.json(req.body);
+      res.json({ id: id || `WH-${Date.now()}`, name, address: address ?? "", capacity: Number(capacity) || 0 });
     } catch (e) {
       res.status(500).json({ error: String(e) });
     }
@@ -2325,25 +2749,29 @@ async function startServer() {
       image,
       unit,
     } = req.body;
+    const safeNum = (val: any, fallback = 0) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    };
     try {
       const pool = getPool();
       await pool.query(
         "UPDATE products SET code = ?, name = ?, price = ?, stock = ?, category = ?, warehouse = ?, barcode = ?, description = ?, brand = ?, `taxRate` = ?, `warehouseStocks` = ?, `purchasePrice` = ?, `showInQuickSale` = ?, `supplierPrice` = ?, `image` = ?, `unit` = ? WHERE id = ? AND vkn = ?",
         [
-          code,
-          name,
-          price,
-          stock,
-          category,
-          warehouse,
-          barcode,
-          description,
-          brand,
-          taxRate,
-          JSON.stringify(warehouseStocks || []),
-          purchasePrice,
+          code || "",
+          name || "",
+          safeNum(price, 0),
+          safeNum(stock, 0),
+          category || "",
+          warehouse || "",
+          barcode || "",
+          description || "",
+          brand || "",
+          safeNum(taxRate, 20),
+          JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
+          safeNum(purchasePrice, 0),
           showInQuickSale ? 1 : 0,
-          supplierPrice,
+          supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
           image || null,
           unit || 'Adet',
           id,
@@ -2389,33 +2817,39 @@ async function startServer() {
       showInQuickSale,
       supplierPrice,
       image,
+      unit,
     } = req.body;
+    const safeNum = (val: any, fallback = 0) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const productId = id || `PRD-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     try {
       const pool = getPool();
       await pool.query(
         "INSERT INTO products (vkn, id, code, name, price, stock, category, warehouse, barcode, description, brand, `taxRate`, `warehouseStocks`, `purchasePrice`, `showInQuickSale`, `supplierPrice`, `image`, `unit`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
           (req.headers["x-tenant-id"] as string) || "1111111111",
-          id,
-          code,
-          name,
-          price,
-          stock,
-          category,
-          warehouse,
-          barcode,
-          description,
-          brand,
-          taxRate,
-          JSON.stringify(warehouseStocks || []),
-          purchasePrice,
+          productId,
+          code || "",
+          name || "",
+          safeNum(price, 0),
+          safeNum(stock, 0),
+          category || "",
+          warehouse || "",
+          barcode || "",
+          description || "",
+          brand || "",
+          safeNum(taxRate, 20),
+          JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
+          safeNum(purchasePrice, 0),
           showInQuickSale ? 1 : 0,
-          supplierPrice,
+          supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
           image || null,
           unit || 'Adet',
         ],
       );
-      res.json(req.body);
+      res.json({ ...req.body, id: productId, unit: unit || 'Adet' });
     } catch (e) {
       res.status(500).json({ error: String(e) });
     }
@@ -4060,25 +4494,61 @@ async function startServer() {
     "personnel_kpis"
   ];
 
-  const bootstrapExtraTables = ["categories", "brands", "warehouses", "stock_transfers"];
+  const bootstrapCoreTables = [
+    "users",
+    "settings",
+    "customers",
+    "products",
+    "categories",
+    "brands",
+    "warehouses",
+  ];
 
-  // Batched Bootstrap Endpoint: Replaces 31+ separate startup HTTP GET calls with 1 single compressed request
+  const bootstrapExtraTables = ["products", "categories", "brands", "warehouses", "stock_transfers"];
+
+  // Batched Bootstrap Endpoint: Supports ?scope=core (instant startup for users/customers/products)
+  // and ?scope=secondary (background heavy tables like e_invoices, documents, transactions)
   app.get("/api/bootstrap", async (req, res) => {
     try {
       const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
       const userId = (req.headers["x-user-id"] as string) || "";
-      const allBootstrapTables = [...tables, ...bootstrapExtraTables];
+      const scope = String(req.query.scope || "all").toLowerCase();
+      const allBootstrapTables = Array.from(new Set([...tables, ...bootstrapExtraTables]));
+      const coreSet = new Set(bootstrapCoreTables);
+      const selectedTables =
+        scope === "core"
+          ? bootstrapCoreTables
+          : scope === "secondary"
+            ? allBootstrapTables.filter((t) => !coreSet.has(t))
+            : allBootstrapTables;
+
       const payload: Record<string, any> = {};
+
+      const normalizeProducts = (rows: any[]) =>
+        (rows || []).map((row: any) => ({
+          ...row,
+          warehouseStocks:
+            typeof row.warehouseStocks === "string"
+              ? (() => { try { return JSON.parse(row.warehouseStocks); } catch { return []; } })()
+              : row.warehouseStocks || [],
+          variants:
+            typeof row.variants === "string"
+              ? (() => { try { return JSON.parse(row.variants); } catch { return []; } })()
+              : row.variants || [],
+        }));
 
       const isMySQL = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql");
       if (!isMySQL) {
-        for (const t of allBootstrapTables) {
-          payload[t] = getFallbackTable(t, vkn);
+        for (const t of selectedTables) {
+          const rows = getFallbackTable(t, vkn);
+          payload[t] = t === "products" ? normalizeProducts(rows) : rows;
         }
-        const tenants = getFallbackTable("tenants");
-        payload.tenantInfo = tenants.find((x: any) => x.vkn === vkn) || {
-          expirationDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-        };
+        if (scope !== "secondary") {
+          const tenants = getFallbackTable("tenants");
+          payload.tenantInfo = tenants.find((x: any) => String(x.vkn) === String(vkn)) || {
+            expirationDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+          };
+        }
       } else {
         const pool = getPool();
         let userBranch: string | null = null;
@@ -4088,14 +4558,14 @@ async function startServer() {
               "SELECT role, branch FROM users WHERE id = ? AND vkn = ?",
               [userId, vkn]
             );
-            if (Array.isArray(userRows) && userRows.length > 0 && userRows[0].role !== "Admin" && userRows[0].branch) {
+            if (Array.isArray(userRows) && userRows.length > 0 && String(userRows[0].role || "").toLowerCase() !== "admin" && userRows[0].branch) {
               userBranch = userRows[0].branch;
             }
           } catch (_e) {}
         }
 
         await Promise.all(
-          allBootstrapTables.map(async (t) => {
+          selectedTables.map(async (t) => {
             try {
               let query = `SELECT * FROM \`${t}\` WHERE vkn = ?`;
               const params: any[] = [vkn];
@@ -4104,22 +4574,27 @@ async function startServer() {
                 params.push(userBranch);
               }
               const [rows] = await pool.query(query, params);
-              payload[t] = rows || [];
+              const list = Array.isArray(rows) ? rows : [];
+              payload[t] = t === "products" ? normalizeProducts(list) : list;
             } catch (_err) {
-              payload[t] = [];
+              const fb = getFallbackTable(t, vkn);
+              payload[t] = t === "products" ? normalizeProducts(fb) : fb;
             }
           })
         );
 
-        try {
-          const [tRows]: any = await pool.query("SELECT * FROM tenants WHERE vkn = ?", [vkn]);
-          payload.tenantInfo = Array.isArray(tRows) && tRows.length > 0 ? tRows[0] : {};
-        } catch (_err) {
-          payload.tenantInfo = {};
+        if (scope !== "secondary") {
+          try {
+            const [tRows]: any = await pool.query("SELECT * FROM tenants WHERE vkn = ?", [vkn]);
+            payload.tenantInfo = Array.isArray(tRows) && tRows.length > 0 ? tRows[0] : {};
+          } catch (_err) {
+            const tenants = getFallbackTable("tenants");
+            payload.tenantInfo = tenants.find((x: any) => String(x.vkn) === String(vkn)) || {};
+          }
         }
       }
 
-      recordBootstrapBatch(allBootstrapTables.length);
+      recordBootstrapBatch(selectedTables.length);
       res.json(payload);
     } catch (e) {
       res.status(500).json({ error: String(e) });
@@ -4159,7 +4634,7 @@ async function startServer() {
           const [userRows]: any = await pool.query(`SELECT role, branch FROM users WHERE id = ? AND vkn = ?`, [userId, vkn]);
           if ((userRows as any[]).length > 0) {
             const user = userRows[0];
-            if (user.role !== 'Admin' && user.branch) {
+            if (String(user.role || '').toLowerCase() !== 'admin' && user.branch) {
               query += ` AND branch = ?`;
               params.push(user.branch);
             }
@@ -4169,7 +4644,8 @@ async function startServer() {
         const [rows] = await pool.query(query, params);
         res.json(rows);
       } catch (e) {
-        res.status(500).json({ error: String(e) });
+        const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+        res.json(getFallbackTable(table, vkn));
       }
     });
 
@@ -4199,19 +4675,26 @@ async function startServer() {
            }
         }
 
+        const normalizeMysqlVal = (key: string, v: any) => {
+          if (v === undefined) return null;
+          if (typeof v === "object" && v !== null) return JSON.stringify(v);
+          if (typeof v === "string" && /date|at$/i.test(key) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
+            return v.slice(0, 19).replace("T", " ");
+          }
+          return v;
+        };
+
         const keys = Object.keys(data).filter(isValidSqlIdentifier);
-        const values = keys.map((k) => {
-          const v = data[k];
-          return typeof v === "object" && v !== null ? JSON.stringify(v) : v;
-        });
+        const values = keys.map((k) => normalizeMysqlVal(k, data[k]));
         const questionMarks = keys.map(() => "?").join(", ");
         const backtick = String.fromCharCode(96);
         const fields = keys.map((k) => backtick + k + backtick).join(", ");
         
-        const query = `INSERT IGNORE INTO \`${table}\` (vkn, ${fields}) VALUES (?, ${questionMarks})`;
+        const query = `INSERT INTO \`${table}\` (vkn, ${fields}) VALUES (?, ${questionMarks}) ON DUPLICATE KEY UPDATE ${keys.filter(k => k !== "id").map(k => backtick + k + backtick + " = VALUES(" + backtick + k + backtick + ")").join(", ") || "vkn = VALUES(vkn)"}`;
         await pool.query(query, [vkn, ...values]);
         res.json(req.body);
       } catch (e) {
+        console.error(`POST /api/${table} error:`, e);
         res.status(500).json({ error: String(e) });
       }
     });
@@ -4250,11 +4733,16 @@ async function startServer() {
             return res.json({ id: recordId, ...req.body });
         }
 
-        const values = keys.map((k) =>
-          typeof data[k] === "object" && data[k] !== null
-            ? JSON.stringify(data[k])
-            : data[k],
-        );
+        const normalizeMysqlVal = (key: string, v: any) => {
+          if (v === undefined) return null;
+          if (typeof v === "object" && v !== null) return JSON.stringify(v);
+          if (typeof v === "string" && /date|at$/i.test(key) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
+            return v.slice(0, 19).replace("T", " ");
+          }
+          return v;
+        };
+
+        const values = keys.map((k) => normalizeMysqlVal(k, data[k]));
         const backtick = String.fromCharCode(96);
         const setString = keys
           .map((k) => backtick + k + backtick + " = ?")
@@ -4270,6 +4758,7 @@ async function startServer() {
         
         res.json({ id: recordId, ...data });
       } catch (e) {
+        console.error(`PUT /api/${table}/${req.params.id} error:`, e);
         res.status(500).json({ error: String(e) });
       }
     });
@@ -4671,6 +5160,7 @@ async function startServer() {
 
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    startInvoiceQueueWorker(15000);
   });
 
   server.on('connection', (conn) => {

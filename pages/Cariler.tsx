@@ -38,9 +38,11 @@ interface Province {
   districts: { id: number; name: string }[];
 }
 
+let cachedProvincesList: Province[] | null = null;
+
 export const Cariler: React.FC = () => {
   const store = useAppStore();
-  const currentUser = store.users.find(u => u.id === localStorage.getItem('esila_user_id')) || store.users[0];
+  const currentUser = store.users.find(u => String(u.id) === String(localStorage.getItem('esila_user_id'))) || store.users[0];
   const canView = hasPermission(currentUser, 'cariler', 'view');
   const canCreate = hasPermission(currentUser, 'cariler', 'create');
   const canEdit = hasPermission(currentUser, 'cariler', 'edit');
@@ -972,6 +974,11 @@ export const Cariler: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isModalOpen) return;
+    if (cachedProvincesList) {
+      setProvinces(cachedProvincesList);
+      return;
+    }
     import('turkey-neighbourhoods').then(({ getCities, getDistrictsByCityCode }) => {
       const cities = getCities();
       const formattedProvinces: Province[] = cities.map(city => ({
@@ -983,11 +990,12 @@ export const Cariler: React.FC = () => {
         }))
       }));
       const sorted = formattedProvinces.sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+      cachedProvincesList = sorted;
       setProvinces(sorted);
     }).catch(err => {
       console.error("Could not load provinces via turkey-neighbourhoods:", err);
     });
-  }, []);
+  }, [isModalOpen]);
 
   useEffect(() => {
     if (formData.city) {

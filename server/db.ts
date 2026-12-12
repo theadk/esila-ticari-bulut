@@ -205,13 +205,13 @@ export function getPool() {
         password: opts.password,
         database: opts.database,
         waitForConnections: true,
-        connectionLimit: 10,
-        maxIdle: 10, 
+        connectionLimit: 20,
+        maxIdle: 15, 
         idleTimeout: 60000, 
         queueLimit: 0,
         enableKeepAlive: true,
         keepAliveInitialDelay: 0,
-        connectTimeout: 8000,
+        connectTimeout: 6000,
         multipleStatements: false
       });
 
@@ -363,6 +363,135 @@ export async function initDb() {
 
     // 3. Define migrations
     const migrations = [
+
+      {
+        name: '011_create_e_invoice_queue_table',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS e_invoice_queue (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              invoiceId VARCHAR(120) NOT NULL,
+              orderId VARCHAR(120),
+              customerName VARCHAR(255),
+              channel VARCHAR(30) DEFAULT 'AUTO',
+              amount DECIMAL(15,2) DEFAULT 0,
+              currency VARCHAR(15) DEFAULT 'TRY',
+              status VARCHAR(30) NOT NULL DEFAULT 'pending',
+              attempts INT NOT NULL DEFAULT 0,
+              maxAttempts INT NOT NULL DEFAULT 3,
+              lastError TEXT,
+              officialDocumentId VARCHAR(120),
+              officialUuid VARCHAR(120),
+              payloadJson LONGTEXT,
+              nextRetryAt DATETIME NULL,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+              INDEX idx_eiq_vkn_status (vkn, status),
+              INDEX idx_eiq_status_retry (status, nextRetryAt)
+            )
+          `);
+          try {
+            await client.query('ALTER TABLE settings ADD COLUMN efatura_auto_queue BOOLEAN DEFAULT FALSE;');
+          } catch (e: any) {
+            if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+              console.warn('011_create_e_invoice_queue_table alter skipped:', e?.message);
+            }
+          }
+        }
+      },
+
+      {
+        name: '010_add_kolayentegrasyon_columns',
+        up: async () => {
+          const alterStatements = [
+            'ALTER TABLE settings ADD COLUMN efatura_gb_alias VARCHAR(255);',
+            'ALTER TABLE settings ADD COLUMN efatura_pk_alias VARCHAR(255);',
+            'ALTER TABLE settings ADD COLUMN efatura_auto_number BOOLEAN DEFAULT TRUE;',
+            'ALTER TABLE settings ADD COLUMN prefix_efatura VARCHAR(20);',
+            'ALTER TABLE settings ADD COLUMN next_efatura_id INT DEFAULT 1;',
+            'ALTER TABLE settings ADD COLUMN prefix_earsiv VARCHAR(20);',
+            'ALTER TABLE settings ADD COLUMN next_earsiv_id INT DEFAULT 1;',
+            'ALTER TABLE e_invoices ADD COLUMN gibStatusCode VARCHAR(50);',
+            'ALTER TABLE e_invoices ADD COLUMN gibStatusExplanation TEXT;',
+            'ALTER TABLE e_invoices ADD COLUMN envelopeUUID VARCHAR(255);',
+            'ALTER TABLE e_invoices ADD COLUMN destinationUrn VARCHAR(255);',
+            'ALTER TABLE e_invoices ADD COLUMN responseCode VARCHAR(50);'
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('010_add_kolayentegrasyon_columns skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
+        name: '009_fix_efatura_and_transactions_schema',
+        up: async () => {
+          const alterStatements = [
+            'ALTER TABLE customer_transactions MODIFY COLUMN type VARCHAR(50);',
+            'ALTER TABLE customer_transactions ADD COLUMN documentNo VARCHAR(255);',
+            'ALTER TABLE e_invoices MODIFY COLUMN status VARCHAR(50) DEFAULT \'Taslak\';',
+            'ALTER TABLE e_invoices MODIFY COLUMN date VARCHAR(100);',
+            'ALTER TABLE e_invoices ADD COLUMN invoiceType VARCHAR(50);',
+            'ALTER TABLE e_invoices ADD COLUMN currency VARCHAR(20);',
+            'ALTER TABLE e_invoices ADD COLUMN exchangeRate DECIMAL(15,4);',
+            'ALTER TABLE e_invoices ADD COLUMN exceptionCode VARCHAR(50);',
+            'ALTER TABLE e_invoices ADD COLUMN items LONGTEXT;',
+            'ALTER TABLE e_invoices ADD COLUMN xmlContent LONGTEXT;',
+            'ALTER TABLE e_invoices ADD COLUMN isProcessed BOOLEAN DEFAULT FALSE;',
+            'ALTER TABLE e_invoices ADD COLUMN supplierTaxNumber VARCHAR(50);',
+            'ALTER TABLE e_invoices ADD COLUMN supplierTaxOffice VARCHAR(255);',
+            'ALTER TABLE e_invoices ADD COLUMN subTotal DECIMAL(15,2);',
+            'ALTER TABLE e_invoices ADD COLUMN taxTotal DECIMAL(15,2);',
+            'ALTER TABLE e_invoices ADD COLUMN total DECIMAL(15,2);',
+            'ALTER TABLE e_invoices ADD COLUMN dueDate VARCHAR(50);',
+            'ALTER TABLE e_invoices ADD COLUMN uuid VARCHAR(255);',
+            'ALTER TABLE e_invoices ADD COLUMN note TEXT;',
+            'ALTER TABLE e_invoices ADD COLUMN notes TEXT;',
+            'ALTER TABLE e_invoices ADD COLUMN warehouseName VARCHAR(255);',
+            'ALTER TABLE reminder_notes ADD COLUMN notificationTime VARCHAR(50);',
+            'ALTER TABLE reminder_notes ADD COLUMN amount DECIMAL(15,2);'
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('009_fix_efatura_and_transactions_schema skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
+        name: '008_add_vkn_indexes',
+        up: async () => {
+          const indexedTables = [
+            'users', 'customers', 'products', 'categories', 'brands', 'warehouses',
+            'stock_transfers', 'customer_transactions', 'cash_transactions', 'orders',
+            'proposals', 'personnel', 'e_invoices', 'service_tickets', 'reconciliations',
+            'reminder_notes', 'documents', 'bank_accounts', 'notifications', 'cheque_notes',
+            'boms', 'work_orders', 'waybills', 'email_logs'
+          ];
+          for (const tbl of indexedTables) {
+            try {
+              await client.query(`CREATE INDEX idx_${tbl}_vkn ON \`${tbl}\` (vkn)`);
+            } catch (e: any) {
+              // Ignore duplicate key name (1061) or missing table (1146)
+              if (e?.errno !== 1061 && e?.errno !== 1146 && e?.code !== 'ER_DUP_KEYNAME' && e?.code !== 'ER_NO_SUCH_TABLE') {
+                console.warn(`Index creation skipped for ${tbl}:`, e?.message || e);
+              }
+            }
+          }
+        }
+      },
 
       {
         name: '007_add_new_fields_for_expenses_and_prices',

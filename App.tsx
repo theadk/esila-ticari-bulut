@@ -33,7 +33,7 @@ import { MutabakatOnayView } from './pages/MutabakatOnayView';
 import { PublicProposalView } from './pages/PublicProposalView';
 import { TanitimWebsitesi } from './pages/TanitimWebsitesi';
 import { FileText } from 'lucide-react';
-import { initializeStore } from './lib/store';
+import { initializeStore, clearSessionStore } from './lib/store';
 import { InstallPrompt } from './src/components/InstallPrompt';
 import { VoiceNavigator } from './components/VoiceNavigator';
 import { CommandPalette } from './components/CommandPalette';
@@ -84,6 +84,7 @@ const App: React.FC = () => {
     setIsAuthenticated(false); 
     localStorage.removeItem('esila_tenant_id'); 
     localStorage.removeItem('esila_user_id'); 
+    clearSessionStore();
     window.location.reload(); 
   };
 

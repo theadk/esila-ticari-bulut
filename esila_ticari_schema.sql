@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS customer_transactions (
     id VARCHAR(255) PRIMARY KEY,
     customerId VARCHAR(255),
     date DATETIME,
-    type ENUM('Satış', 'Tahsilat', 'İade', 'Ödeme', 'Devir'),
+    type VARCHAR(50),
     amount DECIMAL(15,2),
     description TEXT,
     documentNo VARCHAR(255),
@@ -295,9 +295,26 @@ CREATE TABLE IF NOT EXISTS e_invoices (
     customerName VARCHAR(255),
     amount DECIMAL(15,2),
     type VARCHAR(255),
+    invoiceType VARCHAR(50),
     scenario VARCHAR(255),
-    date DATETIME,
-    status ENUM('Taslak', 'Gönderildi', 'Hatalı')
+    date VARCHAR(100),
+    dueDate VARCHAR(50),
+    status VARCHAR(50) DEFAULT 'Taslak',
+    currency VARCHAR(20),
+    exchangeRate DECIMAL(15,4),
+    exceptionCode VARCHAR(50),
+    items LONGTEXT,
+    xmlContent LONGTEXT,
+    isProcessed BOOLEAN DEFAULT FALSE,
+    supplierTaxNumber VARCHAR(50),
+    supplierTaxOffice VARCHAR(255),
+    subTotal DECIMAL(15,2),
+    taxTotal DECIMAL(15,2),
+    total DECIMAL(15,2),
+    uuid VARCHAR(255),
+    note TEXT,
+    notes TEXT,
+    warehouseName VARCHAR(255)
 );
 
 CREATE TABLE IF NOT EXISTS email_logs (

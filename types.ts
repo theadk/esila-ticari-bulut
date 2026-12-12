@@ -436,10 +436,14 @@ export interface Settings {
   email_template_reconciliation?: string;
   email_template_personnel?: string;
   
-  // E-Fatura Entegrasyon
+  // E-Fatura Entegrasyon (KolayEntegrasyon)
   efatura_username?: string;
   efatura_password?: string;
   efatura_apikey?: string;
+  efatura_gb_alias?: string;
+  efatura_pk_alias?: string;
+  efatura_auto_number?: boolean;
+  efatura_auto_queue?: boolean;
   
   // Arıza/Bakım Formu Tesisat Kontrol Listesi Şablonu
   plumbingChecklistTemplate?: string[];

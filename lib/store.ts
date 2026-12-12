@@ -40,9 +40,37 @@ let globalSettings: Settings = {
   plumbingChecklistTemplate: ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği'],
 };
 
+function loadCachedUser(): User[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = localStorage.getItem('esila_current_user');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.id) {
+      return [{
+        ...parsed,
+        permissions: typeof parsed.permissions === 'string' ? safeJSONParse(parsed.permissions, {}) : parsed.permissions
+      } as User];
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [];
+}
+
+function persistCachedUser(user: any) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !user) return;
+    const { passwordHash: _ignored, ...safeUser } = user;
+    localStorage.setItem('esila_current_user', JSON.stringify(safeUser));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 let globalWarehouses: any[] = [];
 let globalCustomers: Customer[] = [];
-let globalUsers: User[] = [];
+let globalUsers: User[] = loadCachedUser();
 let globalProducts: Product[] = [];
 let globalTransactions: CustomerTransaction[] = [];
 let globalCashTransactions: CashTransaction[] = [];
@@ -225,10 +253,53 @@ async function syncObject(table: string, oldObj: any, newObj: any) {
 }
 
 let isInitialized = false;
+let isCoreLoaded = false;
 let activeBootstrapPromise: Promise<any> | null = null;
 let cachedTenantInfo: any = null;
+let lastBootstrappedTenantId: string | null = null;
 
 export const getBootstrappedTenantInfo = () => cachedTenantInfo;
+
+export function setLoggedInUser(user: any) {
+  if (!user) return;
+  const normalized: User = {
+    ...user,
+    permissions: typeof user.permissions === 'string' ? safeJSONParse(user.permissions, {}) : user.permissions
+  };
+  persistCachedUser(normalized);
+  const existingIdx = globalUsers.findIndex(u => String(u.id) === String(normalized.id));
+  if (existingIdx >= 0) {
+    globalUsers = globalUsers.map((u, idx) => (idx === existingIdx ? normalized : u));
+  } else {
+    globalUsers = [normalized, ...globalUsers];
+  }
+  emit();
+}
+
+export function clearSessionStore() {
+  isInitialized = false;
+  isCoreLoaded = false;
+  activeBootstrapPromise = null;
+  cachedTenantInfo = null;
+  lastBootstrappedTenantId = null;
+  globalUsers = [];
+  globalCustomers = [];
+  globalProducts = [];
+  globalWarehouses = [];
+  globalTransactions = [];
+  globalCashTransactions = [];
+  globalOrders = [];
+  globalProposals = [];
+  globalEInvoices = [];
+  etagCache.clear();
+  invalidateApiCache();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      localStorage.removeItem('esila_current_user');
+    }
+  } catch {}
+  emit();
+}
 
 export const refreshProposalsFromServer = async () => {
   // Skip background polling when browser tab is hidden
@@ -253,14 +324,43 @@ export const refreshProposalsFromServer = async () => {
 };
 
 export async function initializeStore(force = false): Promise<any> {
+  const currentTenantId = typeof window !== 'undefined' ? (localStorage.getItem('esila_tenant_id') || '1111111111') : '1111111111';
+  if (lastBootstrappedTenantId && lastBootstrappedTenantId !== currentTenantId) {
+    // Switching tenants: reset stale records from previous tenant while keeping logged-in user
+    globalCustomers = [];
+    globalProducts = [];
+    globalWarehouses = [];
+    globalTransactions = [];
+    globalCashTransactions = [];
+    globalOrders = [];
+    globalProposals = [];
+    globalEInvoices = [];
+    etagCache.clear();
+    invalidateApiCache();
+    isInitialized = false;
+    isCoreLoaded = false;
+  }
+
   if (isInitialized && !force) return cachedTenantInfo;
   if (activeBootstrapPromise) return activeBootstrapPromise;
   isInitialized = true;
+  lastBootstrappedTenantId = currentTenantId;
 
   activeBootstrapPromise = (async () => {
     try {
-      const tables = [
-        { name: 'users', ref: (data: any) => { globalUsers = data.map((u: any) => ({ ...u, permissions: typeof u.permissions === 'string' ? safeJSONParse(u.permissions, {}) : u.permissions })); } },
+      const coreTables = [
+        { name: 'users', ref: (data: any) => {
+          const mapped = data.map((u: any) => ({
+            ...u,
+            permissions: typeof u.permissions === 'string' ? safeJSONParse(u.permissions, {}) : u.permissions
+          }));
+          if (mapped.length > 0) {
+            globalUsers = mapped;
+            const loggedInId = typeof window !== 'undefined' ? localStorage.getItem('esila_user_id') : null;
+            const matched = mapped.find((u: any) => String(u.id) === String(loggedInId)) || mapped[0];
+            if (matched) persistCachedUser(matched);
+          }
+        } },
         { name: 'settings', ref: (data: any) => { 
           if (data.length > 0) {
             const setting = data[0];
@@ -272,7 +372,12 @@ export async function initializeStore(force = false): Promise<any> {
         } },
         { name: 'customers', ref: (data: any) => { globalCustomers = data.map((d: any) => ({ ...d, balance: Number(d.balance) || 0, installments: safeJSONParse(d.installments, []) })); } },
         { name: 'products', ref: (data: any) => {
-          const mapped = data.map((d: any) => ({ ...d, showInQuickSale: !!d.showInQuickSale, warehouseStocks: safeJSONParse(d.warehouseStocks, []) }));
+          const mapped = data.map((d: any) => ({
+            ...d,
+            showInQuickSale: !!d.showInQuickSale,
+            warehouseStocks: safeJSONParse(d.warehouseStocks, []),
+            variants: safeJSONParse(d.variants, [])
+          }));
           globalProducts = mapped;
           primeApiCache('/api/products', mapped);
         } },
@@ -282,6 +387,9 @@ export async function initializeStore(force = false): Promise<any> {
           globalWarehouses = data;
           primeApiCache('/api/warehouses', data);
         } },
+      ];
+
+      const secondaryTables = [
         { name: 'customer_transactions', ref: (data: any) => { globalTransactions = data.map((d: any) => ({ ...d, amount: Number(d.amount) || 0 })); } },
         { name: 'cash_transactions', ref: (data: any) => { globalCashTransactions = data.map((d: any) => ({ ...d, amount: Number(d.amount) || 0 })); } },
         { name: 'boms', ref: (data: any) => { 
@@ -335,7 +443,15 @@ export async function initializeStore(force = false): Promise<any> {
           }); 
         } },
         { name: 'e_invoices', ref: (data: any) => {
-          globalEInvoices = data;
+          globalEInvoices = data.map((d: any) => ({
+            ...d,
+            amount: Number(d.amount) || 0,
+            subTotal: d.subTotal !== undefined && d.subTotal !== null ? Number(d.subTotal) : undefined,
+            taxTotal: d.taxTotal !== undefined && d.taxTotal !== null ? Number(d.taxTotal) : undefined,
+            total: d.total !== undefined && d.total !== null ? Number(d.total) : undefined,
+            items: safeJSONParse(d.items, []),
+            isProcessed: d.isProcessed == 1 || d.isProcessed === true || d.isProcessed === 'true'
+          }));
         } },
         { name: 'service_tickets', ref: (data: any) => {
           globalServiceTickets = data.map((d: any) => ({
@@ -387,41 +503,73 @@ export async function initializeStore(force = false): Promise<any> {
         } }
       ];
 
-      // Single batched request instead of 31 sequential HTTP requests
-      const bootstrapRes = await apiFetch('/api/bootstrap');
-      if (bootstrapRes.ok) {
-        const payload = await bootstrapRes.json();
-        for (const t of tables) {
+      const applyPayload = (payload: Record<string, any>, tableList: { name: string; ref: (data: any) => void }[]) => {
+        for (const t of tableList) {
+          if (!Object.prototype.hasOwnProperty.call(payload, t.name)) continue;
           const data = payload[t.name];
           if (t.name === 'settings') {
             if (Array.isArray(data) && data.length > 0) t.ref(data);
-          } else {
-            t.ref(Array.isArray(data) ? data : []);
+          } else if (Array.isArray(data)) {
+            t.ref(data);
           }
         }
-        if (Array.isArray(payload.stock_transfers)) {
-          primeApiCache('/api/stock_transfers', payload.stock_transfers);
+      };
+
+      // Phase 1 (FAST PATH): Fetch core tables (users, settings, customers, products, categories, brands, warehouses)
+      // immediately without waiting for heavy tables like e_invoices, documents, or thousands of transactions.
+      const coreRes = await apiFetch('/api/bootstrap?scope=core');
+      if (coreRes.ok) {
+        const corePayload = await coreRes.json();
+        applyPayload(corePayload, coreTables);
+        if (corePayload.tenantInfo) {
+          cachedTenantInfo = corePayload.tenantInfo;
         }
-        if (payload.tenantInfo) {
-          cachedTenantInfo = payload.tenantInfo;
-        }
+        isCoreLoaded = true;
         emit();
+
+        // Phase 2 (BACKGROUND): Load remaining secondary tables without blocking Cariler/Ürünler UI
+        apiFetch('/api/bootstrap?scope=secondary')
+          .then(async (secRes) => {
+            if (!secRes.ok) return;
+            const secPayload = await secRes.json();
+            applyPayload(secPayload, secondaryTables);
+            if (Array.isArray(secPayload.stock_transfers)) {
+              primeApiCache('/api/stock_transfers', secPayload.stock_transfers);
+            }
+            emit();
+          })
+          .catch((err) => console.error('Secondary bootstrap failed:', err));
+
         return cachedTenantInfo;
       }
 
-      // Fallback if /api/bootstrap is unavailable
-      for (const t of tables) {
-        const res = await apiFetch(`/api/${t.name}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (t.name === 'settings') {
-            if (data && data.length > 0) t.ref(data);
-          } else {
-            t.ref(data || []);
-          }
-        }
-      }
+      // Parallel fallback if /api/bootstrap is unavailable
+      await Promise.all(
+        coreTables.map(async (t) => {
+          try {
+            const res = await apiFetch(`/api/${t.name}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data)) t.ref(data);
+            }
+          } catch {}
+        })
+      );
+      isCoreLoaded = true;
       emit();
+
+      Promise.all(
+        secondaryTables.map(async (t) => {
+          try {
+            const res = await apiFetch(`/api/${t.name}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data)) t.ref(data);
+            }
+          } catch {}
+        })
+      ).then(() => emit());
+
       return cachedTenantInfo;
     } catch (e) {
       console.error("Failed to initialize store", e);
@@ -444,6 +592,7 @@ export const useAppStore = () => {
   }, []);
 
   return {
+    get isCoreLoaded() { return isCoreLoaded; },
     get users() { return globalUsers; },
     setUsers(updater: any) {
       const old = [...globalUsers];
@@ -458,11 +607,20 @@ export const useAppStore = () => {
       syncArray('customers', old, globalCustomers);
       emit();
     },
+    hydrateCustomers(customersList: Customer[]) {
+      globalCustomers = Array.isArray(customersList) ? customersList : [];
+      emit();
+    },
     get products() { return globalProducts; },
     setProducts(updater: any) {
       const old = [...globalProducts];
       globalProducts = typeof updater === 'function' ? updater(globalProducts) : updater;
       syncArray('products', old, globalProducts);
+      emit();
+    },
+    hydrateProducts(productsList: Product[]) {
+      globalProducts = Array.isArray(productsList) ? productsList : [];
+      primeApiCache('/api/products', globalProducts);
       emit();
     },
     get warehouses() { return globalWarehouses; },
@@ -472,11 +630,20 @@ export const useAppStore = () => {
       syncArray('warehouses', old, globalWarehouses);
       emit();
     },
+    hydrateWarehouses(warehousesList: any[]) {
+      globalWarehouses = Array.isArray(warehousesList) ? warehousesList : [];
+      primeApiCache('/api/warehouses', globalWarehouses);
+      emit();
+    },
     get transactions() { return globalTransactions; },
     setTransactions(updater: any) {
       const old = [...globalTransactions];
       globalTransactions = typeof updater === 'function' ? updater(globalTransactions) : updater;
       syncArray('customer_transactions', old, globalTransactions);
+      emit();
+    },
+    hydrateTransactions(transactionsList: CustomerTransaction[]) {
+      globalTransactions = Array.isArray(transactionsList) ? transactionsList : [];
       emit();
     },
     get cashTransactions() { return globalCashTransactions; },
@@ -529,6 +696,10 @@ export const useAppStore = () => {
       syncArray('e_invoices', old, globalEInvoices);
       emit();
     },
+    hydrateEInvoices(eInvoicesList: EInvoice[]) {
+      globalEInvoices = Array.isArray(eInvoicesList) ? eInvoicesList : [];
+      emit();
+    },
     get settings() { return globalSettings; },
     setSettings(updater: Settings | ((prev: Settings) => Settings)) {
       const old = globalSettings;
@@ -548,6 +719,10 @@ export const useAppStore = () => {
       const old = [...globalReminderNotes];
       globalReminderNotes = typeof updater === 'function' ? updater(globalReminderNotes) : updater;
       syncArray('reminder_notes', old, globalReminderNotes);
+      emit();
+    },
+    hydrateReminderNotes(notesList: ReminderNote[]) {
+      globalReminderNotes = Array.isArray(notesList) ? notesList : [];
       emit();
     },
     get notifications() { return globalNotifications; },

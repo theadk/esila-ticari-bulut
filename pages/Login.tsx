@@ -14,7 +14,7 @@ import {
   Check,
   FileText
 } from 'lucide-react';
-import { useAppStore } from '../lib/store';
+import { useAppStore, setLoggedInUser } from '../lib/store';
 import toast from 'react-hot-toast';
 import { getCities, getDistricts } from '../lib/turkey-data';
 
@@ -220,7 +220,8 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
         const user = await res.json();
         localStorage.setItem('esila_tenant_id', user.vkn || '1111111111');
         localStorage.setItem('esila_saved_username', username);
-        localStorage.setItem('esila_user_id', user.id);
+        localStorage.setItem('esila_user_id', String(user.id));
+        setLoggedInUser(user);
         onLogin();
       } else {
         const err = await res.json();

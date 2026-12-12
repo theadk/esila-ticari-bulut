@@ -7,13 +7,19 @@ interface CacheEntry<T = any> {
   timestamp: number;
 }
 
-const API_CACHE_TTL_MS = 30 * 1000; // 30 seconds client-side cache
+const API_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes client-side cache (mutations invalidate immediately)
 const apiCache = new Map<string, CacheEntry>();
 const inFlightRequests = new Map<string, Promise<any>>();
 
 function getCacheKey(url: string): string {
   const tenantId = localStorage.getItem('esila_tenant_id') || '1111111111';
   return `${tenantId}:${url}`;
+}
+
+export function getCachedApiArray<T>(endpoint: string): T[] | null {
+  const cached = apiCache.get(getCacheKey(endpoint));
+  if (!cached) return null;
+  return cached.data as T[];
 }
 
 export function primeApiCache(endpoint: string, data: any) {

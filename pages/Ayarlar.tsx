@@ -18,8 +18,74 @@ export const Ayarlar: React.FC = () => {
   const [tenantInfo, setTenantInfo] = useState<any>(null);
   const [serverBackups, setServerBackups] = useState<string[]>([]);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [isTestingKolay, setIsTestingKolay] = useState(false);
+  const [kolayTestResult, setKolayTestResult] = useState<{
+    success: boolean;
+    message: string;
+    remainCredit?: number;
+    totalCredit?: number;
+    gbAliases?: string[];
+    pkAliases?: string[];
+    prefixes?: string[];
+  } | null>(null);
 
-  
+  const handleTestKolayConnection = async () => {
+    if (!settings.efatura_username || !settings.efatura_password) {
+      toast.error('Lütfen önce Esila Efatura kullanıcı adı ve şifrenizi girin.');
+      return;
+    }
+    setIsTestingKolay(true);
+    setKolayTestResult(null);
+    try {
+      const res = await fetch('/api/kolayentegrasyon/test-connection', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tenant-id': localStorage.getItem('esila_tenant_id') || '1111111111',
+        },
+        body: JSON.stringify({
+          username: settings.efatura_username,
+          password: settings.efatura_password,
+          apiKey: settings.efatura_apikey || '',
+          vkn: settings.taxNumber || localStorage.getItem('esila_tenant_id') || '',
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setKolayTestResult({
+          success: true,
+          message: data.explanation || 'Esila Efatura bağlantısı başarılı.',
+          remainCredit: data.remainCredit,
+          totalCredit: data.totalCredit,
+          gbAliases: data.gbAliases || [],
+          pkAliases: data.pkAliases || [],
+          prefixes: data.prefixes || [],
+        });
+        // Auto-populate GB / PK alias if currently empty
+        if (data.gbAliases?.length > 0 && !settings.efatura_gb_alias) {
+          handleChange('efatura_gb_alias', data.gbAliases[0]);
+        }
+        if (data.pkAliases?.length > 0 && !settings.efatura_pk_alias) {
+          handleChange('efatura_pk_alias', data.pkAliases[0]);
+        }
+        toast.success(`Bağlantı başarılı! Kalan Kontör: ${data.remainCredit ?? 0}`);
+      } else {
+        setKolayTestResult({
+          success: false,
+          message: data.error || 'Bağlantı başarısız oldu.',
+        });
+        toast.error(data.error || 'Esila Efatura bağlantısı kurulamadı.');
+      }
+    } catch (err: any) {
+      setKolayTestResult({
+        success: false,
+        message: err?.message || 'Sunucuya ulaşılamadı.',
+      });
+      toast.error('Bağlantı testi sırasında hata oluştu.');
+    } finally {
+      setIsTestingKolay(false);
+    }
+  };
   
   const fetchServerBackups = () => {
     fetch('/api/tenant-backups', {
@@ -971,40 +1037,147 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
 
           {activeTab === 'efatura' && (
             <div className="space-y-6 animate-fade-in md:p-8">
-              <h3 className="text-xl font-semibold text-gray-800 border-b pb-2 mb-4">E-Fatura Entegrasyon Ayarları</h3>
-              <p className="text-sm text-gray-600 mb-6">Esila E-Dönüşüm entegratör veya GİB portalı bağlantı ayarlarınız. Kayıt olmak için www.e-esial.com</p>
-              
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-3">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Kullanıcı Adı</label>
+                  <h3 className="text-xl font-semibold text-gray-800">E-Fatura & E-Arşiv Entegrasyon Ayarları</h3>
+                  <p className="text-sm text-gray-500 mt-1">
+                    Esila Efatura web servisleri ile tam entegre e-Fatura & e-Arşiv yapılandırması.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleTestKolayConnection}
+                  disabled={isTestingKolay}
+                  className="px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm"
+                >
+                  <Activity size={16} />
+                  {isTestingKolay ? 'Test Ediliyor...' : 'Bağlantıyı Test Et & Kontör Sorgula'}
+                </button>
+              </div>
+
+              {kolayTestResult && (
+                <div className={`p-4 rounded-xl border text-sm ${kolayTestResult.success ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-800'}`}>
+                  <div className="font-semibold">{kolayTestResult.success ? 'Bağlantı Doğrulandı' : 'Bağlantı Hatası'}</div>
+                  <p className="mt-1">{kolayTestResult.message}</p>
+                  {kolayTestResult.success && (
+                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div className="bg-white/80 rounded-lg p-2.5 border border-emerald-200">
+                        <span className="text-gray-500 block">Kalan Kontör</span>
+                        <span className="text-base font-bold text-emerald-700">{kolayTestResult.remainCredit ?? 0}</span>
+                        {kolayTestResult.totalCredit !== undefined && (
+                          <span className="text-gray-400 ml-1">/ {kolayTestResult.totalCredit}</span>
+                        )}
+                      </div>
+                      <div className="bg-white/80 rounded-lg p-2.5 border border-emerald-200">
+                        <span className="text-gray-500 block">Gönderici Birim (GB)</span>
+                        <span className="font-medium text-gray-800 break-all">{kolayTestResult.gbAliases?.[0] || 'Bulunamadı'}</span>
+                      </div>
+                      <div className="bg-white/80 rounded-lg p-2.5 border border-emerald-200">
+                        <span className="text-gray-500 block">Posta Kutusu (PK)</span>
+                        <span className="font-medium text-gray-800 break-all">{kolayTestResult.pkAliases?.[0] || 'Bulunamadı'}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-3xl">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Web Servis Kullanıcı Adı</label>
                   <input 
                     type="text" 
                     value={settings.efatura_username || ''}
                     onChange={(e) => handleChange('efatura_username', e.target.value)}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="Esila Portal Kullanıcı Adı"
+                    placeholder="Esila Efatura Kullanıcı Adı"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Şifre</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Web Servis Şifresi</label>
                   <input 
                     type="password" 
                     value={settings.efatura_password || ''}
                     onChange={(e) => handleChange('efatura_password', e.target.value)}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="Portal Şifresi"
+                    placeholder="Esila Efatura Şifresi"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">E-Fatura Seri Öneki (3 Karakter)</label>
+                  <input 
+                    type="text"
+                    maxLength={3}
+                    value={settings.prefix_efatura || 'ESL'}
+                    onChange={(e) => handleChange('prefix_efatura', e.target.value.toUpperCase())}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 uppercase"
+                    placeholder="ESL"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">E-Arşiv Seri Öneki (3 Karakter)</label>
+                  <input 
+                    type="text"
+                    maxLength={3}
+                    value={settings.prefix_earsiv || 'EAR'}
+                    onChange={(e) => handleChange('prefix_earsiv', e.target.value.toUpperCase())}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 uppercase"
+                    placeholder="EAR"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Gönderici Birim Etiketi (GB URN)</label>
+                  <input 
+                    type="text"
+                    value={settings.efatura_gb_alias || ''}
+                    onChange={(e) => handleChange('efatura_gb_alias', e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                    placeholder="urn:mail:defaultgb@firma.com"
+                  />
+                  <p className="mt-1 text-xs text-gray-500">Bağlantıyı test ettiğinizde Esila Efatura'dan otomatik doldurulur.</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Posta Kutusu Etiketi (PK URN)</label>
+                  <input 
+                    type="text"
+                    value={settings.efatura_pk_alias || ''}
+                    onChange={(e) => handleChange('efatura_pk_alias', e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                    placeholder="urn:mail:defaultpk@firma.com"
                   />
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">API Anahtarı (API Key)</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">API Anahtarı (Opsiyonel)</label>
                   <input 
                     type="text" 
                     value={settings.efatura_apikey || ''}
                     onChange={(e) => handleChange('efatura_apikey', e.target.value)}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="Entegratör API Key"
+                    placeholder="Varsa entegratör API anahtarı"
                   />
-                  <p className="mt-1 text-xs text-gray-500">Esila E-Fatura API üzerinden belge gönderimi için entegratörünüzden alacağınız API şifresi veya anahtarı.</p>
+                </div>
+                <div className="md:col-span-2 flex items-center gap-3 p-3 bg-gray-50 rounded-lg border border-gray-200">
+                  <input
+                    id="efatura_auto_number"
+                    type="checkbox"
+                    checked={settings.efatura_auto_number !== false}
+                    onChange={(e) => handleChange('efatura_auto_number', e.target.checked)}
+                    className="w-4 h-4 text-emerald-600 rounded border-gray-300 focus:ring-emerald-500"
+                  />
+                  <label htmlFor="efatura_auto_number" className="text-sm text-gray-700 cursor-pointer">
+                    <strong>Otomatik GİB Seri Numarası Ata</strong> — Gönderim sırasında fatura numarası seçtiğiniz seri öneki ile Esila Efatura tarafından sıralı olarak üretilir.
+                  </label>
+                </div>
+                <div className="md:col-span-2 flex items-center gap-3 p-3 bg-indigo-50/60 rounded-lg border border-indigo-200">
+                  <input
+                    id="efatura_auto_queue"
+                    type="checkbox"
+                    checked={Boolean(settings.efatura_auto_queue)}
+                    onChange={(e) => handleChange('efatura_auto_queue', e.target.checked)}
+                    className="w-4 h-4 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500"
+                  />
+                  <label htmlFor="efatura_auto_queue" className="text-sm text-indigo-950 cursor-pointer">
+                    <strong>Taslakları Otomatik Kuyruğa Al ve Gönder</strong> — Oluşturulan e-Fatura / e-Arşiv taslakları arka planda otomatik kuyruğa alınıp Esila Efatura'ya sırayla gönderilir.
+                  </label>
                 </div>
               </div>
             </div>

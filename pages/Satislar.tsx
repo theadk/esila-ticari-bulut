@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { useAppStore } from '../lib/store';
+import { apiFetch, invalidateApiCache } from '../lib/api';
 import { 
   FileText, Search, Filter, ShoppingCart, ShoppingBag, ArrowUpRight, 
   Eye, Calendar, Box, Package, User, Hash, FileCheck, CircleDollarSign, X, RotateCcw,
-  Download, Trash2, CheckSquare, Square, Receipt, Printer
+  Download, Trash2, CheckSquare, Square, Receipt, Printer, Send, ShieldCheck, RefreshCw, AlertCircle, Layers
 } from 'lucide-react';
 import { Order, OrderStatus } from '../types';
 import * as XLSX from 'xlsx';
@@ -18,6 +19,28 @@ export const Satislar: React.FC = () => {
   const [endDate, setEndDate] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+
+  // Single E-Fatura / E-Arşiv creation modal state
+  const [invoiceModalOrder, setInvoiceModalOrder] = useState<Order | null>(null);
+  const [invoiceChannel, setInvoiceChannel] = useState<'E-Fatura' | 'E-Arşiv Fatura'>('E-Arşiv Fatura');
+  const [invoiceScenario, setInvoiceScenario] = useState<string>('EARSIVFATURA');
+  const [invoiceTypeCode, setInvoiceTypeCode] = useState<string>('SATIS');
+  const [invoiceExceptionCode, setInvoiceExceptionCode] = useState<string>('');
+  const [invoiceDestinationUrn, setInvoiceDestinationUrn] = useState<string>('');
+  const [invoiceNote, setInvoiceNote] = useState<string>('');
+  const [isCheckingTaxpayer, setIsCheckingTaxpayer] = useState(false);
+  const [taxpayerInfo, setTaxpayerInfo] = useState<{
+    checked: boolean;
+    isEFaturaUser: boolean;
+    title?: string;
+    aliases: Array<{ alias: string; title?: string; type?: string }>;
+    message?: string;
+  } | null>(null);
+  const [isSubmittingInvoice, setIsSubmittingInvoice] = useState(false);
+
+  // Bulk E-Fatura modal state
+  const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
 
   const getOrderSource = (order: Order) => {
     if (order.proposalId) {
@@ -209,19 +232,490 @@ export const Satislar: React.FC = () => {
     XLSX.writeFile(wb, `secili_satislar_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
+  const findOrderInvoice = (orderId: string) => {
+    return (store.eInvoices || []).find(
+      (inv: any) => String(inv.orderId || '') === String(orderId) && inv.status !== 'Reddedildi'
+    );
+  };
+
+  const buildOrderInvoiceData = (order: Order) => {
+    const customer = (store.customers || []).find(
+      (c: any) =>
+        (order.customerId && String(c.id) === String(order.customerId)) ||
+        (order.customerName && (c.name === order.customerName || c.companyName === order.customerName))
+    );
+
+    const enrichedItems = (order.items || []).map((item: any) => {
+      const product = (store.products || []).find((p: any) => String(p.id) === String(item.productId));
+      const taxRate = Number.isFinite(Number(item.taxRate))
+        ? Number(item.taxRate)
+        : Number.isFinite(Number(product?.taxRate))
+          ? Number(product?.taxRate)
+          : 20;
+      return {
+        productId: item.productId,
+        productName: item.productName || product?.name || 'Ürün / Hizmet',
+        code: product?.code || product?.barcode || '',
+        quantity: Number(item.quantity) || 1,
+        unit: item.unit || product?.unit || 'Adet',
+        price: Number(item.price) || 0,
+        taxRate,
+        discount: Number(item.discount) || 0,
+      };
+    });
+
+    const total = Number(order.total) || enrichedItems.reduce((s, it) => s + it.price * it.quantity, 0);
+    let subTotal = Number(order.subTotal) || 0;
+    let taxTotal = Number(order.taxTotal) || 0;
+    if (!subTotal && total > 0) {
+      let calcSub = 0;
+      let calcTax = 0;
+      for (const it of enrichedItems) {
+        const gross = it.price * it.quantity * (1 - (it.discount || 0) / 100);
+        const net = gross / (1 + (it.taxRate || 0) / 100);
+        calcSub += net;
+        calcTax += gross - net;
+      }
+      subTotal = Number(calcSub.toFixed(2));
+      taxTotal = Number(calcTax.toFixed(2));
+    }
+
+    return { customer, enrichedItems, subTotal, taxTotal, total };
+  };
+
+  const generateDraftInvoiceId = (channel: 'E-Fatura' | 'E-Arşiv Fatura') => {
+    const prefix =
+      channel === 'E-Fatura'
+        ? String(store.settings.prefix_efatura || 'ESL').trim().toUpperCase().slice(0, 3) || 'ESL'
+        : String(store.settings.prefix_earsiv || 'EAR').trim().toUpperCase().slice(0, 3) || 'EAR';
+    const year = new Date().getFullYear();
+    const seq = String(Date.now()).slice(-7);
+    return `${prefix}${year}00${seq}`;
+  };
+
+  const persistNewEInvoice = async (invoiceRecord: any) => {
+    const res = await apiFetch('/api/e_invoices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(invoiceRecord),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(errText || 'Fatura veritabanına kaydedilemedi.');
+    }
+    invalidateApiCache();
+    store.hydrateEInvoices([invoiceRecord, ...(store.eInvoices || []).filter((i: any) => String(i.id) !== String(invoiceRecord.id))]);
+  };
+
+  const openInvoiceModal = async (order: Order) => {
+    if (order.status === OrderStatus.CANCELLED) {
+      toast.error('İptal edilmiş satış için e-Fatura oluşturulamaz.');
+      return;
+    }
+    const existing = findOrderInvoice(order.id);
+    if (existing) {
+      toast.error(`Bu satış için zaten fatura mevcut (${existing.id} - ${existing.status}).`);
+      return;
+    }
+
+    setInvoiceModalOrder(order);
+    setInvoiceChannel('E-Arşiv Fatura');
+    setInvoiceScenario('EARSIVFATURA');
+    setInvoiceTypeCode('SATIS');
+    setInvoiceExceptionCode('');
+    setInvoiceDestinationUrn('');
+    setInvoiceNote(order.notes || `Sipariş / Satış No: ${order.id}`);
+    setTaxpayerInfo(null);
+
+    const { customer } = buildOrderInvoiceData(order);
+    const cleanVkn = String(customer?.taxNumber || '').replace(/\D/g, '');
+    const hasKolayCreds = Boolean(store.settings.efatura_username);
+
+    if (hasKolayCreds && (cleanVkn.length === 10 || cleanVkn.length === 11)) {
+      setIsCheckingTaxpayer(true);
+      try {
+        const res = await apiFetch('/api/kolayentegrasyon/check-taxpayer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ vkn: cleanVkn }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          const isEF = Boolean(data.isEFaturaUser);
+          setInvoiceChannel(isEF ? 'E-Fatura' : 'E-Arşiv Fatura');
+          setInvoiceScenario(isEF ? 'TEMELFATURA' : 'EARSIVFATURA');
+          setInvoiceDestinationUrn(isEF ? (data.defaultPkAlias || '') : '');
+          setTaxpayerInfo({
+            checked: true,
+            isEFaturaUser: isEF,
+            title: data.title || '',
+            aliases: Array.isArray(data.aliases) ? data.aliases : [],
+          });
+        } else {
+          setTaxpayerInfo({
+            checked: false,
+            isEFaturaUser: false,
+            aliases: [],
+            message: data.error || 'Mükellefiyet sorgulanamadı, varsayılan olarak E-Arşiv seçildi.',
+          });
+        }
+      } catch {
+        setTaxpayerInfo({
+          checked: false,
+          isEFaturaUser: false,
+          aliases: [],
+          message: 'Esila Efatura mükellef sorgusuna ulaşılamadı.',
+        });
+      } finally {
+        setIsCheckingTaxpayer(false);
+      }
+    } else if (!hasKolayCreds) {
+      setTaxpayerInfo({
+        checked: false,
+        isEFaturaUser: false,
+        aliases: [],
+        message: 'Esila Efatura ayarları tanımlı değil. Taslak oluşturabilir veya Ayarlar > E-Fatura bölümünden bilgilerinizi girebilirsiniz.',
+      });
+    } else {
+      setTaxpayerInfo({
+        checked: false,
+        isEFaturaUser: false,
+        aliases: [],
+        message: 'Müşteride geçerli VKN/TCKN bulunmadığı için E-Arşiv Fatura seçildi.',
+      });
+    }
+  };
+
+  const handleSubmitSingleInvoice = async (mode: 'send' | 'draft' | 'queue') => {
+    if (!invoiceModalOrder) return;
+    setIsSubmittingInvoice(true);
+    try {
+      const { customer, enrichedItems, subTotal, taxTotal, total } = buildOrderInvoiceData(invoiceModalOrder);
+      const issueDate = new Date(invoiceModalOrder.date || Date.now()).toISOString().slice(0, 10);
+      const draftId = generateDraftInvoiceId(invoiceChannel);
+
+      const baseInvoice = {
+        id: draftId,
+        orderId: invoiceModalOrder.id,
+        customerName: customer?.companyName || customer?.name || invoiceModalOrder.customerName || 'Müşteri',
+        amount: total,
+        subTotal,
+        taxTotal,
+        total,
+        currency: invoiceModalOrder.currency || 'TRY',
+        exchangeRate: invoiceModalOrder.exchangeRate || 1,
+        type: invoiceChannel,
+        scenario: invoiceChannel === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : invoiceScenario,
+        invoiceType: invoiceTypeCode,
+        exceptionCode: invoiceTypeCode === 'ISTISNA' ? invoiceExceptionCode.trim() : '',
+        destinationUrn: invoiceDestinationUrn.trim(),
+        date: issueDate,
+        note: invoiceNote.trim(),
+        notes: invoiceNote.trim(),
+        items: enrichedItems,
+        status: 'Taslak' as const,
+      };
+
+      if (mode === 'draft' || mode === 'queue') {
+        if (mode === 'queue' && !store.settings.efatura_username) {
+          toast.error('Kuyruğa almak için Ayarlar > E-Fatura Entegrasyon bilgilerini giriniz.');
+          return;
+        }
+
+        await persistNewEInvoice(baseInvoice);
+        const shouldEnqueue =
+          mode === 'queue' ||
+          (Boolean(store.settings.efatura_auto_queue) && Boolean(store.settings.efatura_username));
+
+        if (shouldEnqueue) {
+          try {
+            const qRes = await apiFetch('/api/kolayentegrasyon/queue/enqueue', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                items: [
+                  {
+                    invoice: baseInvoice,
+                    customer: customer || { name: baseInvoice.customerName },
+                    items: enrichedItems,
+                    channel: invoiceChannel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv',
+                    autoDetectChannel: !taxpayerInfo?.checked,
+                    maxAttempts: 3,
+                  },
+                ],
+                processNow: true,
+              }),
+            });
+            const qData = await qRes.json();
+            if (qData.success) {
+              toast.success(
+                mode === 'queue'
+                  ? `${invoiceChannel} otomatik gönderim kuyruğuna eklendi (${draftId}). E-Fatura > Kuyruk sekmesinden takip edebilirsiniz.`
+                  : `${invoiceChannel} taslağı oluşturuldu (${draftId}) ve otomatik kuyruğa alındı.`
+              );
+            } else {
+              toast.success(`${invoiceChannel} taslağı oluşturuldu (${draftId}), ancak kuyruğa alınamadı: ${qData.error || ''}`);
+            }
+          } catch {
+            toast.success(`${invoiceChannel} taslağı oluşturuldu (${draftId}). E-Fatura > Taslaklar sekmesinden gönderebilirsiniz.`);
+          }
+        } else {
+          toast.success(`${invoiceChannel} taslağı oluşturuldu (${draftId}). E-Fatura > Taslaklar sekmesinden görüntüleyebilirsiniz.`);
+        }
+        setInvoiceModalOrder(null);
+        return;
+      }
+
+      if (!store.settings.efatura_username) {
+        toast.error('Direkt gönderim için Ayarlar > E-Fatura Entegrasyon bilgilerini giriniz veya "Taslak Olarak Kaydet" seçeneğini kullanınız.');
+        return;
+      }
+
+      const res = await apiFetch('/api/kolayentegrasyon/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invoice: baseInvoice,
+          customer: customer || { name: baseInvoice.customerName },
+          items: enrichedItems,
+          channel: invoiceChannel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv',
+          autoDetectChannel: !taxpayerInfo?.checked,
+        }),
+      });
+      const data = await res.json();
+      if (!data.success) {
+        toast.error('Esila Efatura Gönderim Hatası: ' + (data.error || data.explanation || 'Fatura gönderilemedi.'));
+        return;
+      }
+
+      const resolvedType = data.channel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv Fatura';
+      const sentInvoice = {
+        ...baseInvoice,
+        id: data.documentID || draftId,
+        uuid: data.documentUUID || '',
+        type: resolvedType,
+        scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : baseInvoice.scenario,
+        destinationUrn: data.destinationUrn || baseInvoice.destinationUrn,
+        xmlContent: data.xmlContent || '',
+        status: 'Gönderildi' as const,
+        gibStatusCode: data.code || '0',
+        gibStatusExplanation: data.explanation || 'Esila Efatura servisine iletildi.',
+      };
+
+      await persistNewEInvoice(sentInvoice);
+      toast.success(`${resolvedType} Esila Efatura üzerinden başarıyla gönderildi! Belge No: ${sentInvoice.id}`);
+      setInvoiceModalOrder(null);
+    } catch (err: any) {
+      toast.error('E-Fatura oluşturma hatası: ' + (err?.message || ''));
+    } finally {
+      setIsSubmittingInvoice(false);
+    }
+  };
+
   const handleBulkInvoice = () => {
     if (selectedOrderIds.length === 0) return;
-    
-    toast.promise(
-      new Promise((resolve) => setTimeout(resolve, 1500)),
-      {
-        loading: `${selectedOrderIds.length} adet satış için E-Fatura oluşturuluyor...`,
-        success: `${selectedOrderIds.length} adet E-Fatura başarıyla oluşturuldu!`,
-        error: 'E-Fatura oluşturulurken bir hata oluştu.',
+    setIsBulkModalOpen(true);
+  };
+
+  const handleExecuteBulkInvoice = async (mode: 'send' | 'draft' | 'queue') => {
+    const selectedOrders = (store.orders || []).filter((o) => selectedOrderIds.includes(o.id));
+    const eligibleOrders = selectedOrders.filter(
+      (o) => o.status !== OrderStatus.CANCELLED && !findOrderInvoice(o.id)
+    );
+
+    if (eligibleOrders.length === 0) {
+      toast.error('Seçili satışların tamamı iptal edilmiş veya zaten faturalandırılmış.');
+      setIsBulkModalOpen(false);
+      return;
+    }
+
+    if ((mode === 'send' || mode === 'queue') && !store.settings.efatura_username) {
+      toast.error('Esila Efatura bilgileri tanımlı değil. Lütfen Ayarlar > E-Fatura bölümünden bilgilerinizi girin veya taslak oluşturun.');
+      return;
+    }
+
+    setBulkProgress({ current: 0, total: eligibleOrders.length });
+    let successCount = 0;
+    let failCount = 0;
+    let lastError = '';
+    const createdInvoices: any[] = [];
+    const queuePayloads: any[] = [];
+
+    for (let idx = 0; idx < eligibleOrders.length; idx++) {
+      const order = eligibleOrders[idx];
+      setBulkProgress({ current: idx + 1, total: eligibleOrders.length });
+
+      try {
+        const { customer, enrichedItems, subTotal, taxTotal, total } = buildOrderInvoiceData(order);
+        const issueDate = new Date(order.date || Date.now()).toISOString().slice(0, 10);
+        const cleanVkn = String(customer?.taxNumber || '').replace(/\D/g, '');
+
+        let channel: 'E-Fatura' | 'E-Arşiv Fatura' = 'E-Arşiv Fatura';
+        let scenario = 'EARSIVFATURA';
+        let destinationUrn = '';
+
+        if (mode === 'draft' && store.settings.efatura_username && (cleanVkn.length === 10 || cleanVkn.length === 11)) {
+          try {
+            const tpRes = await apiFetch('/api/kolayentegrasyon/check-taxpayer', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ vkn: cleanVkn }),
+            });
+            const tpData = await tpRes.json();
+            if (tpData.success && tpData.isEFaturaUser) {
+              channel = 'E-Fatura';
+              scenario = 'TEMELFATURA';
+              destinationUrn = tpData.defaultPkAlias || '';
+            }
+          } catch {
+            // default to E-Arşiv
+          }
+        }
+
+        const draftId = `${generateDraftInvoiceId(channel)}-${idx + 1}`.slice(0, 16);
+        const baseInvoice = {
+          id: draftId,
+          orderId: order.id,
+          customerName: customer?.companyName || customer?.name || order.customerName || 'Müşteri',
+          amount: total,
+          subTotal,
+          taxTotal,
+          total,
+          currency: order.currency || 'TRY',
+          exchangeRate: order.exchangeRate || 1,
+          type: channel,
+          scenario,
+          invoiceType: 'SATIS',
+          destinationUrn,
+          date: issueDate,
+          note: order.notes || `Sipariş / Satış No: ${order.id}`,
+          notes: order.notes || `Sipariş / Satış No: ${order.id}`,
+          items: enrichedItems,
+          status: 'Taslak' as const,
+        };
+
+        if (mode === 'draft' || mode === 'queue') {
+          const saveRes = await apiFetch('/api/e_invoices', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(baseInvoice),
+          });
+          if (!saveRes.ok) throw new Error('DB kayıt hatası');
+          createdInvoices.push(baseInvoice);
+          if (mode === 'queue' || (Boolean(store.settings.efatura_auto_queue) && Boolean(store.settings.efatura_username))) {
+            queuePayloads.push({
+              invoice: baseInvoice,
+              customer: customer || { name: baseInvoice.customerName },
+              items: enrichedItems,
+              autoDetectChannel: true,
+              maxAttempts: 3,
+            });
+          }
+          successCount++;
+        } else {
+          const sendRes = await apiFetch('/api/kolayentegrasyon/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              invoice: baseInvoice,
+              customer: customer || { name: baseInvoice.customerName },
+              items: enrichedItems,
+              autoDetectChannel: true,
+            }),
+          });
+          const data = await sendRes.json();
+          if (!data.success) {
+            failCount++;
+            lastError = data.error || data.explanation || 'Gönderim hatası';
+            continue;
+          }
+
+          const resolvedType = data.channel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv Fatura';
+          const sentRecord = {
+            ...baseInvoice,
+            id: data.documentID || draftId,
+            uuid: data.documentUUID || '',
+            type: resolvedType,
+            scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : 'TEMELFATURA',
+            destinationUrn: data.destinationUrn || '',
+            xmlContent: data.xmlContent || '',
+            status: 'Gönderildi' as const,
+            gibStatusCode: data.code || '0',
+            gibStatusExplanation: data.explanation || 'Esila Efatura servisine iletildi.',
+          };
+
+          const saveRes = await apiFetch('/api/e_invoices', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sentRecord),
+          });
+          if (!saveRes.ok) throw new Error('DB kayıt hatası');
+          createdInvoices.push(sentRecord);
+          successCount++;
+        }
+      } catch (err: any) {
+        failCount++;
+        lastError = err?.message || 'Beklenmeyen hata';
       }
-    ).then(() => {
-      setSelectedOrderIds([]);
-    });
+    }
+
+    let queuedTotal = 0;
+    if (queuePayloads.length > 0) {
+      for (let offset = 0; offset < queuePayloads.length; offset += 100) {
+        const chunk = queuePayloads.slice(offset, offset + 100);
+        try {
+          const qRes = await apiFetch('/api/kolayentegrasyon/queue/enqueue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              items: chunk,
+              processNow: offset + 100 >= queuePayloads.length,
+            }),
+          });
+          const qData = await qRes.json();
+          if (qData.success) {
+            queuedTotal += Number(qData.enqueuedCount || 0);
+          }
+        } catch {
+          // draft already saved; user can enqueue from EFatura page
+        }
+      }
+    }
+
+    if (createdInvoices.length > 0) {
+      invalidateApiCache();
+      const createdIds = new Set(createdInvoices.map((i) => String(i.id)));
+      store.hydrateEInvoices([
+        ...createdInvoices,
+        ...(store.eInvoices || []).filter((i: any) => !createdIds.has(String(i.id))),
+      ]);
+    }
+
+    setBulkProgress(null);
+    setIsBulkModalOpen(false);
+    setSelectedOrderIds([]);
+
+    if (successCount > 0) {
+      if (mode === 'queue') {
+        toast.success(
+          `${queuedTotal || successCount} adet fatura otomatik gönderim kuyruğuna alındı. Arka planda Esila Efatura'ya iletilecektir.${failCount > 0 ? ` (${failCount} hatalı)` : ''}`
+        );
+      } else if (mode === 'send') {
+        toast.success(
+          `${successCount} adet fatura Esila Efatura'ya gönderildi.${failCount > 0 ? ` (${failCount} hatalı)` : ''}`
+        );
+      } else if (queuedTotal > 0) {
+        toast.success(
+          `${successCount} adet fatura taslağı oluşturuldu ve otomatik kuyruğa alındı.${failCount > 0 ? ` (${failCount} hatalı)` : ''}`
+        );
+      } else {
+        toast.success(
+          `${successCount} adet fatura taslağı oluşturuldu.${failCount > 0 ? ` (${failCount} hatalı)` : ''}`
+        );
+      }
+    } else if (failCount > 0) {
+      toast.error(`Faturalar oluşturulamadı (${failCount} hatalı): ${lastError}`);
+    }
   };
 
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -525,6 +1019,7 @@ export const Satislar: React.FC = () => {
                 filteredOrders.map(order => {
                   const source = getOrderSource(order);
                   const SourceIcon = source.icon;
+                  const linkedInvoice = findOrderInvoice(order.id);
                   return (
                     <tr key={order.id} className="hover:bg-gray-50/50 transition-colors group">
                       <td className="px-6 py-4 w-12" onClick={(e) => e.stopPropagation()}>
@@ -572,12 +1067,39 @@ export const Satislar: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border ${getStatusStyle(order.status)}`}>
-                          {order.status}
-                        </span>
+                        <div className="flex flex-col gap-1 items-start">
+                          <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border ${getStatusStyle(order.status)}`}>
+                            {order.status}
+                          </span>
+                          {linkedInvoice && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                                linkedInvoice.status === 'Onaylandı'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : linkedInvoice.status === 'Taslak'
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                              }`}
+                              title={`Belge No: ${linkedInvoice.id}`}
+                            >
+                              <Receipt className="w-3 h-3" />
+                              {linkedInvoice.type === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv'} ({linkedInvoice.status})
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-2">
+                          {order.status !== OrderStatus.CANCELLED && !linkedInvoice && (
+                            <button
+                              onClick={() => openInvoiceModal(order)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
+                              title="Esila Efatura ile E-Fatura / E-Arşiv Oluştur"
+                            >
+                              <Receipt className="w-4 h-4" />
+                              E-Fatura
+                            </button>
+                          )}
                           <button
                             onClick={() => handlePrintOrder(order)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 bg-gray-50 hover:bg-gray-100 rounded-lg transition-colors"
@@ -729,7 +1251,22 @@ export const Satislar: React.FC = () => {
               )}
             </div>
             
-            <div className="p-6 border-t border-gray-100 bg-gray-50 rounded-b-2xl flex justify-end">
+            <div className="p-6 border-t border-gray-100 bg-gray-50 rounded-b-2xl flex justify-between items-center gap-3 flex-wrap">
+              <div>
+                {selectedOrder.status !== OrderStatus.CANCELLED && !findOrderInvoice(selectedOrder.id) && (
+                  <button
+                    onClick={() => {
+                      const target = selectedOrder;
+                      setSelectedOrder(null);
+                      openInvoiceModal(target);
+                    }}
+                    className="px-5 py-2.5 bg-emerald-600 text-white hover:bg-emerald-700 rounded-xl font-medium transition-colors inline-flex items-center gap-2 shadow-sm"
+                  >
+                    <Receipt className="w-4 h-4" />
+                    E-Fatura / E-Arşiv Oluştur
+                  </button>
+                )}
+              </div>
               <button
                 onClick={() => setSelectedOrder(null)}
                 className="px-6 py-2.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 rounded-xl font-medium transition-colors"
@@ -740,6 +1277,299 @@ export const Satislar: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Tekli Satış E-Fatura / E-Arşiv Oluşturma Modalı (KolayEntegrasyon) */}
+      {invoiceModalOrder && (() => {
+        const { customer, enrichedItems, subTotal, taxTotal, total } = buildOrderInvoiceData(invoiceModalOrder);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between p-5 border-b border-gray-100 bg-gray-50">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 flex items-center justify-center">
+                    <Receipt className="w-5 h-5 text-emerald-700" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-gray-900">Esila Efatura</h3>
+                    <p className="text-xs text-gray-500">Satış #{invoiceModalOrder.id}</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setInvoiceModalOrder(null)}
+                  disabled={isSubmittingInvoice}
+                  className="p-2 text-gray-400 hover:bg-gray-200 hover:text-gray-600 rounded-xl transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {/* Customer & Order summary */}
+                <div className="bg-gray-50 rounded-xl p-4 border border-gray-200 space-y-1.5 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Müşteri:</span>
+                    <span className="font-semibold text-gray-900">{customer?.companyName || customer?.name || invoiceModalOrder.customerName}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">VKN / TCKN:</span>
+                    <span className="font-mono text-gray-800">{customer?.taxNumber || 'Belirtilmemiş (11111111111)'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Kalem / Tutar:</span>
+                    <span className="font-bold text-emerald-700">
+                      {enrichedItems.length} kalem • {total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {invoiceModalOrder.currency || 'TRY'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs text-gray-500">
+                    <span>Matrah: {subTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</span>
+                    <span>KDV: {taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</span>
+                  </div>
+                </div>
+
+                {/* Live GİB Taxpayer Check Result */}
+                {isCheckingTaxpayer ? (
+                  <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs flex items-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                    <span>Esila Efatura üzerinden GİB e-Fatura mükellefiyeti sorgulanıyor...</span>
+                  </div>
+                ) : taxpayerInfo?.checked ? (
+                  <div className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                    taxpayerInfo.isEFaturaUser
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}>
+                    <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">
+                        {taxpayerInfo.isEFaturaUser
+                          ? 'GİB E-Fatura Mükellefi Tespit Edildi'
+                          : 'E-Fatura Mükellefi Değil — E-Arşiv Fatura Seçildi'}
+                      </div>
+                      {taxpayerInfo.title && <div className="mt-0.5">GİB Unvan: {taxpayerInfo.title}</div>}
+                    </div>
+                  </div>
+                ) : taxpayerInfo?.message ? (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{taxpayerInfo.message}</span>
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Fatura Kanalı</label>
+                    <select
+                      value={invoiceChannel}
+                      onChange={(e) => {
+                        const val = e.target.value as 'E-Fatura' | 'E-Arşiv Fatura';
+                        setInvoiceChannel(val);
+                        setInvoiceScenario(val === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : 'TEMELFATURA');
+                      }}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="E-Fatura">E-Fatura</option>
+                      <option value="E-Arşiv Fatura">E-Arşiv Fatura</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Senaryo</label>
+                    <select
+                      value={invoiceScenario}
+                      onChange={(e) => setInvoiceScenario(e.target.value)}
+                      disabled={invoiceChannel === 'E-Arşiv Fatura'}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-100"
+                    >
+                      {invoiceChannel === 'E-Arşiv Fatura' ? (
+                        <option value="EARSIVFATURA">EARSIVFATURA (E-Arşiv)</option>
+                      ) : (
+                        <>
+                          <option value="TEMELFATURA">TEMELFATURA (Temel)</option>
+                          <option value="TICARIFATURA">TICARIFATURA (Ticari)</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Fatura Türü</label>
+                    <select
+                      value={invoiceTypeCode}
+                      onChange={(e) => setInvoiceTypeCode(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="SATIS">SATIŞ</option>
+                      <option value="IADE">İADE</option>
+                      <option value="ISTISNA">İSTİSNA</option>
+                    </select>
+                  </div>
+                  {invoiceTypeCode === 'ISTISNA' && (
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">İstisna Kodu</label>
+                      <input
+                        type="text"
+                        value={invoiceExceptionCode}
+                        onChange={(e) => setInvoiceExceptionCode(e.target.value)}
+                        placeholder="Örn: 351"
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {invoiceChannel === 'E-Fatura' && (
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Alıcı Posta Kutusu (PK) Etiketi</label>
+                    {taxpayerInfo?.aliases && taxpayerInfo.aliases.length > 1 ? (
+                      <select
+                        value={invoiceDestinationUrn}
+                        onChange={(e) => setInvoiceDestinationUrn(e.target.value)}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {taxpayerInfo.aliases.map((a, idx) => (
+                          <option key={idx} value={a.alias}>{a.alias}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={invoiceDestinationUrn}
+                        onChange={(e) => setInvoiceDestinationUrn(e.target.value)}
+                        placeholder="urn:mail:defaultpk@..."
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Fatura Notu</label>
+                  <input
+                    type="text"
+                    value={invoiceNote}
+                    onChange={(e) => setInvoiceNote(e.target.value)}
+                    placeholder="Fatura üzerinde görünecek açıklama..."
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-gray-100 bg-gray-50 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModalOrder(null)}
+                  disabled={isSubmittingInvoice}
+                  className="px-4 py-2 border border-gray-300 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-100"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSubmitSingleInvoice('draft')}
+                  disabled={isSubmittingInvoice || isCheckingTaxpayer}
+                  className="px-4 py-2 bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 rounded-xl text-sm font-medium inline-flex items-center gap-1.5"
+                >
+                  <FileText className="w-4 h-4" />
+                  {store.settings.efatura_auto_queue ? 'Taslak + Oto Kuyruk' : 'Taslak Olarak Kaydet'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSubmitSingleInvoice('queue')}
+                  disabled={isSubmittingInvoice || isCheckingTaxpayer}
+                  className="px-4 py-2 bg-indigo-600 text-white hover:bg-indigo-700 disabled:bg-gray-400 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+                >
+                  <Layers className="w-4 h-4" />
+                  Kuyruğa Al
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSubmitSingleInvoice('send')}
+                  disabled={isSubmittingInvoice || isCheckingTaxpayer}
+                  className="px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-700 disabled:bg-gray-400 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+                >
+                  <Send className="w-4 h-4" />
+                  {isSubmittingInvoice ? 'Gönderiliyor...' : "Esila Efatura'ya Gönder"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Toplu Satış E-Fatura / E-Arşiv Modalı */}
+      {isBulkModalOpen && (() => {
+        const selectedOrders = (store.orders || []).filter((o) => selectedOrderIds.includes(o.id));
+        const eligibleCount = selectedOrders.filter(
+          (o) => o.status !== OrderStatus.CANCELLED && !findOrderInvoice(o.id)
+        ).length;
+        const skippedCount = selectedOrders.length - eligibleCount;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold text-gray-900">Toplu E-Fatura / E-Arşiv Oluştur</h3>
+                <button
+                  onClick={() => setIsBulkModalOpen(false)}
+                  disabled={bulkProgress !== null}
+                  className="p-1.5 text-gray-400 hover:bg-gray-100 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <p className="text-sm text-gray-600 mb-3">
+                Seçilen <span className="font-bold text-gray-900">{eligibleCount}</span> satış için Esila Efatura entegrasyonuna göre (alıcının GİB mükellefiyeti otomatik kontrol edilerek) fatura oluşturulacaktır.
+              </p>
+              {skippedCount > 0 && (
+                <div className="mb-4 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                  {skippedCount} adet iptal edilmiş veya zaten faturası kesilmiş satış otomatik olarak atlanacaktır.
+                </div>
+              )}
+              {bulkProgress && (
+                <div className="mb-4 p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-xs font-medium text-indigo-800 flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>İşleniyor: {bulkProgress.current} / {bulkProgress.total}</span>
+                </div>
+              )}
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleExecuteBulkInvoice('queue')}
+                  disabled={bulkProgress !== null || eligibleCount === 0}
+                  className="w-full py-2.5 bg-indigo-600 text-white hover:bg-indigo-700 disabled:bg-gray-400 rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Layers className="w-4 h-4" />
+                  Kuyruğa Al (Arka Planda Otomatik Gönder) ({eligibleCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExecuteBulkInvoice('send')}
+                  disabled={bulkProgress !== null || eligibleCount === 0}
+                  className="w-full py-2.5 bg-emerald-600 text-white hover:bg-emerald-700 disabled:bg-gray-400 rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Send className="w-4 h-4" />
+                  Anında Direkt Gönder ({eligibleCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExecuteBulkInvoice('draft')}
+                  disabled={bulkProgress !== null || eligibleCount === 0}
+                  className="w-full py-2.5 bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-50 rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2"
+                >
+                  <FileText className="w-4 h-4" />
+                  {store.settings.efatura_auto_queue ? `Taslak + Oto Kuyruk (${eligibleCount})` : `Sadece Taslak Oluştur (${eligibleCount})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsBulkModalOpen(false)}
+                  disabled={bulkProgress !== null}
+                  className="w-full py-2 text-gray-600 hover:bg-gray-100 rounded-xl text-sm font-medium"
+                >
+                  Vazgeç
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
