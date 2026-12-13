@@ -19,10 +19,15 @@ import {
   Link,
   Copy,
   Mic,
-  MicOff
+  MicOff,
+  MessageCircle,
+  CreditCard
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { Pagination } from "../components/Pagination";
+import { WhatsAppSendModal } from "../components/WhatsAppSendModal";
+import { PaytrPaymentModal } from "../components/PaytrPaymentModal";
+import { buildArizaWhatsAppMessage } from "../lib/whatsapp";
 import {
   ServiceTicket,
   ServiceTicketStatus,
@@ -74,6 +79,7 @@ export const Ariza: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
+  const [paytrTicketModal, setPaytrTicketModal] = useState<ServiceTicket | null>(null);
   const [activeTab, setActiveTab] = useState<
     "all" | "maintenance" | "checklist"
   >("all");
@@ -83,6 +89,77 @@ export const Ariza: React.FC = () => {
   const [selectedTicket, setSelectedTicket] = useState<ServiceTicket | null>(
     null,
   );
+  const [waTicketModal, setWaTicketModal] = useState<{
+    recipientName: string;
+    phone: string;
+    entityId: string;
+    message: string;
+    presets?: { label: string; body: string }[];
+  } | null>(null);
+  const [waBulkOpen, setWaBulkOpen] = useState(false);
+
+  const openTicketWhatsApp = (ticket: ServiceTicket) => {
+    const customer = customers.find((c) => c.id === ticket.customerId);
+    const shortId = ticket.id.length > 20 ? ticket.id.split("-")[0].toUpperCase() : ticket.id;
+    const companyName = store.settings?.companyName || "Teknik Servis";
+    const statusMsg = buildArizaWhatsAppMessage({
+      customerName: ticket.customerName,
+      ticketId: shortId,
+      deviceType: ticket.deviceType,
+      status: ticket.status,
+      cost: ticket.totalCost,
+      notes: ticket.resolutionNotes,
+      companyName,
+      mode: ticket.status === ServiceTicketStatus.COMPLETED ? "teslim" : "durum",
+    });
+    const presets = [
+      {
+        label: "Durum Bildirimi",
+        body: buildArizaWhatsAppMessage({
+          customerName: ticket.customerName,
+          ticketId: shortId,
+          deviceType: ticket.deviceType,
+          status: ticket.status,
+          cost: ticket.totalCost,
+          notes: ticket.resolutionNotes,
+          companyName,
+          mode: "durum",
+        }),
+      },
+      {
+        label: "Teslimata Hazır",
+        body: buildArizaWhatsAppMessage({
+          customerName: ticket.customerName,
+          ticketId: shortId,
+          deviceType: ticket.deviceType,
+          status: ticket.status,
+          cost: ticket.totalCost,
+          notes: ticket.resolutionNotes,
+          companyName,
+          mode: "teslim",
+        }),
+      },
+      {
+        label: "Bakım Hatırlatma",
+        body: buildArizaWhatsAppMessage({
+          customerName: ticket.customerName,
+          ticketId: shortId,
+          deviceType: ticket.deviceType,
+          status: ticket.status,
+          cost: ticket.totalCost,
+          companyName,
+          mode: "bakim",
+        }),
+      },
+    ];
+    setWaTicketModal({
+      recipientName: ticket.customerName,
+      phone: customer?.phone || "",
+      entityId: ticket.id,
+      message: statusMsg,
+      presets,
+    });
+  };
 
   // Detail / Edits
   const [selectedProductToAdd, setSelectedProductToAdd] = useState("");
@@ -591,17 +668,13 @@ export const Ariza: React.FC = () => {
         store.setTransactions((prev: any) => [...(prev || []), customerTrx]);
 
         // Update customer balance (Buyer goes positive balance normally or we subtract)
-        const cIndex = customers.findIndex(
-          (c) => String(c.id) === String(selectedTicket.customerId),
+        store.setCustomers((prev: any) =>
+          (prev || []).map((c: any) =>
+            String(c.id) === String(selectedTicket.customerId)
+              ? { ...c, balance: (Number(c.balance) || 0) + selectedTicket.totalCost }
+              : c
+          )
         );
-        if (cIndex > -1) {
-          const newCustomers = [...customers];
-          newCustomers[cIndex] = {
-            ...newCustomers[cIndex],
-            balance: newCustomers[cIndex].balance + selectedTicket.totalCost,
-          };
-          store.setCustomers(newCustomers);
-        }
       }
     }
 
@@ -1317,6 +1390,14 @@ export const Ariza: React.FC = () => {
                   />
                 )}
                 <button
+                  onClick={() => setWaBulkOpen(true)}
+                  className="flex items-center gap-2 bg-green-50 text-green-700 hover:bg-green-100 px-4 py-2 rounded-lg font-medium transition-colors"
+                  title="Seçili veya Filtrelenmiş Kayıtlara Toplu WhatsApp Business Gönder"
+                >
+                  <MessageCircle size={18} />
+                  <span className="hidden sm:inline">Toplu WhatsApp</span>
+                </button>
+                <button
                   onClick={handleBulkEmail}
                   className="flex items-center gap-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 px-4 py-2 rounded-lg font-medium transition-colors"
                   title="Filtrelenmiş Listeye Toplu Mail Gönder"
@@ -1438,6 +1519,20 @@ export const Ariza: React.FC = () => {
                               className="text-blue-600 hover:bg-blue-50 p-2 rounded-lg transition-colors flex items-center gap-1 text-sm font-medium"
                             >
                               Yönet <ChevronRight size={16} />
+                            </button>
+                            <button
+                              onClick={() => openTicketWhatsApp(ticket)}
+                              className="text-green-600 hover:bg-green-50 p-1.5 rounded-lg transition-colors"
+                              title="WhatsApp Business ile Bildir"
+                            >
+                              <MessageCircle size={16} />
+                            </button>
+                            <button
+                              onClick={() => setPaytrTicketModal(ticket)}
+                              className="text-indigo-600 hover:bg-indigo-50 p-1.5 rounded-lg transition-colors"
+                              title="PayTR Tahsilat / Ödeme Linki Gönder"
+                            >
+                              <CreditCard size={16} />
                             </button>
                             <div className="w-px h-4 bg-gray-200 mx-1"></div>
                             {canEdit && (
@@ -1791,6 +1886,14 @@ export const Ariza: React.FC = () => {
                 >
                   <QrCode size={16} />
                   QR Kod
+                </button>
+                <button
+                  onClick={() => selectedTicket && openTicketWhatsApp(selectedTicket)}
+                  className="flex items-center gap-2 bg-green-50 hover:bg-green-100 text-green-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-green-200"
+                  title="Müşteriye WhatsApp Business Mesajı Gönder"
+                >
+                  <MessageCircle size={16} />
+                  WhatsApp
                 </button>
                 <button
                   onClick={handleSendEmail}
@@ -2257,7 +2360,15 @@ export const Ariza: React.FC = () => {
                   </div>
                 ) : null}
               </div>
-              <div className="flex gap-3">
+              <div className="flex flex-wrap gap-3">
+                <button
+                  onClick={() => setPaytrTicketModal(selectedTicket)}
+                  className="px-4 py-2 bg-indigo-600 text-white hover:bg-indigo-700 rounded-lg transition-colors font-medium flex items-center gap-2 shadow-sm"
+                  title="PayTR Sanal POS ile Tahsil Et veya Ödeme Linki Gönder"
+                >
+                  <CreditCard size={18} />
+                  PayTR Tahsilat / Link
+                </button>
                 <button
                   onClick={() => setIsDetailModalOpen(false)}
                   className="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded-lg transition-colors font-medium"
@@ -2357,6 +2468,104 @@ export const Ariza: React.FC = () => {
           </div>
         </div>
       )}
+      <WhatsAppSendModal
+        isOpen={Boolean(waTicketModal)}
+        onClose={() => setWaTicketModal(null)}
+        module="ariza"
+        title="Arıza / Teknik Servis WhatsApp Bildirimi"
+        recipientName={waTicketModal?.recipientName || ""}
+        phone={waTicketModal?.phone || ""}
+        entityId={waTicketModal?.entityId}
+        initialMessage={waTicketModal?.message || ""}
+        presetTemplates={waTicketModal?.presets}
+      />
+
+      <WhatsAppSendModal
+        isOpen={waBulkOpen}
+        onClose={() => setWaBulkOpen(false)}
+        module="ariza"
+        title="Toplu Arıza / Servis WhatsApp Gönderimi"
+        bulkRecipients={(selectedTicketIds.size > 0
+          ? filteredTickets.filter((t) => selectedTicketIds.has(t.id))
+          : filteredTickets
+        ).map((t) => {
+          const customer = customers.find((c) => c.id === t.customerId);
+          const shortId = t.id.length > 20 ? t.id.split("-")[0].toUpperCase() : t.id;
+          return {
+            entityId: t.id,
+            recipientName: t.customerName,
+            phone: customer?.phone || "",
+            message: buildArizaWhatsAppMessage({
+              customerName: t.customerName,
+              ticketId: shortId,
+              deviceType: t.deviceType,
+              status: t.status,
+              cost: t.totalCost,
+              notes: t.resolutionNotes,
+              companyName: store.settings?.companyName || "Teknik Servis",
+              mode: activeTab === "maintenance" ? "bakim" : "durum",
+            }),
+          };
+        })}
+      />
+
+      {paytrTicketModal && (() => {
+        const ticketCust = customers.find((c) => c.id === paytrTicketModal.customerId);
+        const shortId = paytrTicketModal.id.length > 20
+          ? paytrTicketModal.id.split("-")[0].toUpperCase()
+          : paytrTicketModal.id;
+        return (
+          <PaytrPaymentModal
+            isOpen={true}
+            onClose={() => setPaytrTicketModal(null)}
+            module="ariza"
+            defaultTab="link"
+            entityId={paytrTicketModal.id}
+            customerId={paytrTicketModal.customerId}
+            customerName={paytrTicketModal.customerName}
+            customerEmail={ticketCust?.email || ""}
+            customerPhone={ticketCust?.phone || ""}
+            customerAddress={ticketCust?.address || ""}
+            title={`Servis / Arıza Ödemesi #${shortId} (${paytrTicketModal.deviceType})`}
+            description={`${paytrTicketModal.customerName} - ${paytrTicketModal.deviceType} arıza / servis tahsilatı`}
+            amount={Number(paytrTicketModal.totalCost || 0)}
+            allowEditAmount={true}
+            basket={[
+              ...(paytrTicketModal.materialsUsed || []).map((m) => ({
+                name: m.productName || "Servis Malzemesi",
+                price: Number(m.unitPrice || 0),
+                quantity: Math.max(1, Number(m.quantity || 1)),
+              })),
+              ...(Number(paytrTicketModal.laborFee || 0) > 0
+                ? [{ name: "İşçilik / Servis Ücreti", price: Number(paytrTicketModal.laborFee), quantity: 1 }]
+                : []),
+            ]}
+            onPaymentSuccess={(info) => {
+              setIsPaid(true);
+              const noteLine = `[PayTR Ödeme Alındı: ${info.amount.toFixed(2)} TL - ${info.merchantOid}]`;
+              const updatedTickets = serviceTickets.map((t) =>
+                t.id === paytrTicketModal.id
+                  ? {
+                      ...t,
+                      resolutionNotes: t.resolutionNotes?.includes(info.merchantOid)
+                        ? t.resolutionNotes
+                        : `${t.resolutionNotes ? `${t.resolutionNotes}\n` : ""}${noteLine}`,
+                    }
+                  : t
+              );
+              store.setServiceTickets(updatedTickets);
+              if (selectedTicket?.id === paytrTicketModal.id) {
+                setSelectedTicket({
+                  ...selectedTicket,
+                  resolutionNotes: selectedTicket.resolutionNotes?.includes(info.merchantOid)
+                    ? selectedTicket.resolutionNotes
+                    : `${selectedTicket.resolutionNotes ? `${selectedTicket.resolutionNotes}\n` : ""}${noteLine}`,
+                });
+              }
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

@@ -58,7 +58,7 @@
            width: 100%;
            display: block !important;
         }
-        .no-print { display: none !important; }
+        .no-print, .no-print *, .print-target .no-print, .print-target .no-print *, .print-target .print\:hidden, .print-target .print\:hidden * { display: none !important; visibility: hidden !important; }
         body { background: white; }
       }
       .print-only { display: none; }

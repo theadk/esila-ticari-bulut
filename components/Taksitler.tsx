@@ -69,27 +69,27 @@ export default function Taksitler() {
   }, [allInstallments, searchTerm, statusFilter, startDate, endDate]);
 
   const toggleInstallmentStatus = (customerId: string, installmentId: string) => {
-    const updatedCustomers = customers.map(c => {
-      if (c.id === customerId && c.installments) {
-        return {
-          ...c,
-          installments: c.installments.map(inst => {
-            if (inst.id === installmentId) {
-              const newIsPaid = !inst.isPaid;
-              return {
-                ...inst,
-                isPaid: newIsPaid,
-                paidDate: newIsPaid ? new Date().toISOString() : undefined
-              };
-            }
-            return inst;
-          })
-        };
-      }
-      return c;
-    });
-    
-    setCustomers(updatedCustomers);
+    setCustomers((prev: any) =>
+      (prev || []).map((c: any) => {
+        if (String(c.id) === String(customerId) && c.installments) {
+          return {
+            ...c,
+            installments: c.installments.map((inst: any) => {
+              if (inst.id === installmentId) {
+                const newIsPaid = !inst.isPaid;
+                return {
+                  ...inst,
+                  isPaid: newIsPaid,
+                  paidDate: newIsPaid ? new Date().toISOString() : undefined
+                };
+              }
+              return inst;
+            })
+          };
+        }
+        return c;
+      })
+    );
   };
 
   
@@ -175,14 +175,13 @@ export default function Taksitler() {
     
     updatedInstallments.sort((a: any, b: any) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
     
-    const updatedCustomers = customers.map(cust => {
-        if (cust.id === interestForm.customerId) {
-            return { ...cust, installments: updatedInstallments };
-        }
-        return cust;
-    });
-    
-    setCustomers(updatedCustomers);
+    setCustomers((prev: any) =>
+      (prev || []).map((cust: any) =>
+        String(cust.id) === String(interestForm.customerId)
+          ? { ...cust, installments: updatedInstallments }
+          : cust
+      )
+    );
     
     // Add transaction for interest
     if (interestForm.interestAmount > 0 && changedInstallment) {
@@ -215,14 +214,13 @@ export default function Taksitler() {
     
     updatedInstallments.sort((a: any, b: any) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
     
-    const updatedCustomers = customers.map(cust => {
-        if (cust.id === postponeForm.customerId) {
-            return { ...cust, installments: updatedInstallments };
-        }
-        return cust;
-    });
-    
-    setCustomers(updatedCustomers);
+    setCustomers((prev: any) =>
+      (prev || []).map((cust: any) =>
+        String(cust.id) === String(postponeForm.customerId)
+          ? { ...cust, installments: updatedInstallments }
+          : cust
+      )
+    );
     setIsPostponeModalOpen(false);
 
     if (postponeForm.notifyCustomer && c.email) {

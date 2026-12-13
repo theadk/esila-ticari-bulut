@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { X, Printer, FileText, ShoppingCart, CreditCard, Activity, CheckCircle, TrendingUp, Calendar } from 'lucide-react';
-import { Customer, Order, Proposal, CustomerTransaction, ServiceTicket, Reconciliation } from '../types';
+import { X, Printer, Download, FileText, ShoppingCart, CreditCard, Activity, CheckCircle, TrendingUp } from 'lucide-react';
+import { Customer, Reconciliation } from '../types';
 import { useAppStore } from '../lib/store';
 import { apiFetch } from '../lib/api';
+import { escapeHtml, printHtmlDocument, downloadHtmlAsPdf, wrapPrintableHtml } from '../lib/printUtils';
+import toast from 'react-hot-toast';
 
 interface CariRaporModalProps {
   isOpen: boolean;
@@ -14,6 +16,7 @@ export const CariRaporModal: React.FC<CariRaporModalProps> = ({ isOpen, onClose,
   const store = useAppStore();
   const [reconciliations, setReconciliations] = useState<Reconciliation[]>([]);
   const [loading, setLoading] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   useEffect(() => {
     if (isOpen && customer) {
@@ -21,7 +24,7 @@ export const CariRaporModal: React.FC<CariRaporModalProps> = ({ isOpen, onClose,
       apiFetch('/api/reconciliations')
         .then(res => res.json())
         .then(data => {
-          setReconciliations(data.filter((r: Reconciliation) => r.customerId === customer.id));
+          setReconciliations(Array.isArray(data) ? data.filter((r: Reconciliation) => r.customerId === customer.id) : []);
         })
         .catch(console.error)
         .finally(() => setLoading(false));
@@ -38,13 +41,152 @@ export const CariRaporModal: React.FC<CariRaporModalProps> = ({ isOpen, onClose,
   // Summaries
   const totalOrderAmount = orders.reduce((sum, o) => sum + (o.total || 0), 0);
   const totalProposalAmount = proposals.reduce((sum, p) => sum + (p.total || 0), 0);
-  
-  const handlePrint = () => {
-    window.print();
+
+  const buildReportBodyHtml = () => {
+    const companyName = store.settings?.companyName || 'ESİLA TİCARİ';
+    const recentTx = [...transactions]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 20);
+
+    const txRows =
+      recentTx.length === 0
+        ? `<tr><td colspan="4" style="padding: 12px; text-align: center; color: #6b7280; border: 1px solid #e5e7eb;">Hesap hareketi bulunamadı.</td></tr>`
+        : recentTx
+            .map(
+              (tx, i) => `
+              <tr style="background: ${i % 2 === 1 ? '#f9fafb' : '#ffffff'};">
+                <td style="padding: 7px 9px; border: 1px solid #e5e7eb;">${escapeHtml(new Date(tx.date).toLocaleDateString('tr-TR'))}</td>
+                <td style="padding: 7px 9px; border: 1px solid #e5e7eb; font-weight: 600;">${escapeHtml(tx.type)}</td>
+                <td style="padding: 7px 9px; border: 1px solid #e5e7eb;">${escapeHtml(tx.description || '-')}</td>
+                <td style="padding: 7px 9px; border: 1px solid #e5e7eb; text-align: right; font-weight: 700; color: ${tx.type === 'Satış' || tx.type === 'Alış' ? '#b91c1c' : '#047857'};">
+                  ${escapeHtml((Number(tx.amount) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺
+                </td>
+              </tr>`
+            )
+            .join('');
+
+    const orderRows =
+      orders.length === 0
+        ? `<tr><td colspan="3" style="padding: 10px; text-align: center; color: #6b7280; border: 1px solid #e5e7eb;">Kayıt bulunamadı.</td></tr>`
+        : orders
+            .slice(0, 10)
+            .map(
+              (o) => `
+              <tr>
+                <td style="padding: 6px 8px; border: 1px solid #e5e7eb;">${escapeHtml(new Date(o.date).toLocaleDateString('tr-TR'))}</td>
+                <td style="padding: 6px 8px; border: 1px solid #e5e7eb;">${escapeHtml(o.status)}</td>
+                <td style="padding: 6px 8px; border: 1px solid #e5e7eb; text-align: right; font-weight: 600;">${escapeHtml((Number(o.total) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺</td>
+              </tr>`
+            )
+            .join('');
+
+    const proposalRows =
+      proposals.length === 0
+        ? `<tr><td colspan="3" style="padding: 10px; text-align: center; color: #6b7280; border: 1px solid #e5e7eb;">Kayıt bulunamadı.</td></tr>`
+        : proposals
+            .slice(0, 10)
+            .map(
+              (p) => `
+              <tr>
+                <td style="padding: 6px 8px; border: 1px solid #e5e7eb;">${escapeHtml(new Date(p.date).toLocaleDateString('tr-TR'))}</td>
+                <td style="padding: 6px 8px; border: 1px solid #e5e7eb;">${escapeHtml(p.status)}</td>
+                <td style="padding: 6px 8px; border: 1px solid #e5e7eb; text-align: right; font-weight: 600;">${escapeHtml((Number(p.total) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺</td>
+              </tr>`
+            )
+            .join('');
+
+    const bal = Number(customer.balance) || 0;
+    return `
+      <div style="padding: 26px; background: #ffffff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1f2937; padding-bottom: 14px; margin-bottom: 18px;">
+          <div>
+            <h1 style="margin: 0; font-size: 22px; font-weight: 800; color: #111827;">${escapeHtml(companyName)}</h1>
+            <div style="font-size: 14px; color: #4b5563; margin-top: 3px;">Kapsamlı Cari Raporu</div>
+          </div>
+          <div style="text-align: right;">
+            <div style="font-size: 15px; font-weight: 700;">${escapeHtml(customer.companyName || customer.name)}</div>
+            <div style="font-size: 11px; color: #4b5563;">Telefon: ${escapeHtml(customer.phone || '-')}</div>
+            <div style="font-size: 11px; color: #6b7280;">Rapor Tarihi: ${escapeHtml(new Date().toLocaleDateString('tr-TR'))}</div>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 10px; margin-bottom: 18px;">
+          <div style="flex: 1; padding: 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb;">
+            <div style="font-size: 11px; color: #6b7280;">Teklifler (${proposals.length})</div>
+            <div style="font-size: 15px; font-weight: 700; margin-top: 2px;">${escapeHtml(totalProposalAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺</div>
+          </div>
+          <div style="flex: 1; padding: 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb;">
+            <div style="font-size: 11px; color: #6b7280;">Siparişler (${orders.length})</div>
+            <div style="font-size: 15px; font-weight: 700; margin-top: 2px;">${escapeHtml(totalOrderAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺</div>
+          </div>
+          <div style="flex: 1; padding: 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb;">
+            <div style="font-size: 11px; color: #6b7280;">Arıza & Servis</div>
+            <div style="font-size: 15px; font-weight: 700; margin-top: 2px;">${tickets.length} kayıt</div>
+          </div>
+          <div style="flex: 1; padding: 10px; border: 1px solid #bfdbfe; border-radius: 8px; background: #eff6ff;">
+            <div style="font-size: 11px; color: #1e40af;">Güncel Bakiye</div>
+            <div style="font-size: 15px; font-weight: 800; color: ${bal >= 0 ? '#047857' : '#b91c1c'}; margin-top: 2px;">${escapeHtml(bal.toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺</div>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 14px; margin-bottom: 18px;">
+          <div style="flex: 1;">
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">Son Teklifler</div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
+              <thead><tr style="background: #f3f4f6;"><th style="padding: 6px 8px; border: 1px solid #d1d5db; text-align: left;">Tarih</th><th style="padding: 6px 8px; border: 1px solid #d1d5db; text-align: left;">Durum</th><th style="padding: 6px 8px; border: 1px solid #d1d5db; text-align: right;">Tutar</th></tr></thead>
+              <tbody>${proposalRows}</tbody>
+            </table>
+          </div>
+          <div style="flex: 1;">
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">Son Siparişler</div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
+              <thead><tr style="background: #f3f4f6;"><th style="padding: 6px 8px; border: 1px solid #d1d5db; text-align: left;">Tarih</th><th style="padding: 6px 8px; border: 1px solid #d1d5db; text-align: left;">Durum</th><th style="padding: 6px 8px; border: 1px solid #d1d5db; text-align: right;">Tutar</th></tr></thead>
+              <tbody>${orderRows}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">Son Hesap Hareketleri</div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
+          <thead>
+            <tr style="background: #1f2937; color: #ffffff;">
+              <th style="padding: 7px 9px; border: 1px solid #1f2937; text-align: left; width: 95px;">Tarih</th>
+              <th style="padding: 7px 9px; border: 1px solid #1f2937; text-align: left; width: 100px;">İşlem Türü</th>
+              <th style="padding: 7px 9px; border: 1px solid #1f2937; text-align: left;">Açıklama</th>
+              <th style="padding: 7px 9px; border: 1px solid #1f2937; text-align: right; width: 115px;">Tutar</th>
+            </tr>
+          </thead>
+          <tbody>${txRows}</tbody>
+        </table>
+      </div>
+    `;
+  };
+
+  const handlePrint = async () => {
+    await printHtmlDocument(
+      wrapPrintableHtml(`Cari Raporu - ${customer.companyName || customer.name}`, buildReportBodyHtml(), 'portrait')
+    );
+  };
+
+  const handleDownloadPdf = async () => {
+    setIsExportingPdf(true);
+    const toastId = toast.loading('Cari raporu PDF hazırlanıyor...');
+    try {
+      const safeName = (customer.companyName || customer.name || 'Cari')
+        .replace(/[^a-zA-Z0-9ğüşöçıİĞÜŞÖÇ_-]+/g, '_')
+        .slice(0, 60);
+      await downloadHtmlAsPdf(buildReportBodyHtml(), `Cari_Rapor_${safeName}.pdf`, 'portrait');
+      toast.success('PDF başarıyla indirildi.', { id: toastId });
+    } catch (err) {
+      console.error(err);
+      toast.error('PDF oluşturulurken hata oluştu.', { id: toastId });
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4 sm:p-6 animate-fade-in print:bg-white print:p-0 print:block">
+    <div className="print-target fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4 sm:p-6 animate-fade-in print:bg-white print:p-0 print:block">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col print:shadow-none print:max-w-full print:rounded-none print:h-auto overflow-hidden">
         {/* Header */}
         <div className="p-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50 print:hidden">
@@ -52,13 +194,23 @@ export const CariRaporModal: React.FC<CariRaporModalProps> = ({ isOpen, onClose,
             <h2 className="text-2xl font-bold text-gray-800">Cari Raporu</h2>
             <p className="text-gray-500 mt-1">{customer.companyName || customer.name}</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <button 
+              type="button"
               onClick={handlePrint}
-              className="flex items-center gap-2 px-4 py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg transition-colors font-medium"
+              className="flex items-center gap-2 px-4 py-2 bg-gray-800 text-white hover:bg-gray-900 rounded-lg transition-colors font-medium text-sm"
             >
-              <Printer size={18} />
+              <Printer size={16} />
               <span className="hidden sm:inline">Yazdır</span>
+            </button>
+            <button 
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={isExportingPdf}
+              className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-700 disabled:bg-gray-400 rounded-lg transition-colors font-medium text-sm"
+            >
+              <Download size={16} />
+              <span className="hidden sm:inline">{isExportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}</span>
             </button>
             <button onClick={onClose} className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-full transition-colors">
               <X size={24} />

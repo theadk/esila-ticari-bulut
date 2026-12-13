@@ -365,6 +365,279 @@ export async function initDb() {
     const migrations = [
 
       {
+        name: '017_ensure_customers_columns',
+        up: async () => {
+          const alterStatements = [
+            "ALTER TABLE customers ADD COLUMN customerType VARCHAR(50);",
+            "ALTER TABLE customers ADD COLUMN type VARCHAR(50) DEFAULT 'Alıcı';",
+            "ALTER TABLE customers ADD COLUMN city VARCHAR(255);",
+            "ALTER TABLE customers ADD COLUMN district VARCHAR(255);",
+            "ALTER TABLE customers ADD COLUMN iban VARCHAR(255);",
+            "ALTER TABLE customers ADD COLUMN balance DECIMAL(15,2) DEFAULT 0;",
+            "ALTER TABLE customers ADD COLUMN status VARCHAR(50) DEFAULT 'Aktif';",
+            "ALTER TABLE customers ADD COLUMN assignedUser VARCHAR(255);",
+            "ALTER TABLE customers ADD COLUMN installments LONGTEXT;",
+            "ALTER TABLE customers ADD COLUMN efaturaType VARCHAR(100);",
+            "ALTER TABLE customers ADD COLUMN efaturaScenario VARCHAR(100);",
+            "ALTER TABLE customers ADD COLUMN efaturaInvoiceType VARCHAR(100);",
+            "ALTER TABLE customers ADD COLUMN isLead BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE customers ADD COLUMN leadStatus VARCHAR(100);",
+            "ALTER TABLE customers ADD COLUMN notes TEXT;",
+            "ALTER TABLE customers ADD COLUMN customerGroup VARCHAR(100);",
+            "ALTER TABLE customers ADD COLUMN riskLimit DECIMAL(15,2);",
+            "ALTER TABLE customers ADD COLUMN tcNo VARCHAR(50);",
+            "UPDATE customers SET type = 'Alıcı' WHERE type IS NULL OR type = '';"
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('017_ensure_customers_columns skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
+        name: '016_add_thermal_printer_integration_columns',
+        up: async () => {
+          const alterStatements = [
+            "ALTER TABLE settings ADD COLUMN earsiv80_title VARCHAR(120) DEFAULT 'E-ARŞİV FATURA';",
+            "ALTER TABLE settings ADD COLUMN earsiv80_subtitle VARCHAR(200) DEFAULT 'GİB ELEKTRONİK ARŞİV FATURA BİLGİ FİŞİ';",
+            "ALTER TABLE settings ADD COLUMN earsiv80_show_qr BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE settings ADD COLUMN earsiv80_show_ettn BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE settings ADD COLUMN earsiv80_show_kdv_breakdown BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE settings ADD COLUMN earsiv80_show_words_total BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE settings ADD COLUMN earsiv80_show_waybill_note BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE settings ADD COLUMN earsiv80_legal_note TEXT;",
+            "ALTER TABLE settings ADD COLUMN earsiv80_footer_text TEXT;",
+            "ALTER TABLE settings ADD COLUMN printer_connection_type VARCHAR(30) DEFAULT 'browser';",
+            "ALTER TABLE settings ADD COLUMN printer_usb_device_name VARCHAR(200);",
+            "ALTER TABLE settings ADD COLUMN printer_usb_vendor_id VARCHAR(20);",
+            "ALTER TABLE settings ADD COLUMN printer_usb_product_id VARCHAR(20);",
+            "ALTER TABLE settings ADD COLUMN printer_network_ip VARCHAR(120);",
+            "ALTER TABLE settings ADD COLUMN printer_network_port INT DEFAULT 9100;",
+            "ALTER TABLE settings ADD COLUMN printer_char_width INT DEFAULT 48;",
+            "ALTER TABLE settings ADD COLUMN printer_codepage VARCHAR(20) DEFAULT 'CP857';",
+            "ALTER TABLE settings ADD COLUMN printer_auto_cut BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE settings ADD COLUMN printer_open_drawer BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE settings ADD COLUMN printer_copies INT DEFAULT 1;",
+            "ALTER TABLE settings ADD COLUMN printer_auto_print_pos BOOLEAN DEFAULT TRUE;"
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('016_add_thermal_printer_integration_columns skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
+        name: '015_add_sales_document_mode_columns',
+        up: async () => {
+          const alterStatements = [
+            "ALTER TABLE settings ADD COLUMN sales_document_mode VARCHAR(30) DEFAULT 'bilgi_fisi';",
+            "ALTER TABLE settings ADD COLUMN sales_earsiv_confirmed_at VARCHAR(60);"
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('015_add_sales_document_mode_columns skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
+        name: '014_create_vakif_katilim_mt940_tables',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS vakif_katilim_mt940_config (
+              vkn VARCHAR(50) PRIMARY KEY,
+              enabled BOOLEAN DEFAULT FALSE,
+              customerNo VARCHAR(100),
+              institutionCode VARCHAR(100),
+              username VARCHAR(150),
+              password TEXT,
+              defaultIban VARCHAR(40),
+              defaultBankAccountId VARCHAR(100),
+              endpointUrl VARCHAR(500),
+              autoSyncBalance BOOLEAN DEFAULT TRUE,
+              autoMatchCustomers BOOLEAN DEFAULT TRUE,
+              lastSyncAt VARCHAR(50),
+              updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS vakif_katilim_mt940_imports (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              source VARCHAR(30) NOT NULL DEFAULT 'file',
+              fileName VARCHAR(255),
+              accountIban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              statementNo VARCHAR(80),
+              openingBalance DECIMAL(15,2) NULL,
+              closingBalance DECIMAL(15,2) NULL,
+              totalRows INT DEFAULT 0,
+              importedCount INT DEFAULT 0,
+              skippedCount INT DEFAULT 0,
+              totalInflow DECIMAL(15,2) DEFAULT 0,
+              totalOutflow DECIMAL(15,2) DEFAULT 0,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              INDEX idx_vk_imp_vkn_created (vkn, createdAt)
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS vakif_katilim_mt940_transactions (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              importId VARCHAR(100) NOT NULL,
+              fingerprint VARCHAR(64) NOT NULL,
+              accountIban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              cashTransactionId VARCHAR(100),
+              customerId VARCHAR(100),
+              valueDate VARCHAR(20),
+              direction VARCHAR(20),
+              amount DECIMAL(15,2) DEFAULT 0,
+              category VARCHAR(80),
+              channel VARCHAR(40),
+              bankRef VARCHAR(120),
+              narrative TEXT,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE KEY uniq_vk_tx_vkn_fp (vkn, fingerprint),
+              INDEX idx_vk_tx_vkn_date (vkn, valueDate)
+            )
+          `);
+        }
+      },
+
+      {
+        name: '013_create_ziraat_mt940_tables',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS ziraat_mt940_config (
+              vkn VARCHAR(50) PRIMARY KEY,
+              enabled BOOLEAN DEFAULT FALSE,
+              customerNo VARCHAR(100),
+              institutionCode VARCHAR(100),
+              username VARCHAR(150),
+              password TEXT,
+              defaultIban VARCHAR(40),
+              defaultBankAccountId VARCHAR(100),
+              endpointUrl VARCHAR(500),
+              autoSyncBalance BOOLEAN DEFAULT TRUE,
+              autoMatchCustomers BOOLEAN DEFAULT TRUE,
+              lastSyncAt VARCHAR(50),
+              updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS ziraat_mt940_imports (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              source VARCHAR(30) NOT NULL DEFAULT 'file',
+              fileName VARCHAR(255),
+              accountIban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              statementNo VARCHAR(80),
+              openingBalance DECIMAL(15,2) NULL,
+              closingBalance DECIMAL(15,2) NULL,
+              totalRows INT DEFAULT 0,
+              importedCount INT DEFAULT 0,
+              skippedCount INT DEFAULT 0,
+              totalInflow DECIMAL(15,2) DEFAULT 0,
+              totalOutflow DECIMAL(15,2) DEFAULT 0,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              INDEX idx_ziraat_imp_vkn_created (vkn, createdAt)
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS ziraat_mt940_transactions (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              importId VARCHAR(100) NOT NULL,
+              fingerprint VARCHAR(64) NOT NULL,
+              accountIban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              cashTransactionId VARCHAR(100),
+              customerId VARCHAR(100),
+              valueDate VARCHAR(20),
+              direction VARCHAR(20),
+              amount DECIMAL(15,2) DEFAULT 0,
+              category VARCHAR(80),
+              channel VARCHAR(40),
+              bankRef VARCHAR(120),
+              narrative TEXT,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE KEY uniq_ziraat_tx_vkn_fp (vkn, fingerprint),
+              INDEX idx_ziraat_tx_vkn_date (vkn, valueDate)
+            )
+          `);
+        }
+      },
+
+      {
+        name: '012_create_whatsapp_business_tables',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS whatsapp_config (
+              vkn VARCHAR(50) PRIMARY KEY,
+              enabled BOOLEAN DEFAULT FALSE,
+              phoneNumberId VARCHAR(100),
+              businessAccountId VARCHAR(100),
+              displayPhone VARCHAR(50),
+              businessName VARCHAR(255),
+              accessToken TEXT,
+              verifyToken VARCHAR(255),
+              appSecret VARCHAR(255),
+              apiVersion VARCHAR(20) DEFAULT 'v21.0',
+              defaultCountryCode VARCHAR(10) DEFAULT '90',
+              autoSendMutabakat BOOLEAN DEFAULT FALSE,
+              autoSendTeklif BOOLEAN DEFAULT FALSE,
+              autoSendAriza BOOLEAN DEFAULT FALSE,
+              autoSendCari BOOLEAN DEFAULT FALSE,
+              autoSendPersonel BOOLEAN DEFAULT FALSE,
+              templatesJson LONGTEXT,
+              updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS whatsapp_messages (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              direction VARCHAR(20) NOT NULL DEFAULT 'outbound',
+              module VARCHAR(40) NOT NULL DEFAULT 'genel',
+              entityId VARCHAR(120),
+              recipientName VARCHAR(255),
+              phone VARCHAR(40) NOT NULL,
+              messageType VARCHAR(30) NOT NULL DEFAULT 'text',
+              templateName VARCHAR(120),
+              body TEXT,
+              status VARCHAR(30) NOT NULL DEFAULT 'queued',
+              waMessageId VARCHAR(180),
+              errorMessage TEXT,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+              INDEX idx_wa_msg_vkn_created (vkn, createdAt),
+              INDEX idx_wa_msg_wamid (waMessageId),
+              INDEX idx_wa_msg_module (vkn, module)
+            )
+          `);
+        }
+      },
+
+      {
         name: '011_create_e_invoice_queue_table',
         up: async () => {
           await client.query(`
@@ -1040,6 +1313,59 @@ export async function initDb() {
           date DATETIME DEFAULT CURRENT_TIMESTAMP
         )
       `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS paytr_configs (
+          vkn VARCHAR(50) PRIMARY KEY,
+          enabled TINYINT(1) DEFAULT 0,
+          merchantId VARCHAR(100),
+          merchantKey VARCHAR(255),
+          merchantSalt VARCHAR(255),
+          testMode TINYINT(1) DEFAULT 1,
+          noInstallment TINYINT(1) DEFAULT 0,
+          maxInstallment INT DEFAULT 0,
+          currency VARCHAR(10) DEFAULT 'TL',
+          defaultCashAccountId VARCHAR(100),
+          usePaytrLinkApi TINYINT(1) DEFAULT 1,
+          callbackUrlOverride VARCHAR(500),
+          updatedAt VARCHAR(50)
+        )
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS paytr_payments (
+          id VARCHAR(120) PRIMARY KEY,
+          vkn VARCHAR(50),
+          linkId VARCHAR(64),
+          merchantOid VARCHAR(100),
+          module VARCHAR(32),
+          entityId VARCHAR(120),
+          customerId VARCHAR(120),
+          customerName VARCHAR(255),
+          customerEmail VARCHAR(255),
+          customerPhone VARCHAR(50),
+          customerAddress TEXT,
+          title VARCHAR(255),
+          description TEXT,
+          amount DECIMAL(15,2) DEFAULT 0,
+          paidAmount DECIMAL(15,2) DEFAULT 0,
+          currency VARCHAR(10) DEFAULT 'TL',
+          status VARCHAR(32) DEFAULT 'pending',
+          paymentType VARCHAR(50),
+          installmentCount INT DEFAULT 0,
+          paytrToken VARCHAR(255),
+          paytrLinkId VARCHAR(120),
+          paytrLinkUrl VARCHAR(500),
+          hostedLinkUrl VARCHAR(500),
+          basketJson LONGTEXT,
+          failedReason TEXT,
+          testMode TINYINT(1) DEFAULT 1,
+          createdAt VARCHAR(50),
+          paidAt VARCHAR(50),
+          updatedAt VARCHAR(50),
+          INDEX idx_paytr_vkn (vkn),
+          INDEX idx_paytr_oid (merchantOid),
+          INDEX idx_paytr_link (linkId)
+        )
+      `);
     } catch (e: any) {
       console.error('CREATE job_applications or new tables:', e.message);
     }
@@ -1117,6 +1443,40 @@ async function syncMissingDataToMysql(client: mysql.Pool) {
             u.passwordHash || '',
             u.role || 'Admin',
             u.status || 'Aktif',
+          ]
+        );
+      } catch {
+        // ignore individual row errors
+      }
+    }
+
+    // 3. Ensure customers saved in local fallbackDb are synced to MySQL on reconnect
+    const customers = Array.isArray(data.customers) ? data.customers : [];
+    for (const c of customers) {
+      if (!c.id || !c.vkn) continue;
+      try {
+        await client.query(
+          `INSERT IGNORE INTO customers (id, vkn, customerType, type, name, companyName, email, phone, address, city, district, taxOffice, taxNumber, iban, balance, status, assignedUser, installments)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            String(c.id),
+            String(c.vkn),
+            c.customerType || 'Şahıs',
+            c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı',
+            c.name || '',
+            c.companyName || '',
+            c.email || '',
+            c.phone || '',
+            c.address || '',
+            c.city || '',
+            c.district || '',
+            c.taxOffice || '',
+            c.taxNumber ? String(c.taxNumber) : '',
+            c.iban || '',
+            Number(c.balance) || 0,
+            c.status || 'Aktif',
+            c.assignedUser || null,
+            c.installments ? (typeof c.installments === 'string' ? c.installments : JSON.stringify(c.installments)) : '[]',
           ]
         );
       } catch {

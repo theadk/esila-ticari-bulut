@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Clock, FileBadge, Plus, Search, FileText, Printer, CheckCircle, XCircle, Trash2, Share2, Mail, MessageCircle, Package } from 'lucide-react';
+import { Clock, FileBadge, Plus, Search, FileText, Printer, CheckCircle, XCircle, Trash2, Share2, Mail, MessageCircle, Package, CreditCard } from 'lucide-react';
 import { Proposal, ProposalStatus, ProposalItem, Customer, Product, Order, OrderStatus } from '../types';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
+import { WhatsAppSendModal } from '../components/WhatsAppSendModal';
+import { PaytrPaymentModal } from '../components/PaytrPaymentModal';
+import { buildTeklifWhatsAppMessage } from '../lib/whatsapp';
 
 export const Teklifler: React.FC = () => {
   const store = useAppStore();
@@ -49,6 +52,7 @@ export const Teklifler: React.FC = () => {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [selectedProposal, setSelectedProposal] = useState<Proposal | null>(null);
+  const [paytrProposalModal, setPaytrProposalModal] = useState<Proposal | null>(null);
 
   const [printType, setPrintType] = useState<'80mm' | 'A4'>('A4');
 
@@ -179,12 +183,34 @@ export const Teklifler: React.FC = () => {
     setIsCreateModalOpen(false);
   };
 
+  const [waProposalModal, setWaProposalModal] = useState<{
+    recipientName: string;
+    phone: string;
+    entityId: string;
+    message: string;
+  } | null>(null);
+
+  const openProposalWhatsApp = (proposal: Proposal) => {
+    const customer = customers.find(c => c.id === proposal.customerId);
+    const message = buildTeklifWhatsAppMessage({
+      customerName: proposal.customerName,
+      proposalId: proposal.id,
+      totalAmount: Number(proposal.total) || 0,
+      validUntil: proposal.validUntil,
+      itemCount: proposal.items?.length,
+      companyName: store.settings?.companyName || 'Firmamız'
+    });
+    setWaProposalModal({
+      recipientName: proposal.customerName,
+      phone: customer?.phone || '',
+      entityId: proposal.id,
+      message
+    });
+  };
+
   const handleShareWhatsApp = () => {
     if (!selectedProposal) return;
-    const tenantId = localStorage.getItem('esila_tenant_id');
-    const url = `${window.location.origin}/teklif-onay/${selectedProposal.id}?tenantId=${tenantId}`;
-    const text = `Merhaba,\n\n${selectedProposal.id} numaralı teklifiniz hazır. Aşağıdaki bağlantıya tıklayarak teklif detaylarını inceleyebilir ve onaylayabilirsiniz:\n\n${url}\n\nİyi günler dileriz.`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+    openProposalWhatsApp(selectedProposal);
   };
 
   const handleShareEmail = () => {
@@ -379,17 +405,39 @@ export const Teklifler: React.FC = () => {
                     </span>
                   </td>
                   <td className="px-6 py-4 text-right">
-                    <button 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedProposal(proposal);
-                        setIsDetailsModalOpen(true);
-                       }}
-                      className="text-gray-500 hover:text-emerald-600 transition-colors p-2 hover:bg-gray-100 rounded-lg"
-                      title="Detay"
-                    >
-                      <FileText size={18} />
-                    </button>
+                    <div className="flex items-center justify-end gap-1">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPaytrProposalModal(proposal);
+                        }}
+                        className="text-indigo-600 hover:bg-indigo-50 transition-colors p-2 rounded-lg"
+                        title="PayTR ile Tahsil Et / Ödeme Linki Gönder"
+                      >
+                        <CreditCard size={18} />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openProposalWhatsApp(proposal);
+                        }}
+                        className="text-green-600 hover:bg-green-50 transition-colors p-2 rounded-lg"
+                        title="WhatsApp Business ile Gönder"
+                      >
+                        <MessageCircle size={18} />
+                      </button>
+                      <button 
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedProposal(proposal);
+                          setIsDetailsModalOpen(true);
+                         }}
+                        className="text-gray-500 hover:text-emerald-600 transition-colors p-2 hover:bg-gray-100 rounded-lg"
+                        title="Detay"
+                      >
+                        <FileText size={18} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
                         ))}
@@ -611,6 +659,14 @@ export const Teklifler: React.FC = () => {
                )}
             </div>
             <div className="p-4 border-t bg-gray-50 flex flex-wrap justify-end gap-3 rounded-b-xl">
+               <button 
+                 onClick={() => setPaytrProposalModal(selectedProposal)}
+                 className="px-4 py-2 bg-indigo-600 text-white hover:bg-indigo-700 rounded-lg transition-colors font-medium flex items-center gap-2 shadow-sm"
+                 title="PayTR Sanal POS veya Ödeme Linki Gönder"
+               >
+                 <CreditCard size={18} />
+                 PayTR Tahsilat / Link
+               </button>
                <button 
                  onClick={handleShareWhatsApp}
                  className="px-4 py-2 bg-[#25D366]/10 text-[#25D366] hover:bg-[#25D366]/20 rounded-lg transition-colors font-medium flex items-center gap-2"
@@ -1132,6 +1188,59 @@ export const Teklifler: React.FC = () => {
           </div>
         </div>
       )}
+      <WhatsAppSendModal
+        isOpen={Boolean(waProposalModal)}
+        onClose={() => setWaProposalModal(null)}
+        module="teklif"
+        title="Teklif WhatsApp Business Gönderimi"
+        recipientName={waProposalModal?.recipientName || ''}
+        phone={waProposalModal?.phone || ''}
+        entityId={waProposalModal?.entityId}
+        initialMessage={waProposalModal?.message || ''}
+      />
+      {(() => {
+        if (!paytrProposalModal) return null;
+        const propCustomer = customers.find((c) => c.id === paytrProposalModal.customerId);
+        return (
+          <PaytrPaymentModal
+            isOpen={true}
+            onClose={() => setPaytrProposalModal(null)}
+            module="teklif"
+            defaultTab="link"
+            entityId={paytrProposalModal.id}
+            customerId={paytrProposalModal.customerId}
+            customerName={paytrProposalModal.customerName}
+            customerEmail={propCustomer?.email || ''}
+            customerPhone={propCustomer?.phone || ''}
+            customerAddress={propCustomer?.address || ''}
+            title={`Teklif Ödemesi #${paytrProposalModal.id}`}
+            description={`${paytrProposalModal.customerName} - Teklif #${paytrProposalModal.id} tahsilatı`}
+            amount={Number(paytrProposalModal.total || 0)}
+            allowEditAmount={true}
+            basket={(paytrProposalModal.items || []).map((item) => {
+              const netUnit = Number(item.price || 0) * (1 - Number(item.discountRate || 0) / 100);
+              const withTax = netUnit * (1 + Number(item.taxRate ?? 20) / 100);
+              return {
+                name: item.productName || 'Teklif Kalemi',
+                price: Number(withTax.toFixed(2)),
+                quantity: Math.max(1, Number(item.quantity || 1)),
+              };
+            })}
+            onPaymentSuccess={() => {
+              const updatedList = proposals.map((p) =>
+                p.id === paytrProposalModal.id
+                  ? { ...p, status: ProposalStatus.ACCEPTED, updatedAt: new Date().toISOString() }
+                  : p
+              );
+              setProposals(updatedList);
+              if (selectedProposal?.id === paytrProposalModal.id) {
+                setSelectedProposal({ ...selectedProposal, status: ProposalStatus.ACCEPTED });
+              }
+              if (refreshProposals) refreshProposals();
+            }}
+          />
+        );
+      })()}
     </>
   );
 };

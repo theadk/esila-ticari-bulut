@@ -3384,17 +3384,20 @@ const handleBulkPrint = () => {
                     const newCustomer = {
                        id: `CUS-${Date.now()}`,
                        customerType: previewInvoice.supplierTaxNumber?.length === 11 ? 'Şahıs' as const : 'Tüzel' as const,
+                       type: 'Satıcı' as const,
                        name: previewInvoice.customerName,
                        companyName: previewInvoice.customerName,
                        email: '',
                        phone: '',
                        taxNumber: previewInvoice.supplierTaxNumber || '',
-                       taxOffice: previewInvoice.supplierTaxOffice || ''
+                       taxOffice: previewInvoice.supplierTaxOffice || '',
+                       balance: 0,
+                       status: 'Aktif' as const,
                     };
                     if (store.setCustomers) {
-                       store.setCustomers([...(store.customers || []), newCustomer]);
+                       store.setCustomers((prev: any) => [...(prev || []), newCustomer]);
                     }
-                    alert("Cari kart başarıyla oluşturuldu ve eşleştirildi.");
+                    toast.success("Cari kart başarıyla oluşturuldu ve eşleştirildi.");
                   }}
                   className="px-4 py-2 bg-orange-600 text-white hover:bg-orange-700 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shadow-sm"
                 >

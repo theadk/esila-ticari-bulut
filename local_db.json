@@ -100,12 +100,66 @@
       "name": "Samsung"
     }
   ],
-  "products": [],
+  "products": [
+    {
+      "id": "PRD-1797153508340-0-0-hidi",
+      "code": "GF-08340-1",
+      "barcode": "",
+      "name": "TAŞLI PLASTİK ÜRÜNLER",
+      "unit": "C62",
+      "price": 8.1,
+      "purchasePrice": 6,
+      "stock": 200,
+      "category": "Gelen Fatura",
+      "brand": "",
+      "description": "Gelen e-Fatura (BDE2026000000502) - Bilinmeyen Satıcı",
+      "warehouse": "Gelen Fatura",
+      "warehouseStocks": [
+        {
+          "warehouseId": "Gelen Fatura",
+          "stock": 200
+        }
+      ],
+      "taxRate": 0,
+      "showInQuickSale": false,
+      "vkn": "1111111111"
+    },
+    {
+      "id": "PRD-1797153508464-0-1-0n0u",
+      "code": "GF-08464-2",
+      "barcode": "",
+      "name": "KALEM PLASTİK ÜRÜNLER",
+      "unit": "C62",
+      "price": 5.4,
+      "purchasePrice": 4,
+      "stock": 200,
+      "category": "Gelen Fatura",
+      "brand": "",
+      "description": "Gelen e-Fatura (BDE2026000000502) - Bilinmeyen Satıcı",
+      "warehouse": "Gelen Fatura",
+      "warehouseStocks": [
+        {
+          "warehouseId": "Gelen Fatura",
+          "stock": 200
+        }
+      ],
+      "taxRate": 0,
+      "showInQuickSale": false,
+      "vkn": "1111111111"
+    }
+  ],
   "warehouses": [
     {
       "id": "wh-1",
       "name": "Merkez Depo",
       "capacity": 1000,
+      "vkn": "1111111111"
+    },
+    {
+      "id": "WH-1797153507551",
+      "name": "Gelen Fatura",
+      "address": "",
+      "capacity": 0,
       "vkn": "1111111111"
     }
   ],
@@ -120,10 +174,25 @@
       "phone": "",
       "taxNumber": 16570889914,
       "taxOffice": "SARAYLAR",
+      "vkn": "1111111111",
+      "balance": -2400,
+      "address": "",
+      "city": "",
+      "district": ""
+    }
+  ],
+  "customer_transactions": [
+    {
+      "id": "TR-1797153508154-0",
+      "customerId": "CUS-1781266914276",
+      "date": "2026-03-26",
+      "type": "Alış",
+      "amount": -2400,
+      "documentNo": "BDE2026000000502",
+      "description": "Gelen e-Fatura İşlemi (BDE2026000000502)",
       "vkn": "1111111111"
     }
   ],
-  "customer_transactions": [],
   "cash_transactions": [],
   "personnel": [],
   "personnel_records": [],
@@ -189,6 +258,15 @@
       "status": "Başarılı",
       "errorMessage": null,
       "date": "2026-12-12T19:11:04.475Z"
+    },
+    {
+      "id": "1797153314235ujfb5n",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-13T09:15:14.235Z"
     }
   ],
   "reminder_notes": [],
@@ -201,6 +279,17 @@
       "message": "2026-08 dönemi maaş ödeme günleri yaklaşıyor. Lütfen bordroları kontrol edip onaylayın.",
       "isRead": false,
       "createdAt": "2026-08-24T20:06:48.355Z",
+      "type": "warning",
+      "link": "/personel",
+      "vkn": "1111111111"
+    },
+    {
+      "id": "payroll-rem-2026-11-overdue",
+      "userId": "u1",
+      "title": "Maaş Bordrosu Onayı",
+      "message": "2026-11 dönemine ait maaş bordroları henüz onaylanmadı! Lütfen onay işlemini tamamlayın.",
+      "isRead": false,
+      "createdAt": "2026-12-13T09:16:47.412Z",
       "type": "warning",
       "link": "/personel",
       "vkn": "1111111111"

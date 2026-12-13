@@ -412,6 +412,31 @@ export interface Settings {
   receiptTemplate_showPhone?: boolean;
   receiptTemplate_fontSize?: string;
   receiptTemplate_paperWidth?: string;
+
+  // 80mm E-Arşiv Termal Şablon Ayarları
+  earsiv80_title?: string;
+  earsiv80_subtitle?: string;
+  earsiv80_show_qr?: boolean;
+  earsiv80_show_ettn?: boolean;
+  earsiv80_show_kdv_breakdown?: boolean;
+  earsiv80_show_words_total?: boolean;
+  earsiv80_show_waybill_note?: boolean;
+  earsiv80_legal_note?: string;
+  earsiv80_footer_text?: string;
+
+  // Termal Yazıcı Portu & Donanım Entegrasyonu (USB / Network / Tarayıcı)
+  printer_connection_type?: 'browser' | 'usb' | 'network';
+  printer_usb_device_name?: string;
+  printer_usb_vendor_id?: string;
+  printer_usb_product_id?: string;
+  printer_network_ip?: string;
+  printer_network_port?: number;
+  printer_char_width?: number;
+  printer_codepage?: 'CP857' | 'CP1254' | 'UTF8';
+  printer_auto_cut?: boolean;
+  printer_open_drawer?: boolean;
+  printer_copies?: number;
+  printer_auto_print_pos?: boolean;
   
   // Numaralandırma / Ön Ekler
   prefix_customer?: string;
@@ -444,6 +469,10 @@ export interface Settings {
   efatura_pk_alias?: string;
   efatura_auto_number?: boolean;
   efatura_auto_queue?: boolean;
+
+  // Hızlı Satış & Sipariş Belge Tercihi (Bilgi Fişi / E-Arşiv Fatura)
+  sales_document_mode?: 'bilgi_fisi' | 'earsiv';
+  sales_earsiv_confirmed_at?: string;
   
   // Arıza/Bakım Formu Tesisat Kontrol Listesi Şablonu
   plumbingChecklistTemplate?: string[];

@@ -30,6 +30,7 @@ import {
   Printer,
   Package,
   MessageSquare,
+  MessageCircle,
   Mic,
   MicOff,
   List,
@@ -42,6 +43,8 @@ import { MaasBordrosuView } from "../components/MaasBordrosuView";
 import { KPIView } from "../components/KPIView";
 import { Personnel, PersonnelRecord, Payroll } from "../types";
 import { sendSMS } from "../src/utils/smsRequest";
+import { WhatsAppSendModal } from "../components/WhatsAppSendModal";
+import { buildPersonelWhatsAppMessage } from "../lib/whatsapp";
 
 const INITIAL_FORM: Personnel = {
   id: "",
@@ -97,6 +100,8 @@ export const Personel: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState<Personnel>(INITIAL_FORM);
   const [isEditing, setIsEditing] = useState(false);
+  const [waPersonnelModal, setWaPersonnelModal] = useState<Personnel | null>(null);
+  const [waBulkPersonnelOpen, setWaBulkPersonnelOpen] = useState(false);
 
   // Özlük Dosyası States
   const [selectedPersonnel, setSelectedPersonnel] = useState<Personnel | null>(
@@ -1192,7 +1197,21 @@ export const Personel: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex justify-end gap-3 mb-4">
+          <div className="flex flex-wrap justify-end gap-3 mb-4">
+            <button
+              onClick={() => {
+                const withPhones = filteredPersonnel.filter((p) => Boolean(p.phone));
+                if (withPhones.length === 0) {
+                  toast.error("Telefon numarası kayıtlı personel bulunamadı.");
+                  return;
+                }
+                setWaBulkPersonnelOpen(true);
+              }}
+              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm whitespace-nowrap font-medium"
+            >
+              <MessageCircle size={18} />
+              <span>Toplu WhatsApp</span>
+            </button>
             <button
               onClick={exportToExcel}
               className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm whitespace-nowrap"
@@ -1310,6 +1329,16 @@ export const Personel: React.FC = () => {
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-2 transition-opacity">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setWaPersonnelModal(p);
+                            }}
+                            className="p-2 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
+                            title="WhatsApp Business Mesaj Gönder"
+                          >
+                            <MessageCircle size={18} />
+                          </button>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -4765,6 +4794,92 @@ const RecruitmentView: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Single Personnel WhatsApp Business Modal */}
+      {waPersonnelModal && (
+        <WhatsAppSendModal
+          isOpen={Boolean(waPersonnelModal)}
+          onClose={() => setWaPersonnelModal(null)}
+          module="personel"
+          title={`Personel WhatsApp Gönderimi — ${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`}
+          recipientName={`${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim()}
+          phone={waPersonnelModal.phone || ""}
+          entityId={waPersonnelModal.id}
+          initialMessage={buildPersonelWhatsAppMessage({
+            personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+            role: waPersonnelModal.position,
+            salary: Number(waPersonnelModal.salary) || 0,
+            companyName: store.settings?.companyName || "Esila Ticari",
+            mode: "genel",
+          })}
+          presetTemplates={[
+            {
+              label: "Genel Duyuru",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "genel",
+              }),
+            },
+            {
+              label: "Maaş / Bordro",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "maas",
+              }),
+            },
+            {
+              label: "İzin Bildirimi",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "izin",
+              }),
+            },
+            {
+              label: "Görev / Vardiya",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "gorev",
+              }),
+            },
+          ]}
+        />
+      )}
+
+      {/* Bulk Personnel WhatsApp Business Modal */}
+      {waBulkPersonnelOpen && (
+        <WhatsAppSendModal
+          isOpen={waBulkPersonnelOpen}
+          onClose={() => setWaBulkPersonnelOpen(false)}
+          module="personel"
+          title="Personellere Toplu WhatsApp Duyurusu"
+          bulkRecipients={filteredPersonnel
+            .filter((p) => Boolean(p.phone))
+            .map((p) => ({
+              entityId: p.id,
+              recipientName: `${p.firstName} ${p.lastName}`.trim(),
+              phone: p.phone,
+              message: buildPersonelWhatsAppMessage({
+                personnelName: `${p.firstName} ${p.lastName}`.trim(),
+                role: p.position,
+                salary: Number(p.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "genel",
+              }),
+            }))}
+        />
       )}
     </div>
   );

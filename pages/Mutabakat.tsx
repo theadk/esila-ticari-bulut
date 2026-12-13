@@ -12,6 +12,8 @@ import html2canvas from 'html2canvas';
 
 import { sendSMS } from '../src/utils/smsRequest';
 import { hasPermission } from '../lib/permissions';
+import { WhatsAppSendModal } from '../components/WhatsAppSendModal';
+import { whatsappApi } from '../lib/whatsapp';
 
 export const Mutabakat: React.FC = () => {
   const store = useAppStore();
@@ -44,22 +46,31 @@ export const Mutabakat: React.FC = () => {
     }
   };
 
-  const [formData, setFormData] = useState<Partial<Reconciliation> & { sendSms?: boolean; customerEmail?: string }>({
+  const [formData, setFormData] = useState<Partial<Reconciliation> & { sendSms?: boolean; sendWhatsApp?: boolean; customerEmail?: string }>({
     date: new Date().toISOString().split('T')[0],
     balanceType: 'Borç',
     balance: 0,
     status: ReconciliationStatus.PENDING,
     notes: '',
     sendSms: false,
+    sendWhatsApp: false,
     customerEmail: ''
   });
+
+  const [waModalTarget, setWaModalTarget] = useState<{
+    recipientName: string;
+    phone: string;
+    entityId: string;
+    message: string;
+  } | null>(null);
 
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
   const [isSendingBulk, setIsSendingBulk] = useState(false);
   const [bulkFormData, setBulkFormData] = useState({
     date: new Date().toISOString().split('T')[0],
     notes: '',
-    sendSms: false
+    sendSms: false,
+    sendWhatsApp: false
   });
 
   const getTenantVkn = () => {
@@ -512,6 +523,30 @@ export const Mutabakat: React.FC = () => {
         }
       }
 
+      if (formData.sendWhatsApp && customer?.phone) {
+        const vknParam = newlyCreated.vkn || getTenantVkn();
+        const ibanText = (newlyCreated.balanceType === 'Borç' && store.settings?.iban)
+          ? `\n\nÖdeme Bilgilerimiz:\nBanka: ${store.settings?.bankName || ''}\nIBAN: ${store.settings?.iban}`
+          : '';
+        const waText = `Sayın ${customer.companyName || customer.name} yetkilisi, ${new Date(newlyCreated.date).toLocaleDateString('tr-TR')} tarihi itibariyle bakiyemiz ${Number(newlyCreated.balance || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL (${newlyCreated.balanceType}) mutabıktır.\nOnay linki: ${window.location.origin}/mutabakat-onay/${newlyCreated.id}?vkn=${vknParam}${ibanText}\n\nSaygılarımızla, ${store.settings?.companyName || ''}`;
+        try {
+          const waRes = await whatsappApi.sendMessage({
+            phone: customer.phone,
+            recipientName: customer.companyName || customer.name,
+            entityId: newlyCreated.id,
+            module: 'mutabakat',
+            message: waText
+          });
+          if (waRes.success) {
+            toast.success('WhatsApp Business mutabakat bildirimi iletildi.');
+          } else {
+            toast.error(waRes.error || 'WhatsApp Business bildirimi gönderilemedi.');
+          }
+        } catch (err: any) {
+          toast.error('WhatsApp gönderilemedi: ' + (err?.message || 'Hata'));
+        }
+      }
+
       setIsModalOpen(false);
       await fetchReconciliations(false);
       setFormData({
@@ -521,6 +556,7 @@ export const Mutabakat: React.FC = () => {
         status: ReconciliationStatus.PENDING,
         notes: '',
         sendSms: false,
+        sendWhatsApp: false,
         customerEmail: ''
       });
     } catch (err: any) {
@@ -538,7 +574,7 @@ export const Mutabakat: React.FC = () => {
 
     for (const customer of store.customers) {
       const rawBalance = getCustomerRawBalance(customer);
-      if (!customer.email && rawBalance === 0 && !bulkFormData.sendSms) continue;
+      if (!customer.email && rawBalance === 0 && !bulkFormData.sendSms && !bulkFormData.sendWhatsApp) continue;
 
       const isDebt = rawBalance >= 0;
       const bType = rawBalance === 0 ? 'Yok' : (isDebt ? 'Borç' : 'Alacak');
@@ -571,6 +607,19 @@ export const Mutabakat: React.FC = () => {
               await sendSMS(store.settings, [customer.phone], text);
             } catch (_e) {}
           }
+          if (bulkFormData.sendWhatsApp && customer.phone) {
+            const vknParam = newlyCreated.vkn || getTenantVkn();
+            const waText = `Sayın ${customer.companyName || customer.name} yetkilisi, ${new Date(newlyCreated.date).toLocaleDateString('tr-TR')} tarihi itibariyle bakiyemiz ${Number(newlyCreated.balance || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL (${newlyCreated.balanceType}) mutabıktır.\nOnay linki: ${window.location.origin}/mutabakat-onay/${newlyCreated.id}?vkn=${vknParam}\n\nSaygılarımızla, ${store.settings?.companyName || ''}`;
+            try {
+              await whatsappApi.sendMessage({
+                phone: customer.phone,
+                recipientName: customer.companyName || customer.name,
+                entityId: newlyCreated.id,
+                module: 'mutabakat',
+                message: waText
+              });
+            } catch (_e) {}
+          }
           sentCount++;
         }
       } catch (err) {
@@ -584,7 +633,8 @@ export const Mutabakat: React.FC = () => {
     setBulkFormData({
       date: new Date().toISOString().split('T')[0],
       notes: '',
-      sendSms: false
+      sendSms: false,
+      sendWhatsApp: false
     });
     if (sentCount > 0) {
       toast.success(`${sentCount} adet cariye mutabakat başarıyla oluşturuldu ve gönderildi.`);
@@ -945,16 +995,17 @@ export const Mutabakat: React.FC = () => {
                        <button 
                          onClick={() => {
                            const customer = store.customers.find(c => c.id === r.customerId);
-                           if (!customer?.phone) {
-                             toast.error('Müşterinin telefon numarası kayıtlı değil.');
-                             return;
-                           }
                            const ibanText = (r.balanceType === 'Borç' && store.settings?.iban) ? `\n\nÖdeme Bilgilerimiz:\nBanka: ${store.settings?.bankName || ''}\nIBAN: ${store.settings?.iban}` : '';
-                           const text = `Sayın ${r.customerName} yetkilisi, güncel kayıtlarımıza göre ${new Date(r.date).toLocaleDateString('tr-TR')} tarihi itibariyle bakiyemiz ${safeBalance.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })} (${r.balanceType}) tutarında mutabıktır. Linkten teyit etmenizi rica ederiz: ${onlineUrl} ${ibanText}\n\nSaygılarımızla, ${store.settings?.companyName || 'Şirket'}`;
-                           window.open(`https://wa.me/${customer.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+                           const text = `Sayın ${r.customerName} yetkilisi, güncel kayıtlarımıza göre ${new Date(r.date).toLocaleDateString('tr-TR')} tarihi itibariyle bakiyemiz ${safeBalance.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })} (${r.balanceType}) tutarında mutabıktır. Linkten teyit etmenizi rica ederiz: ${onlineUrl}${ibanText}\n\nSaygılarımızla, ${store.settings?.companyName || 'Şirket'}`;
+                           setWaModalTarget({
+                             recipientName: r.customerName,
+                             phone: customer?.phone || '',
+                             entityId: r.id,
+                             message: text
+                           });
                          }}
                          className="p-1.5 text-green-600 hover:bg-green-50 rounded transition-colors cursor-pointer"
-                         title="WhatsApp ile Gönder"
+                         title="WhatsApp Business ile Gönder"
                        >
                          <MessageCircle size={16} />
                        </button>
@@ -1443,6 +1494,20 @@ export const Mutabakat: React.FC = () => {
                     Aynı zamanda SMS olarak da gönder (Sadece telefonu kayıtlı olanlara)
                   </label>
                 </div>
+
+                <div className="flex items-center gap-2 text-green-800 bg-green-50 p-3 rounded-lg border border-green-200">
+                  <input
+                    type="checkbox"
+                    id="sendWhatsAppSingle"
+                    checked={formData.sendWhatsApp || false}
+                    onChange={(e) => setFormData({...formData, sendWhatsApp: e.target.checked})}
+                    className="w-4 h-4 text-green-600 bg-white border-gray-300 rounded focus:ring-green-500 cursor-pointer"
+                  />
+                  <label htmlFor="sendWhatsAppSingle" className="text-sm font-medium cursor-pointer flex items-center gap-1.5">
+                    <MessageCircle size={15} className="text-green-600" />
+                    WhatsApp Business ile otomatik gönder
+                  </label>
+                </div>
                 
                 <div className="bg-emerald-50 p-3 rounded-lg text-sm text-emerald-800">
                     <strong>Bilgi:</strong> Mutabakat kaydedildiğinde, cariye online onay/red bağlantısını içeren bildirim gönderilecektir.
@@ -1540,6 +1605,21 @@ export const Mutabakat: React.FC = () => {
                   />
                   <label htmlFor="sendSmsBulk" className="text-sm font-medium cursor-pointer">
                     Aynı zamanda SMS olarak da gönder (Sadece telefonu kayıtlı olanlara)
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 text-green-800 bg-green-50 p-3 rounded-lg border border-green-200">
+                  <input
+                    type="checkbox"
+                    id="sendWhatsAppBulk"
+                    disabled={isSendingBulk}
+                    checked={bulkFormData.sendWhatsApp || false}
+                    onChange={(e) => setBulkFormData({...bulkFormData, sendWhatsApp: e.target.checked})}
+                    className="w-4 h-4 text-green-600 bg-white border-gray-300 rounded focus:ring-green-500 cursor-pointer"
+                  />
+                  <label htmlFor="sendWhatsAppBulk" className="text-sm font-medium cursor-pointer flex items-center gap-1.5">
+                    <MessageCircle size={15} className="text-green-600" />
+                    WhatsApp Business ile toplu gönder
                   </label>
                 </div>
               </div>
@@ -1887,6 +1967,17 @@ export const Mutabakat: React.FC = () => {
           </div>
         </div>
       )}
+
+      <WhatsAppSendModal
+        isOpen={Boolean(waModalTarget)}
+        onClose={() => setWaModalTarget(null)}
+        module="mutabakat"
+        title="Mutabakat WhatsApp Business Gönderimi"
+        recipientName={waModalTarget?.recipientName || ''}
+        phone={waModalTarget?.phone || ''}
+        entityId={waModalTarget?.entityId}
+        initialMessage={waModalTarget?.message || ''}
+      />
 
     </div>
     </>

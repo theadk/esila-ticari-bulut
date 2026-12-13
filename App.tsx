@@ -26,11 +26,13 @@ import { Ajanda } from './pages/Ajanda';
 import { Dokumanlar } from './pages/Dokumanlar';
 import { CekSenet } from './pages/CekSenet';
 import { CRM } from './pages/CRM';
+import { WhatsAppBusiness } from './pages/WhatsAppBusiness';
 import { SuperAdminLogin } from './src/pages/SuperAdminLogin';
 import { SuperAdminDashboard } from './src/pages/SuperAdminDashboard';
 import { PublicFormView } from './pages/PublicFormView';
 import { MutabakatOnayView } from './pages/MutabakatOnayView';
 import { PublicProposalView } from './pages/PublicProposalView';
+import { PublicPaymentView } from './pages/PublicPaymentView';
 import { TanitimWebsitesi } from './pages/TanitimWebsitesi';
 import { FileText } from 'lucide-react';
 import { initializeStore, clearSessionStore } from './lib/store';
@@ -168,7 +170,22 @@ const App: React.FC = () => {
   if (window.location.pathname.startsWith('/teklif-onay/')) {
     const teklifId = window.location.pathname.split('/').pop() || '';
     const tenantId = searchParams.get('tenantId') || '';
-    return <PublicProposalView id={teklifId} tenantId={tenantId} />;
+    return (
+      <>
+        <Toaster position="top-right" />
+        <PublicProposalView id={teklifId} tenantId={tenantId} />
+      </>
+    );
+  }
+
+  if (window.location.pathname.startsWith('/odeme/')) {
+    const linkId = window.location.pathname.replace(/^\/odeme\//, '').split('/')[0] || '';
+    return (
+      <>
+        <Toaster position="top-right" />
+        <PublicPaymentView linkId={linkId} />
+      </>
+    );
   }
 
   if (window.location.pathname.startsWith('/tanitim') || searchParams.get('tanitim') === 'true') {
@@ -216,6 +233,7 @@ const App: React.FC = () => {
       case 'dokumanlar': return <Dokumanlar />;
       case 'ceksenet': return <CekSenet />;
       case 'crm': return <CRM />;
+      case 'whatsapp': return <WhatsAppBusiness />;
       case 'tanitim': return <TanitimWebsitesi onBack={() => setActivePage('dashboard')} />;
       default: return <ComingSoon title={activePage} />;
     }

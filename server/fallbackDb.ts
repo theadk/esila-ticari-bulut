@@ -31,14 +31,12 @@ try {
   if (fs.existsSync(DB_FILE)) {
     const data = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(data);
-    if (parsed && Array.isArray(parsed.tenants) && parsed.tenants.length >= 2) {
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       dbData = parsed;
     } else if (fs.existsSync(path.join(process.cwd(), 'backup.json'))) {
       const backupRaw = fs.readFileSync(path.join(process.cwd(), 'backup.json'), 'utf8');
       dbData = JSON.parse(backupRaw);
       save();
-    } else {
-      dbData = parsed;
     }
   } else if (fs.existsSync(path.join(process.cwd(), 'backup.json'))) {
     const backupRaw = fs.readFileSync(path.join(process.cwd(), 'backup.json'), 'utf8');
@@ -53,9 +51,15 @@ try {
 
 function save() {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(dbData, null, 2));
+    const tmpFile = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(dbData, null, 2), 'utf8');
+    fs.renameSync(tmpFile, DB_FILE);
   } catch (err) {
-    console.error("Error saving database file", err);
+    try {
+      fs.writeFileSync(DB_FILE, JSON.stringify(dbData, null, 2), 'utf8');
+    } catch (innerErr) {
+      console.error("Error saving database file", innerErr);
+    }
   }
 }
 
@@ -112,16 +116,16 @@ export function updateFallbackRow(table: string, id: string, vkn: string, update
 
   const index = dbData[table].findIndex(r => String(r.id) === String(id) && String(r.vkn) === String(vkn));
   if (index !== -1) {
-    dbData[table][index] = { ...dbData[table][index], ...updates };
+    dbData[table][index] = { ...dbData[table][index], ...updates, id, vkn };
     save();
     return dbData[table][index];
-  } else if (table === 'settings') {
-    const newRow = { id, vkn, ...updates };
+  } else {
+    // Upsert if PUT arrives before POST or for records synced from client state
+    const newRow = { ...updates, id, vkn };
     dbData[table].push(newRow);
     save();
     return newRow;
   }
-  return null;
 }
 
 export function deleteFallbackRow(table: string, id: string, vkn: string) {

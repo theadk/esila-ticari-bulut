@@ -1,11 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { ShoppingCart, Search, Plus, Minus, Trash2, CreditCard, Banknote, CheckCircle, UserPlus, User, Camera, X, PauseCircle, Clock } from 'lucide-react';
+import { ShoppingCart, Search, Plus, Minus, Trash2, CreditCard, Banknote, CheckCircle, UserPlus, User, Camera, X, PauseCircle, Clock, FileText, Receipt, Loader2, Printer, ShieldCheck, Link2 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
 import { Product, Customer, OrderStatus, Warehouse } from '../types';
 import { api } from '../lib/api';
+import {
+  isAutoEArsivEnabled,
+  issueAutoEArsivInvoice,
+  printEArsivThermalCopy,
+  printInfoReceiptThermal,
+  reprintThermalHtml,
+} from '../lib/autoEArsiv';
+import { PaytrPaymentModal } from '../components/PaytrPaymentModal';
 
 export const HizliSatis: React.FC = () => {
   const store = useAppStore();
@@ -19,9 +27,59 @@ export const HizliSatis: React.FC = () => {
   const [isScanning, setIsScanning] = useState(false);
   const [showSuspendedModal, setShowSuspendedModal] = useState(false);
   const [showTaksitModal, setShowTaksitModal] = useState(false);
+  const [showPaytrModal, setShowPaytrModal] = useState(false);
   const [taksitSayisi, setTaksitSayisi] = useState<number>(3);
   const [taksitAraligi, setTaksitAraligi] = useState<number>(30);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
+  const [autoPrintEnabled, setAutoPrintEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('esila_hizlisatis_autoprint');
+      if (saved !== null) return saved !== 'false';
+    } catch {}
+    return store.settings?.printer_auto_print_pos !== false;
+  });
+  const [lastPrintedDoc, setLastPrintedDoc] = useState<{
+    html: string;
+    documentNo: string;
+    isEArsiv: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (typeof store.settings?.printer_auto_print_pos === 'boolean') {
+      try {
+        const saved = localStorage.getItem('esila_hizlisatis_autoprint');
+        if (saved === null) {
+          setAutoPrintEnabled(store.settings.printer_auto_print_pos);
+        }
+      } catch {
+        setAutoPrintEnabled(store.settings.printer_auto_print_pos);
+      }
+    }
+  }, [store.settings?.printer_auto_print_pos]);
+
+  const toggleAutoPrint = () => {
+    const next = !autoPrintEnabled;
+    setAutoPrintEnabled(next);
+    try {
+      localStorage.setItem('esila_hizlisatis_autoprint', String(next));
+    } catch {}
+    toast.success(next ? 'Her satışta 80mm otomatik yazdırma açıldı.' : 'Otomatik yazdırma kapatıldı.');
+  };
+
+  const autoEArsivActive = isAutoEArsivEnabled(store.settings);
+  const activePortLabel = (() => {
+    const mode = store.settings?.printer_connection_type || 'browser';
+    if (mode === 'network') {
+      const ip = store.settings?.printer_network_ip || 'IP yok';
+      const port = store.settings?.printer_network_port || 9100;
+      return `Ağ ${ip}:${port}`;
+    }
+    if (mode === 'usb') {
+      return `USB (${store.settings?.printer_usb_device_name || 'WebUSB'})`;
+    }
+    return 'Tarayıcı';
+  })();
 
   useEffect(() => {
     api.getWarehouses().then(setWarehouses).catch(console.error);
@@ -88,11 +146,16 @@ export const HizliSatis: React.FC = () => {
       return;
     }
 
+    const existingInCart = cart.find(item => item.product.id === product.id);
+    if (existingInCart && existingInCart.quantity >= availableStock) {
+      toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
+      return;
+    }
+
     setCart(prev => {
       const existing = prev.find(item => item.product.id === product.id);
       if (existing) {
         if (existing.quantity >= availableStock) {
-          toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
           return prev;
         }
         return prev.map(item => item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item);
@@ -104,12 +167,19 @@ export const HizliSatis: React.FC = () => {
   };
 
   const updateQuantity = (productId: string, delta: number) => {
+    const targetItem = cart.find(item => item.product.id === productId);
+    if (!targetItem) return;
+    const availableStock = getAvailableStock(targetItem.product);
+    const nextQ = targetItem.quantity + delta;
+    if (nextQ > availableStock) {
+      toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
+      return;
+    }
+
     setCart(prev => prev.map(item => {
       if (item.product.id === productId) {
-        const availableStock = getAvailableStock(item.product);
         const newQ = item.quantity + delta;
         if (newQ > availableStock) {
-          toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
           return item;
         }
         return newQ > 0 ? { ...item, quantity: newQ } : item;
@@ -191,8 +261,14 @@ export const HizliSatis: React.FC = () => {
     });
   };
 
-  const handleCheckout = (paymentMethod: 'Nakit' | 'Kredi Kartı' | 'Cari' | 'Taksit', taksitConfig?: { count: number, intervalDays: number }) => {
-    if (cart.length === 0) return;
+  const handleCheckout = async (
+    paymentMethod: 'Nakit' | 'Kredi Kartı' | 'Cari' | 'Taksit',
+    taksitConfig?: { count: number; intervalDays: number },
+    paytrMeta?: { merchantOid?: string }
+  ) => {
+    if (cart.length === 0 || isProcessingCheckout) return;
+
+    const cartSnapshot = [...cart];
 
     let currentCustomer = customers.find(c => String(c.id) === String(selectedCustomerId));
     let isNewCustomer = false;
@@ -213,19 +289,27 @@ export const HizliSatis: React.FC = () => {
 
     const totalAmount = calculateTotal();
 
-    // 1. Create Cash Transaction only if not Cari
+    // 1. Create Cash Transaction only if not Cari (idempotent ID if PayTR verified)
     if (paymentMethod !== 'Cari' && paymentMethod !== 'Taksit') {
-      const txId = `TX-${Date.now()}`;
+      const txId = paytrMeta?.merchantOid
+        ? `PAYTR-CASH-${paytrMeta.merchantOid}`.slice(0, 64)
+        : `TX-${Date.now()}`;
       const newTx = {
         id: txId,
         date: new Date().toISOString().split('T')[0],
         type: 'Gelir' as const,
-        category: 'Satış',
+        category: paytrMeta?.merchantOid ? 'PayTR Sanal POS' : 'Satış',
         amount: totalAmount,
-        description: `Hızlı Satış - ${currentCustomer.name}`,
-        paymentMethod
+        description: paytrMeta?.merchantOid
+          ? `Hızlı Satış (PayTR) - ${currentCustomer.name} [${paytrMeta.merchantOid}]`
+          : `Hızlı Satış - ${currentCustomer.name}`,
+        paymentMethod: paytrMeta?.merchantOid ? 'Kredi Kartı (PayTR)' : paymentMethod
       };
-      store.setCashTransactions((prev: any) => [...(prev || []), newTx]);
+      store.setCashTransactions((prev: any) => {
+        const list = prev || [];
+        if (list.some((t: any) => t.id === txId)) return list;
+        return [...list, newTx];
+      });
     }
 
     // 2. Reduce Stock
@@ -295,12 +379,16 @@ export const HizliSatis: React.FC = () => {
       
       if (paymentMethod !== 'Cari' && paymentMethod !== 'Taksit') {
         const tx1 = {
-          id: `CTX-${Date.now()}`,
+          id: paytrMeta?.merchantOid
+            ? `PAYTR-CTX-${paytrMeta.merchantOid}`.slice(0, 64)
+            : `CTX-${Date.now()}`,
           customerId: currentCustomer.id,
           date: new Date().toISOString().split('T')[0],
           type: 'Alacak' as const,
           amount: totalAmount,
-          description: `Hızlı Satış Tahsilatı (${paymentMethod})`
+          description: paytrMeta?.merchantOid
+            ? `Hızlı Satış Tahsilatı (PayTR) [${paytrMeta.merchantOid}]`
+            : `Hızlı Satış Tahsilatı (${paymentMethod})`
         };
         newTransactions.push(tx1);
         finalBalanceDelta -= totalAmount;
@@ -362,8 +450,114 @@ export const HizliSatis: React.FC = () => {
 
     setCart([]);
     setSelectedCustomerId('');
-    handlePrintReceipt(currentCustomer, paymentMethod, totalAmount, cart);
-    toast.success('Satış başarıyla tamamlandı!');
+
+    const mappedPrintItems = cartSnapshot.map(i => {
+      const unitP = getProductPrice(i.product);
+      return {
+        name: i.product.name,
+        quantity: i.quantity,
+        unit: i.product.unit || 'Adet',
+        price: unitP,
+        total: unitP * i.quantity * (1 - i.discount / 100),
+        taxRate: i.product.taxRate ?? 20,
+        discount: i.discount > 0 ? i.discount : undefined,
+      };
+    });
+
+    if (autoEArsivActive) {
+      setIsProcessingCheckout(true);
+      const toastId = toast.loading('Esila Efatura üzerinden E-Arşiv Fatura kesiliyor...');
+      try {
+        const result = await issueAutoEArsivInvoice({
+          source: 'hizli_satis',
+          orderId: newOrder.id,
+          customer: currentCustomer,
+          customerName: currentCustomer?.name,
+          items: cartSnapshot.map(c => ({
+            productId: c.product.id,
+            productName: c.product.name,
+            quantity: c.quantity,
+            unit: c.product.unit || 'Adet',
+            unitPrice: getProductPrice(c.product),
+            taxRate: c.product.taxRate ?? 20,
+            discountPercent: c.discount,
+          })),
+          total: totalAmount,
+          paymentMethod,
+          pricesIncludeTax: true,
+          settings: store.settings,
+          existingEInvoices: store.eInvoices || [],
+          hydrateEInvoices: store.hydrateEInvoices,
+        });
+
+        if (result.success && result.documentID) {
+          const invoiceHtml = printEArsivThermalCopy({
+            settings: store.settings,
+            documentID: result.documentID,
+            documentUUID: result.documentUUID,
+            orderId: newOrder.id,
+            customer: currentCustomer,
+            customerName: currentCustomer?.companyName || currentCustomer?.name || 'Perakende Müşteri',
+            paymentMethod,
+            date: new Date().toISOString(),
+            items: mappedPrintItems,
+            total: totalAmount,
+            pricesIncludeTax: true,
+            autoPrint: autoPrintEnabled,
+          });
+          setLastPrintedDoc({
+            html: invoiceHtml,
+            documentNo: result.documentID,
+            isEArsiv: true,
+          });
+          toast.success(
+            `Satış tamamlandı · 80mm E-Arşiv Fatura ${autoPrintEnabled ? 'yazdırılıyor' : 'kesildi'}: ${result.documentID}`,
+            { id: toastId, duration: 5000 }
+          );
+        } else {
+          toast.error(
+            `Satış kaydedildi ancak E-Arşiv Fatura kesilemedi: ${result.error || 'Bilinmeyen hata'}.${autoPrintEnabled ? ' Yedek 80mm bilgi fişi yazdırılıyor.' : ''}`,
+            { id: toastId, duration: 6000 }
+          );
+          const fallbackHtml = printInfoReceiptThermal({
+            settings: store.settings,
+            receiptNumber: newOrder.id,
+            customerName: currentCustomer?.name !== 'Perakende Müşteri' ? (currentCustomer?.name || '') : '',
+            paymentMethod,
+            date: new Date().toISOString(),
+            items: mappedPrintItems,
+            total: totalAmount,
+            autoPrint: autoPrintEnabled,
+          });
+          setLastPrintedDoc({
+            html: fallbackHtml,
+            documentNo: newOrder.id,
+            isEArsiv: false,
+          });
+        }
+      } finally {
+        setIsProcessingCheckout(false);
+      }
+    } else {
+      const receiptHtml = printInfoReceiptThermal({
+        settings: store.settings,
+        receiptNumber: newOrder.id,
+        customerName: currentCustomer?.name !== 'Perakende Müşteri' ? (currentCustomer?.name || '') : '',
+        paymentMethod,
+        date: new Date().toISOString(),
+        items: mappedPrintItems,
+        total: totalAmount,
+        autoPrint: autoPrintEnabled,
+      });
+      setLastPrintedDoc({
+        html: receiptHtml,
+        documentNo: newOrder.id,
+        isEArsiv: false,
+      });
+      toast.success(
+        autoPrintEnabled ? 'Satış tamamlandı · 80mm bilgi fişi yazdırılıyor!' : 'Satış başarıyla tamamlandı!'
+      );
+    }
   };
 
   // Keyboard Shortcuts
@@ -392,7 +586,7 @@ export const HizliSatis: React.FC = () => {
     
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cart, selectedCustomerId, customers, products]);
+  }, [cart, selectedCustomerId, customers, products, isProcessingCheckout, store.settings, autoPrintEnabled]);
 
   // Handle Barcode Scanner / Search
   const filterProducts = () => {
@@ -625,6 +819,60 @@ export const HizliSatis: React.FC = () => {
 
         {/* Toplam ve Butonlar */}
         <div className="p-3 lg:p-4 border-t border-gray-200 bg-gray-50 rounded-b-xl">
+          <div className={`mb-3 px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+            autoEArsivActive
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-white border-gray-200 text-gray-700'
+          }`}>
+            <div className="flex items-center gap-1.5 font-medium">
+              {isProcessingCheckout ? (
+                <Loader2 size={14} className="animate-spin text-emerald-600" />
+              ) : autoEArsivActive ? (
+                <FileText size={14} className="text-emerald-600" />
+              ) : (
+                <Receipt size={14} className="text-slate-600" />
+              )}
+              <span>
+                {isProcessingCheckout
+                  ? '80mm E-Arşiv Fatura kesiliyor...'
+                  : autoEArsivActive
+                    ? '80mm E-Arşiv Fatura (Esila Efatura)'
+                    : '80mm Bilgi Fişi'}
+              </span>
+              <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-black/5 text-slate-600">
+                Port: {activePortLabel}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleAutoPrint}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                  autoPrintEnabled
+                    ? 'bg-emerald-600 text-white border-emerald-700'
+                    : 'bg-gray-100 text-gray-600 border-gray-300'
+                }`}
+                title="Her satış tamamlandığında 80mm termal yazıcıdan otomatik yazdır"
+              >
+                <Printer size={12} />
+                {autoPrintEnabled ? 'Otomatik Yazdır: AÇIK' : 'Otomatik Yazdır: KAPALI'}
+              </button>
+
+              {lastPrintedDoc && (
+                <button
+                  type="button"
+                  onClick={() => reprintThermalHtml(lastPrintedDoc.html, store.settings)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-[11px] font-medium transition-colors"
+                  title={`Son belgeyi tekrar yazdır (${lastPrintedDoc.documentNo})`}
+                >
+                  <Printer size={12} />
+                  Tekrar Yazdır
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="flex justify-between items-center mb-4 text-lg lg:text-xl">
             <span className="text-gray-600">Ara Toplam:</span>
             <span className="font-bold text-gray-800">{calculateTotal().toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
@@ -633,14 +881,14 @@ export const HizliSatis: React.FC = () => {
           <div className="flex gap-2 mb-4">
              <button
                onClick={handleSuspendCart}
-               disabled={cart.length === 0}
+               disabled={cart.length === 0 || isProcessingCheckout}
                className="flex-1 py-2 text-blue-600 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 rounded-lg font-medium transition-colors flex items-center justify-center gap-1 lg:gap-2 text-sm lg:text-base"
              >
                 <PauseCircle size={18} /> <span className="hidden sm:inline">Askıya Al</span><span className="sm:hidden">Askıya</span>
              </button>
              <button
                onClick={() => setCart([])}
-               disabled={cart.length === 0}
+               disabled={cart.length === 0 || isProcessingCheckout}
                className="flex-1 py-2 text-red-600 bg-red-50 hover:bg-red-100 disabled:opacity-50 rounded-lg font-medium transition-colors text-sm lg:text-base"
              >
                 Temizle
@@ -650,7 +898,7 @@ export const HizliSatis: React.FC = () => {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 lg:gap-3">
              <button 
                onClick={() => handleCheckout('Nakit')}
-               disabled={cart.length === 0 || !canCreate}
+               disabled={cart.length === 0 || !canCreate || isProcessingCheckout}
                className="flex flex-col items-center justify-center p-2 lg:p-3 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 transition-colors shadow-sm"
              >
                 <Banknote size={24} className="mb-1" />
@@ -658,7 +906,7 @@ export const HizliSatis: React.FC = () => {
              </button>
              <button 
                onClick={() => handleCheckout('Kredi Kartı')}
-               disabled={cart.length === 0 || !canCreate}
+               disabled={cart.length === 0 || !canCreate || isProcessingCheckout}
                className="flex flex-col items-center justify-center p-2 lg:p-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-sm"
              >
                 <CreditCard size={24} className="mb-1" />
@@ -666,7 +914,7 @@ export const HizliSatis: React.FC = () => {
              </button>
              <button 
                onClick={() => handleCheckout('Cari')}
-               disabled={cart.length === 0 || !canCreate}
+               disabled={cart.length === 0 || !canCreate || isProcessingCheckout}
                className="flex flex-col items-center justify-center p-2 lg:p-3 bg-orange-500 text-white rounded-xl hover:bg-orange-600 disabled:opacity-50 transition-colors shadow-sm"
              >
                 <User size={24} className="mb-1" />
@@ -674,13 +922,23 @@ export const HizliSatis: React.FC = () => {
              </button>
              <button 
                onClick={() => setShowTaksitModal(true)}
-               disabled={cart.length === 0 || !canCreate}
+               disabled={cart.length === 0 || !canCreate || isProcessingCheckout}
                className="flex flex-col items-center justify-center p-2 lg:p-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-sm"
              >
                 <Clock size={24} className="mb-1" />
                 <span className="font-bold text-[10px] lg:text-sm text-center">Taksitli<br className="hidden lg:block"/><span className="hidden lg:inline">Satış</span></span>
              </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowPaytrModal(true)}
+            disabled={cart.length === 0 || !canCreate || isProcessingCheckout}
+            className="mt-2.5 w-full py-2.5 px-4 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
+          >
+            <ShieldCheck size={18} />
+            <span>PayTR Sanal POS / Ödeme Linki</span>
+            <Link2 size={15} className="opacity-85" />
+          </button>
         </div>
       </div>
       
@@ -843,6 +1101,40 @@ export const HizliSatis: React.FC = () => {
           </div>
         </div>
       )}
+
+      {showPaytrModal && (() => {
+        const selectedCust = customers.find((c) => String(c.id) === String(selectedCustomerId));
+        return (
+          <PaytrPaymentModal
+            isOpen={showPaytrModal}
+            onClose={() => setShowPaytrModal(false)}
+            module="hizlisatis"
+            defaultTab="iframe"
+            customerId={selectedCust?.id}
+            customerName={selectedCust?.companyName || selectedCust?.name || 'Perakende Müşteri'}
+            customerEmail={selectedCust?.email || ''}
+            customerPhone={selectedCust?.phone || ''}
+            customerAddress={selectedCust?.address || ''}
+            title={`Hızlı Satış Tahsilatı (${cart.reduce((s, i) => s + i.quantity, 0)} Ürün)`}
+            description={`Hızlı Satış Sepet Tutarı - ${selectedCust?.name || 'Perakende Müşteri'}`}
+            amount={Number(calculateTotal().toFixed(2))}
+            allowEditAmount={false}
+            basket={cart.map((item) => {
+              const unitPrice = getProductPrice(item.product);
+              const discountedUnit = unitPrice * (1 - (item.discount || 0) / 100);
+              return {
+                name: item.product.name,
+                price: Number(discountedUnit.toFixed(2)),
+                quantity: item.quantity,
+              };
+            })}
+            onPaymentSuccess={(info) => {
+              setShowPaytrModal(false);
+              handleCheckout('Kredi Kartı', undefined, { merchantOid: info.merchantOid });
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

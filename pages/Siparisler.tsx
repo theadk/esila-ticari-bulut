@@ -2,10 +2,16 @@ import React, { useState, useMemo, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import { 
   Plus, Search, ShoppingCart, User, Send, FileText, 
-  X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2
+  X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2, Receipt, Loader2, CheckCircle2
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { Order, OrderStatus, OrderItem, Product, Customer } from '../types';
+import {
+  isAutoEArsivEnabled,
+  issueAutoEArsivInvoice,
+  printEArsivThermalCopy,
+  printInfoReceiptThermal,
+} from '../lib/autoEArsiv';
 
 export const Siparisler: React.FC = () => {
   const store = useAppStore();
@@ -22,6 +28,12 @@ export const Siparisler: React.FC = () => {
   // History State
   const [historySearch, setHistorySearch] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [invoicingOrderId, setInvoicingOrderId] = useState<string | null>(null);
+
+  const autoEArsivActive = isAutoEArsivEnabled(store.settings);
+
+  const findOrderEInvoice = (orderId: string) =>
+    (store.eInvoices || []).find((inv: any) => String(inv.orderId) === String(orderId));
 
   const filteredProducts = useMemo(() => {
     const prods = store.products || [];
@@ -87,6 +99,100 @@ export const Siparisler: React.FC = () => {
     }
   };
 
+  const printOrderThermal = (order: Order, existingInvoice?: any) => {
+    const customer = store.customers?.find((c: any) => String(c.id) === String(order.customerId));
+    const pricesAreNet =
+      typeof order.subTotal === 'number' &&
+      typeof order.taxTotal === 'number' &&
+      order.taxTotal > 0;
+    const receiptItems = (order.items || []).map((i) => ({
+      name: i.productName,
+      quantity: i.quantity,
+      unit: i.unit || 'Adet',
+      price: i.price,
+      total: i.price * i.quantity,
+      taxRate: i.taxRate ?? 20,
+    }));
+
+    if (existingInvoice) {
+      printEArsivThermalCopy({
+        settings: store.settings,
+        documentID: existingInvoice.id,
+        documentUUID: existingInvoice.uuid,
+        orderId: order.id,
+        customer,
+        customerName: order.customerName || 'Müşteri',
+        date: order.date,
+        items: receiptItems,
+        subTotal: order.subTotal,
+        taxTotal: order.taxTotal,
+        total: order.total,
+        pricesIncludeTax: !pricesAreNet,
+        autoPrint: true,
+      });
+    } else {
+      printInfoReceiptThermal({
+        settings: store.settings,
+        receiptNumber: order.id,
+        customerName: order.customerName || 'Müşteri',
+        date: order.date,
+        items: receiptItems,
+        subTotal: order.subTotal,
+        taxTotal: order.taxTotal,
+        total: order.total,
+        autoPrint: true,
+      });
+    }
+  };
+
+  const handleDirectEArsivForOrder = async (order: Order) => {
+    if (order.status === OrderStatus.CANCELLED || invoicingOrderId) return;
+    const existing = findOrderEInvoice(order.id);
+    if (existing) {
+      toast.success(`Bu sipariş zaten E-Arşiv olarak kesilmiş: ${existing.id}`);
+      printOrderThermal(order, existing);
+      return;
+    }
+
+    setInvoicingOrderId(order.id);
+    const toastId = toast.loading('Esila Efatura üzerinden E-Arşiv Fatura kesiliyor...');
+    try {
+      const customer = store.customers?.find((c: any) => String(c.id) === String(order.customerId));
+      const pricesAreNet = typeof order.subTotal === 'number' && typeof order.taxTotal === 'number' && order.taxTotal > 0;
+      const result = await issueAutoEArsivInvoice({
+        source: 'siparis',
+        orderId: order.id,
+        customer,
+        customerName: order.customerName,
+        items: (order.items || []).map((i) => ({
+          productId: i.productId,
+          productName: i.productName,
+          quantity: i.quantity,
+          unit: i.unit || 'Adet',
+          unitPrice: i.price,
+          taxRate: i.taxRate ?? 20,
+        })),
+        subTotal: order.subTotal,
+        taxTotal: order.taxTotal,
+        total: order.total,
+        notes: order.notes,
+        pricesIncludeTax: !pricesAreNet,
+        settings: store.settings,
+        existingEInvoices: store.eInvoices || [],
+        hydrateEInvoices: store.hydrateEInvoices,
+      });
+
+      if (result.success && result.documentID) {
+        toast.success(`E-Arşiv Fatura kesildi: ${result.documentID}`, { id: toastId, duration: 5000 });
+        printOrderThermal(order, result.invoiceRecord);
+      } else {
+        toast.error(`E-Arşiv kesilemedi: ${result.error || 'Bilinmeyen hata'}`, { id: toastId, duration: 6000 });
+      }
+    } finally {
+      setInvoicingOrderId(null);
+    }
+  };
+
   const handleCreateOrder = async () => {
     if (!customerInfo.id || cartItems.length === 0) {
       toast.error('Lütfen bir müşteri seçin ve sepete ürün ekleyin.');
@@ -95,44 +201,90 @@ export const Siparisler: React.FC = () => {
 
     setIsSubmitting(true);
     try {
+      const orderItemsSnapshot = [...cartItems];
+      const totalsSnapshot = { ...totals };
+      const notesSnapshot = notes;
+      const selectedCustomer = store.customers?.find((c: any) => c.id === customerInfo.id);
+
       const newOrder: Order = {
         expectedDeliveryDate: expectedDeliveryDate || undefined,
         id: `ORD-${Date.now()}`,
         customerId: customerInfo.id,
         customerName: customerInfo.name,
         date: new Date().toISOString(),
-        items: cartItems,
-        subTotal: totals.subTotal,
-        taxTotal: totals.taxTotal,
-        total: totals.total,
+        items: orderItemsSnapshot,
+        subTotal: totalsSnapshot.subTotal,
+        taxTotal: totalsSnapshot.taxTotal,
+        total: totalsSnapshot.total,
         status: OrderStatus.PENDING,
-        notes: notes,
+        notes: notesSnapshot,
       };
 
       store.setOrders((prev: Order[]) => [newOrder, ...(prev || [])]);
 
       // Update customer balance and add transaction
-      if (customerInfo.id) {
-        const customer = store.customers?.find((c: any) => c.id === customerInfo.id);
-        if (customer) {
-           const newTx = {
-             id: `CTX-ORD-${Date.now()}`,
-             customerId: customer.id,
-             date: new Date().toISOString().split('T')[0],
-             type: 'Borç' as const,
-             amount: totals.total,
-             description: `Sipariş #${newOrder.id.substring(0,8).toUpperCase()}`
-           };
-           
-           const currentBalance = Number(customer.balance) || 0;
-           store.setCustomers((prev: any) => prev.map((c: any) => 
-              c.id === customer.id ? { ...c, balance: currentBalance + totals.total } : c
-           ));
-           store.setTransactions((prev: any) => [newTx, ...(prev || [])]);
-        }
+      if (selectedCustomer) {
+        const newTx = {
+          id: `CTX-ORD-${Date.now()}`,
+          customerId: selectedCustomer.id,
+          date: new Date().toISOString().split('T')[0],
+          type: 'Borç' as const,
+          amount: totalsSnapshot.total,
+          description: `Sipariş #${newOrder.id.substring(0, 8).toUpperCase()}`,
+        };
+
+        const currentBalance = Number(selectedCustomer.balance) || 0;
+        store.setCustomers((prev: any) =>
+          prev.map((c: any) =>
+            c.id === selectedCustomer.id ? { ...c, balance: currentBalance + totalsSnapshot.total } : c
+          )
+        );
+        store.setTransactions((prev: any) => [newTx, ...(prev || [])]);
       }
 
-      toast.success('Sipariş başarıyla oluşturuldu!');
+      if (autoEArsivActive) {
+        const toastId = toast.loading('Esila Efatura üzerinden E-Arşiv Fatura kesiliyor...');
+        const result = await issueAutoEArsivInvoice({
+          source: 'siparis',
+          orderId: newOrder.id,
+          customer: selectedCustomer,
+          customerName: customerInfo.name,
+          items: orderItemsSnapshot.map((i) => ({
+            productId: i.productId,
+            productName: i.productName,
+            quantity: i.quantity,
+            unit: i.unit || 'Adet',
+            unitPrice: i.price,
+            taxRate: i.taxRate ?? 20,
+          })),
+          subTotal: totalsSnapshot.subTotal,
+          taxTotal: totalsSnapshot.taxTotal,
+          total: totalsSnapshot.total,
+          notes: notesSnapshot,
+          pricesIncludeTax: false,
+          settings: store.settings,
+          existingEInvoices: store.eInvoices || [],
+          hydrateEInvoices: store.hydrateEInvoices,
+        });
+
+        if (result.success && result.documentID) {
+          toast.success(`Sipariş oluşturuldu · E-Arşiv Fatura kesildi: ${result.documentID}`, {
+            id: toastId,
+            duration: 5000,
+          });
+          printOrderThermal(newOrder, result.invoiceRecord);
+        } else {
+          toast.error(
+            `Sipariş kaydedildi ancak E-Arşiv Fatura kesilemedi: ${result.error || 'Bilinmeyen hata'}. Bilgi fişi yazdırılıyor.`,
+            { id: toastId, duration: 6000 }
+          );
+          printOrderThermal(newOrder);
+        }
+      } else {
+        printOrderThermal(newOrder);
+        toast.success('Sipariş oluşturuldu ve bilgi fişi yazdırıldı!');
+      }
+
       clearForm();
       setActiveTab('history');
     } catch (error: any) {
@@ -188,19 +340,33 @@ export const Siparisler: React.FC = () => {
             </div>
           </div>
           
-          <div className="flex p-1 bg-gray-100 rounded-lg">
-            <button
-              onClick={() => { setActiveTab('create'); setSelectedOrder(null); }}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === 'create' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600'}`}
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                autoEArsivActive
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+              title="Ayarlar > E-Fatura veya Genel sekmesinden değiştirebilirsiniz"
             >
-              Yeni Sipariş
-            </button>
-            <button
-              onClick={() => { setActiveTab('history'); setSelectedOrder(null); }}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === 'history' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600'}`}
-            >
-              Geçmiş Siparişler
-            </button>
+              {autoEArsivActive ? <FileText size={14} className="text-emerald-600" /> : <Receipt size={14} />}
+              {autoEArsivActive ? 'Belge: Direkt E-Arşiv Fatura' : 'Belge: Bilgi Fişi'}
+            </div>
+
+            <div className="flex p-1 bg-gray-100 rounded-lg">
+              <button
+                onClick={() => { setActiveTab('create'); setSelectedOrder(null); }}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === 'create' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600'}`}
+              >
+                Yeni Sipariş
+              </button>
+              <button
+                onClick={() => { setActiveTab('history'); setSelectedOrder(null); }}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === 'history' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600'}`}
+              >
+                Geçmiş Siparişler
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -291,17 +457,56 @@ export const Siparisler: React.FC = () => {
                   </div>
                 )}
               </div>
-              <div className="p-5 border-t border-gray-100 bg-gray-50/50">
-                <div className="flex justify-between text-lg font-bold text-gray-900 mb-4">
+              <div className="p-5 border-t border-gray-100 bg-gray-50/50 space-y-3">
+                <div className={`px-3 py-2 rounded-lg border text-xs flex items-center gap-2 ${
+                  autoEArsivActive
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-white border-gray-200 text-gray-700'
+                }`}>
+                  {autoEArsivActive ? <FileText size={14} className="text-emerald-600 shrink-0" /> : <Receipt size={14} className="text-slate-600 shrink-0" />}
+                  <span className="font-medium">
+                    {autoEArsivActive
+                      ? 'Onaylı Mod: Esila Efatura ile direkt E-Arşiv Fatura kesilecek'
+                      : 'Aktif Mod: Sipariş sonrası Bilgi Fişi yazdırılacak'}
+                  </span>
+                </div>
+                <div className="space-y-1 text-xs text-gray-600">
+                  <div className="flex justify-between">
+                    <span>Ara Toplam</span>
+                    <span>{totals.subTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>KDV Toplamı</span>
+                    <span>{totals.taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                  </div>
+                </div>
+                <div className="flex justify-between text-lg font-bold text-gray-900 pt-1 border-t border-gray-200">
                   <span>Toplam</span>
                   <span>{totals.total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
                 </div>
                 <button 
                   onClick={handleCreateOrder} 
                   disabled={isSubmitting || cartItems.length === 0}
-                  className="w-full bg-blue-600 text-white rounded-xl py-3 font-medium flex items-center justify-center gap-2 hover:bg-blue-700 disabled:opacity-50"
+                  className={`w-full text-white rounded-xl py-3 font-medium flex items-center justify-center gap-2 disabled:opacity-50 transition-colors ${
+                    autoEArsivActive
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
                 >
-                  <Send size={18} /> Siparişi Tamamla
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 size={18} className="animate-spin" />
+                      {autoEArsivActive ? 'E-Arşiv Kesiliyor...' : 'Kaydediliyor...'}
+                    </>
+                  ) : autoEArsivActive ? (
+                    <>
+                      <FileText size={18} /> Siparişi Tamamla & E-Arşiv Kes
+                    </>
+                  ) : (
+                    <>
+                      <Send size={18} /> Siparişi Tamamla & Bilgi Fişi
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -329,37 +534,82 @@ export const Siparisler: React.FC = () => {
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Tarih</th>
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Müşteri</th>
                       <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 uppercase">Tutar</th>
+                      <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Belge</th>
                       <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Durum</th>
                       <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 uppercase">İşlem</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {filteredOrders.length === 0 ? (
-                      <tr><td colSpan={6} className="px-6 py-8 text-center text-gray-500">Kayıt bulunamadı</td></tr>
+                      <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500">Kayıt bulunamadı</td></tr>
                     ) : (
-                      filteredOrders.map((order: any) => (
-                        <tr key={order.id} className="hover:bg-gray-50 transition-colors">
-                          <td className="px-6 py-4 text-sm font-medium text-gray-900">{order.id}</td>
-                          <td className="px-6 py-4 text-sm text-gray-500">{new Date(order.date).toLocaleDateString('tr-TR')}</td>
-                          <td className="px-6 py-4 text-sm text-gray-900">{order.customerName}</td>
-                          <td className="px-6 py-4 text-sm font-semibold text-gray-900 text-right">{order.total?.toLocaleString('tr-TR')} ₺</td>
-                          <td className="px-6 py-4 text-center">
-                            <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${
-                              order.status === OrderStatus.COMPLETED ? 'bg-emerald-100 text-emerald-700' :
-                              order.status === OrderStatus.CANCELLED ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
-                            }`}>
-                              {order.status}
-                            </span>
-                          </td>
-                          <td className="px-6 py-4 text-right">
-                            {order.status !== OrderStatus.CANCELLED && (
-                              <button onClick={() => handleCancelOrder(order)} className="text-red-500 hover:text-red-700 p-1">
-                                <Trash2 size={16} />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))
+                      filteredOrders.map((order: any) => {
+                        const existingInv = findOrderEInvoice(order.id);
+                        const isInvoicing = invoicingOrderId === order.id;
+                        return (
+                          <tr key={order.id} className="hover:bg-gray-50 transition-colors">
+                            <td className="px-6 py-4 text-sm font-medium text-gray-900">{order.id}</td>
+                            <td className="px-6 py-4 text-sm text-gray-500">{new Date(order.date).toLocaleDateString('tr-TR')}</td>
+                            <td className="px-6 py-4 text-sm text-gray-900">{order.customerName}</td>
+                            <td className="px-6 py-4 text-sm font-semibold text-gray-900 text-right">{order.total?.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</td>
+                            <td className="px-6 py-4 text-center">
+                              {existingInv ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <CheckCircle2 size={12} />
+                                  E-Arşiv: {existingInv.id}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-slate-100 text-slate-600">
+                                  Bilgi Fişi
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-6 py-4 text-center">
+                              <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${
+                                order.status === OrderStatus.COMPLETED ? 'bg-emerald-100 text-emerald-700' :
+                                order.status === OrderStatus.CANCELLED ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
+                              }`}>
+                                {order.status}
+                              </span>
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => printOrderThermal(order, existingInv)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+                                  title={existingInv ? 'E-Arşiv Fiş Kopyasını Yazdır' : 'Bilgi Fişi Yazdır'}
+                                >
+                                  <Printer size={14} />
+                                  Yazdır
+                                </button>
+                                {order.status !== OrderStatus.CANCELLED && !existingInv && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDirectEArsivForOrder(order)}
+                                    disabled={isInvoicing}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 transition-colors"
+                                    title="Esila Efatura üzerinden direkt E-Arşiv Fatura kes"
+                                  >
+                                    {isInvoicing ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
+                                    E-Arşiv Kes
+                                  </button>
+                                )}
+                                {order.status !== OrderStatus.CANCELLED && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCancelOrder(order)}
+                                    className="text-red-500 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                                    title="Siparişi İptal Et"
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

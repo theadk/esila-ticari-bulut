@@ -4,9 +4,17 @@ import { apiFetch, invalidateApiCache } from '../lib/api';
 import { 
   FileText, Search, Filter, ShoppingCart, ShoppingBag, ArrowUpRight, 
   Eye, Calendar, Box, Package, User, Hash, FileCheck, CircleDollarSign, X, RotateCcw,
-  Download, Trash2, CheckSquare, Square, Receipt, Printer, Send, ShieldCheck, RefreshCw, AlertCircle, Layers
+  Download, Trash2, CheckSquare, Square, Receipt, Printer, Send, ShieldCheck, RefreshCw, AlertCircle, Layers,
+  LayoutGrid, List, BarChart3, CheckCircle2, Clock, Truck, XCircle, PackageCheck, TrendingUp
 } from 'lucide-react';
 import { Order, OrderStatus } from '../types';
+import { SatislarAnalytics } from '../components/SatislarAnalytics';
+import {
+  isAutoEArsivEnabled,
+  printEArsivThermalCopy,
+  printInfoReceiptThermal,
+  reprintThermalHtml,
+} from '../lib/autoEArsiv';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 
@@ -14,9 +22,13 @@ export const Satislar: React.FC = () => {
   const store = useAppStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'invoiced' | 'uninvoiced'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'pos' | 'proposal'>('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'this_week' | 'this_month' | 'custom'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
+  const [showAnalytics, setShowAnalytics] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
 
@@ -42,194 +54,22 @@ export const Satislar: React.FC = () => {
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
 
+  // 80mm Receipt / E-Arşiv Preview & Print Modal state
+  const [printPreviewOrder, setPrintPreviewOrder] = useState<Order | null>(null);
+  const [printPreviewMode, setPrintPreviewMode] = useState<'bilgi_fisi' | 'earsiv'>('bilgi_fisi');
+  const [printPreviewData, setPrintPreviewData] = useState<{
+    html: string;
+    documentID: string;
+    linkedInvoice: any;
+    mode: 'bilgi_fisi' | 'earsiv';
+  } | null>(null);
+  const [previewFrameHeight, setPreviewFrameHeight] = useState<number>(560);
+
   const getOrderSource = (order: Order) => {
     if (order.proposalId) {
       return { label: 'Tekliften', color: 'bg-indigo-100 text-indigo-700', icon: FileCheck };
     }
     return { label: 'Hızlı Satış / Sipariş', color: 'bg-emerald-100 text-emerald-700', icon: ShoppingCart };
-  };
-
-  const handlePrintOrder = (order: Order) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      toast.error('Yazdırma penceresi açılamadı. Lütfen açılır pencerelere izin verin.');
-      return;
-    }
-
-    const { settings } = store;
-    const paperWidth = settings.receiptTemplate_paperWidth || '80mm';
-    const fontSize = settings.receiptTemplate_fontSize || '14px';
-    const logoPos = settings.receiptTemplate_logoPosition || 'center';
-    const logoSize = settings.receiptTemplate_logoSize || 100;
-
-    const html = `
-      <html>
-        <head>
-          <title>Satış Fişi - ${order.id}</title>
-          <style>
-            @page { margin: 0; }
-            body { 
-              font-family: 'Courier New', Courier, monospace; 
-              color: #000; 
-              font-size: ${fontSize}; 
-              margin: 0;
-              padding: 10px;
-              width: ${paperWidth};
-              box-sizing: border-box;
-            }
-            .header { text-align: center; margin-bottom: 15px; border-bottom: 1px dashed #000; padding-bottom: 10px; }
-            .header h2 { margin: 0 0 5px 0; font-size: 1.2em; }
-            .header-info { margin-top: 5px; font-size: 0.9em; }
-            .logo-container { text-align: ${logoPos}; margin-bottom: 10px; display: ${logoPos === 'hidden' ? 'none' : 'block'}; }
-            .logo-container img { max-width: ${logoSize}px; max-height: ${logoSize}px; }
-            .row { display: flex; justify-content: space-between; margin-bottom: 3px; font-size: 0.9em; }
-            .items { margin-top: 10px; border-bottom: 1px dashed #000; padding-bottom: 10px; }
-            .item-row { display: flex; justify-content: space-between; margin-bottom: 5px; font-size: 0.9em; }
-            .item-name { flex: 1; padding-right: 5px; }
-            .item-qty { width: 30px; text-align: right; }
-            .item-price { width: 60px; text-align: right; }
-            .item-total { width: 70px; text-align: right; font-weight: bold; }
-            .totals { margin-top: 10px; }
-            .total-row { display: flex; justify-content: space-between; margin-bottom: 5px; font-weight: bold; font-size: 1.1em; }
-            .footer { text-align: center; margin-top: 20px; font-size: 0.8em; }
-          </style>
-        </head>
-        <body>
-          <div class="logo-container">
-            ${settings.companyLogo ? `<img src="${settings.companyLogo}" alt="Logo" />` : ''}
-          </div>
-          <div class="header">
-            <h2>${settings.companyName || 'SATIŞ FİŞİ'}</h2>
-            
-            <div class="header-info">
-              ${settings.receiptTemplate_showAddress !== false && settings.address ? `<div>${settings.address}</div>` : ''}
-              ${settings.receiptTemplate_showPhone !== false && settings.phone ? `<div>Tel: ${settings.phone}</div>` : ''}
-              ${settings.receiptTemplate_showTaxInfo !== false && settings.taxOffice ? `<div>V.D: ${settings.taxOffice} - V.N: ${settings.taxNumber}</div>` : ''}
-              ${settings.printer_header_text ? `<div style="margin-top:5px;">${settings.printer_header_text.replace(/\n/g, '<br/>')}</div>` : ''}
-            </div>
-
-            <div style="margin-top: 10px; text-align: left;">
-              <div class="row"><span>Tarih:</span> <span>${new Date(order.date).toLocaleString('tr-TR')}</span></div>
-              <div class="row"><span>Fiş No:</span> <span>${order.id}</span></div>
-              ${order.customerName ? `<div class="row"><span>Müşteri:</span> <span>${order.customerName}</span></div>` : ''}
-            </div>
-          </div>
-          
-          <div class="items">
-            <div class="item-row" style="font-weight: bold; border-bottom: 1px solid #000; margin-bottom: 8px; padding-bottom: 4px;">
-              <div class="item-name">Ürün</div>
-              <div class="item-qty">Mkt</div>
-              <div class="item-price">Fiyat</div>
-              <div class="item-total">Tutar</div>
-            </div>
-            ${order.items.map(item => {
-              const product = store.products.find(p => p.id === item.productId);
-              return `
-                <div class="item-row">
-                  <div class="item-name">${product?.name || 'Ürün'}</div>
-                  <div class="item-qty">${item.quantity}</div>
-                  <div class="item-price">${item.price.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</div>
-                  <div class="item-total">${(item.quantity * item.price).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-
-          <div class="totals">
-            <div class="total-row">
-              <span>TOPLAM:</span>
-              <span>${(order.total || 0).toLocaleString('tr-TR', { style: 'currency', currency: order.currency || 'TRY' })}</span>
-            </div>
-          </div>
-          
-          <div class="footer">
-            ${settings.printer_footer_text ? settings.printer_footer_text.replace(/\n/g, '<br/>') : 'Bizi tercih ettiğiniz için teşekkür ederiz.<br/>Mali değeri yoktur.'}
-          </div>
-        </body>
-      </html>
-    `;
-
-    printWindow.document.write(html);
-    printWindow.document.close();
-    
-    // Give it a small delay to render before printing
-    setTimeout(() => {
-      printWindow.focus();
-      printWindow.print();
-    }, 250);
-  };
-
-  const handleCancelOrder = (order: Order) => {
-    if (order.status === OrderStatus.CANCELLED) return;
-    if (!window.confirm(`${order.id} numaralı satışı iptal etmek ve ürünleri stoğa geri eklemek istediğinize emin misiniz?`)) return;
-
-    // Restore stock
-    const products = [...store.products];
-    order.items.forEach(item => {
-      const idx = products.findIndex(p => p.id === item.productId);
-      if (idx >= 0) {
-        products[idx] = { ...products[idx], stock: (products[idx].stock || 0) + item.quantity };
-      }
-    });
-    store.setProducts(products);
-    
-    // Reverse customer balance if it was a sale that affected balance
-    if (order.customerId) {
-        const customers = [...(store.customers || [])];
-        const custIdx = customers.findIndex((c: any) => c.id === order.customerId);
-        if (custIdx >= 0) {
-            customers[custIdx] = { ...customers[custIdx], balance: (customers[custIdx].balance || 0) - order.total };
-            store.setCustomers(customers);
-            
-            const refundTx = {
-                id: `CTX-REF-${Date.now()}`,
-                customerId: order.customerId,
-                date: new Date().toISOString().split('T')[0],
-                type: 'Alacak' as const,
-                amount: order.total,
-                description: `İptal Edilen Satış/Sipariş #${order.id}`
-            };
-            store.setTransactions((prev: any) => [refundTx, ...(prev || [])]);
-        }
-    }
-
-    // Cancel order
-    const orders = store.orders.map(o => {
-      if (o.id === order.id) {
-        return { ...o, status: OrderStatus.CANCELLED };
-      }
-      return o;
-    });
-    store.setOrders(orders);
-  };
-
-  const handleBulkDelete = () => {
-    if (selectedOrderIds.length === 0) return;
-    if (!window.confirm(`Seçili ${selectedOrderIds.length} satışı kalıcı olarak silmek istediğinize emin misiniz?`)) return;
-    
-    const remainingOrders = store.orders.filter(o => !selectedOrderIds.includes(o.id));
-    store.setOrders(remainingOrders);
-    setSelectedOrderIds([]);
-  };
-
-  const handleBulkExport = () => {
-    if (selectedOrderIds.length === 0) return;
-
-    const ordersToExport = store.orders.filter(o => selectedOrderIds.includes(o.id));
-    
-    const exportData = ordersToExport.map(o => ({
-      'Satış No': o.id,
-      'Tarih': new Date(o.date).toLocaleString('tr-TR'),
-      'Müşteri': o.customerName || 'Bilinmiyor',
-      'Kaynak': o.proposalId ? 'Tekliften' : 'Hızlı Satış',
-      'Durum': o.status,
-      'Tutar': o.total
-    }));
-
-    const ws = XLSX.utils.json_to_sheet(exportData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Secili_Satislar");
-    XLSX.writeFile(wb, `secili_satislar_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
   const findOrderInvoice = (orderId: string) => {
@@ -281,6 +121,198 @@ export const Satislar: React.FC = () => {
     }
 
     return { customer, enrichedItems, subTotal, taxTotal, total };
+  };
+
+  const generateOrderReceipt = (order: Order, mode: 'bilgi_fisi' | 'earsiv', autoPrint = false) => {
+    const { customer, enrichedItems, subTotal, taxTotal, total } = buildOrderInvoiceData(order);
+    const linkedInvoice = findOrderInvoice(order.id);
+    const resolvedCustomerName =
+      customer?.companyName || customer?.name || order.customerName || 'Perakende Müşteri';
+    const paymentMethod =
+      (order as any).paymentMethod || (order.proposalId ? 'Sipariş / Teklif' : 'Hızlı Satış');
+
+    const receiptItems = enrichedItems.map((it) => {
+      const lineTotal = Number(
+        (it.price * it.quantity * (1 - (it.discount || 0) / 100)).toFixed(2)
+      );
+      return {
+        name: it.productName || 'Ürün / Hizmet',
+        quantity: it.quantity,
+        unit: it.unit || 'Adet',
+        price: it.price,
+        total: lineTotal,
+        taxRate: it.taxRate,
+        discount: it.discount || 0,
+      };
+    });
+
+    if (mode === 'earsiv') {
+      const documentID = linkedInvoice?.id || order.id;
+      const documentUUID = linkedInvoice?.uuid || '';
+      const html = printEArsivThermalCopy({
+        settings: store.settings,
+        documentID,
+        documentUUID,
+        orderId: order.id,
+        customer,
+        customerName: resolvedCustomerName,
+        paymentMethod,
+        date: order.date,
+        items: receiptItems,
+        subTotal,
+        taxTotal,
+        total,
+        pricesIncludeTax: true,
+        autoPrint,
+      });
+      return { html, documentID, linkedInvoice, mode };
+    }
+
+    const html = printInfoReceiptThermal({
+      settings: store.settings,
+      receiptNumber: order.id,
+      customerName: resolvedCustomerName,
+      paymentMethod,
+      date: order.date,
+      items: receiptItems,
+      subTotal,
+      taxTotal,
+      total,
+      autoPrint,
+    });
+    return { html, documentID: order.id, linkedInvoice, mode };
+  };
+
+  const handlePrintOrder = (order: Order) => {
+    const linkedInvoice = findOrderInvoice(order.id);
+    const defaultMode: 'bilgi_fisi' | 'earsiv' =
+      linkedInvoice || isAutoEArsivEnabled(store.settings) ? 'earsiv' : 'bilgi_fisi';
+    const preview = generateOrderReceipt(order, defaultMode, false);
+    setPrintPreviewMode(defaultMode);
+    setPreviewFrameHeight(defaultMode === 'earsiv' ? 640 : 560);
+    setPrintPreviewOrder(order);
+    setPrintPreviewData(preview);
+  };
+
+  const handleSwitchPreviewMode = (mode: 'bilgi_fisi' | 'earsiv') => {
+    if (!printPreviewOrder) return;
+    const preview = generateOrderReceipt(printPreviewOrder, mode, false);
+    setPrintPreviewMode(mode);
+    setPreviewFrameHeight(mode === 'earsiv' ? 640 : 560);
+    setPrintPreviewData(preview);
+  };
+
+  const handleClosePrintPreview = () => {
+    setPrintPreviewOrder(null);
+    setPrintPreviewData(null);
+  };
+
+  const handleQuickThermalPrint = (order: Order, mode?: 'bilgi_fisi' | 'earsiv') => {
+    const linkedInvoice = findOrderInvoice(order.id);
+    const resolvedMode: 'bilgi_fisi' | 'earsiv' =
+      mode || (linkedInvoice || isAutoEArsivEnabled(store.settings) ? 'earsiv' : 'bilgi_fisi');
+    generateOrderReceipt(order, resolvedMode, true);
+    const conn = store.settings?.printer_connection_type || 'browser';
+    if (conn === 'browser') {
+      toast.success(
+        resolvedMode === 'earsiv'
+          ? '80mm E-Arşiv Fatura yazdırma penceresi hazırlanıyor...'
+          : '80mm Bilgi Fişi yazdırma penceresi hazırlanıyor...'
+      );
+    }
+  };
+
+  const handleBulkPrint = () => {
+    if (selectedOrderIds.length === 0) return;
+    const selectedOrders = store.orders.filter((o) => selectedOrderIds.includes(o.id));
+    if (selectedOrders.length === 0) return;
+    if (selectedOrders.length === 1) {
+      handlePrintOrder(selectedOrders[0]);
+      return;
+    }
+    selectedOrders.forEach((order, idx) => {
+      setTimeout(() => {
+        handleQuickThermalPrint(order);
+      }, idx * 450);
+    });
+    toast.success(`${selectedOrders.length} satış fişi yazıcıya gönderiliyor...`);
+  };
+
+  const handleCancelOrder = (order: Order) => {
+    if (order.status === OrderStatus.CANCELLED) return;
+    if (!window.confirm(`${order.id} numaralı satışı iptal etmek ve ürünleri stoğa geri eklemek istediğinize emin misiniz?`)) return;
+
+    // Restore stock
+    const products = [...store.products];
+    order.items.forEach(item => {
+      const idx = products.findIndex(p => p.id === item.productId);
+      if (idx >= 0) {
+        products[idx] = { ...products[idx], stock: (products[idx].stock || 0) + item.quantity };
+      }
+    });
+    store.setProducts(products);
+    
+    // Reverse customer balance if it was a sale that affected balance
+    if (order.customerId) {
+        const hasCustomer = (store.customers || []).some((c: any) => String(c.id) === String(order.customerId));
+        if (hasCustomer) {
+            store.setCustomers((prev: any) =>
+              (prev || []).map((c: any) =>
+                String(c.id) === String(order.customerId)
+                  ? { ...c, balance: (Number(c.balance) || 0) - order.total }
+                  : c
+              )
+            );
+            
+            const refundTx = {
+                id: `CTX-REF-${Date.now()}`,
+                customerId: order.customerId,
+                date: new Date().toISOString().split('T')[0],
+                type: 'Alacak' as const,
+                amount: order.total,
+                description: `İptal Edilen Satış/Sipariş #${order.id}`
+            };
+            store.setTransactions((prev: any) => [refundTx, ...(prev || [])]);
+        }
+    }
+
+    // Cancel order
+    const orders = store.orders.map(o => {
+      if (o.id === order.id) {
+        return { ...o, status: OrderStatus.CANCELLED };
+      }
+      return o;
+    });
+    store.setOrders(orders);
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedOrderIds.length === 0) return;
+    if (!window.confirm(`Seçili ${selectedOrderIds.length} satışı kalıcı olarak silmek istediğinize emin misiniz?`)) return;
+    
+    const remainingOrders = store.orders.filter(o => !selectedOrderIds.includes(o.id));
+    store.setOrders(remainingOrders);
+    setSelectedOrderIds([]);
+  };
+
+  const handleBulkExport = () => {
+    if (selectedOrderIds.length === 0) return;
+
+    const ordersToExport = store.orders.filter(o => selectedOrderIds.includes(o.id));
+    
+    const exportData = ordersToExport.map(o => ({
+      'Satış No': o.id,
+      'Tarih': new Date(o.date).toLocaleString('tr-TR'),
+      'Müşteri': o.customerName || 'Bilinmiyor',
+      'Kaynak': o.proposalId ? 'Tekliften' : 'Hızlı Satış',
+      'Durum': o.status,
+      'Tutar': o.total
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Secili_Satislar");
+    XLSX.writeFile(wb, `secili_satislar_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
   const generateDraftInvoiceId = (channel: 'E-Fatura' | 'E-Arşiv Fatura') => {
@@ -732,63 +764,7 @@ export const Satislar: React.FC = () => {
     );
   };
 
-  const filteredOrders = useMemo(() => {
-    let result = [...(store.orders || [])];
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const startOfWeek = new Date(today);
-    startOfWeek.setDate(today.getDate() - today.getDay() + (today.getDay() === 0 ? -6 : 1));
-
-    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-
-    // Date filter
-    if (dateFilter === 'custom') {
-      if (startDate) {
-        const sDate = new Date(startDate);
-        sDate.setHours(0, 0, 0, 0);
-        result = result.filter(o => new Date(o.date) >= sDate);
-      }
-      if (endDate) {
-        const eDate = new Date(endDate);
-        eDate.setHours(23, 59, 59, 999);
-        result = result.filter(o => new Date(o.date) <= eDate);
-      }
-    } else if (dateFilter !== 'all') {
-      result = result.filter(o => {
-        const oDate = new Date(o.date);
-        oDate.setHours(0, 0, 0, 0);
-        if (dateFilter === 'today') return oDate.getTime() === today.getTime();
-        if (dateFilter === 'this_week') return oDate >= startOfWeek;
-        if (dateFilter === 'this_month') return oDate >= startOfMonth;
-        return true;
-      });
-    }
-
-    // Status filter
-    if (statusFilter !== 'all') {
-      result = result.filter(o => o.status === statusFilter);
-    }
-
-    // Search
-    if (searchTerm) {
-      const lower = searchTerm.toLowerCase();
-      result = result.filter(o => 
-        o.customerName?.toLowerCase().includes(lower) || 
-        o.id.toLowerCase().includes(lower)
-      );
-    }
-
-    // Sort by date descending
-    result.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    return result;
-  }, [store.orders, searchTerm, statusFilter, dateFilter, startDate, endDate]);
-
-  // Calculate summaries based on filtered date range, but disregarding the 'statusFilter' 
-  // so we show the true summary of that date range (Total, Cancelled, Net).
-  const summaryMetrics = useMemo(() => {
+  const dateScopedOrders = useMemo(() => {
     let baseResult = [...(store.orders || [])];
 
     const today = new Date();
@@ -821,320 +797,803 @@ export const Satislar: React.FC = () => {
       });
     }
 
-    const totalSales = baseResult.reduce((sum, o) => sum + (o.total || 0), 0);
-    const returnedSales = baseResult.filter(o => o.status === OrderStatus.CANCELLED).reduce((sum, o) => sum + (o.total || 0), 0);
-    const netSales = totalSales - returnedSales;
-
-    return { totalSales, returnedSales, netSales };
+    return baseResult;
   }, [store.orders, dateFilter, startDate, endDate]);
 
-  const getStatusStyle = (status: OrderStatus) => {
-    switch(status) {
-      case OrderStatus.PENDING: return 'bg-amber-100 text-amber-700 border-amber-200';
-      case OrderStatus.PREPARED: return 'bg-blue-100 text-blue-700 border-blue-200';
-      case OrderStatus.SHIPPED: return 'bg-purple-100 text-purple-700 border-purple-200';
-      case OrderStatus.COMPLETED: return 'bg-emerald-100 text-emerald-700 border-emerald-200';
-      case OrderStatus.CANCELLED: return 'bg-red-100 text-red-700 border-red-200';
-      default: return 'bg-gray-100 text-gray-700 border-gray-200';
+  const filteredOrders = useMemo(() => {
+    let result = [...dateScopedOrders];
+
+    // Status filter
+    if (statusFilter !== 'all') {
+      result = result.filter(o => o.status === statusFilter);
+    }
+
+    // Invoice coverage filter
+    if (invoiceFilter === 'invoiced') {
+      result = result.filter(o => Boolean(findOrderInvoice(o.id)));
+    } else if (invoiceFilter === 'uninvoiced') {
+      result = result.filter(o => o.status !== OrderStatus.CANCELLED && !findOrderInvoice(o.id));
+    }
+
+    // Source filter
+    if (sourceFilter === 'proposal') {
+      result = result.filter(o => Boolean(o.proposalId));
+    } else if (sourceFilter === 'pos') {
+      result = result.filter(o => !o.proposalId);
+    }
+
+    // Search
+    if (searchTerm) {
+      const lower = searchTerm.toLowerCase();
+      result = result.filter(o => 
+        o.customerName?.toLowerCase().includes(lower) || 
+        o.id.toLowerCase().includes(lower)
+      );
+    }
+
+    // Sort by date descending
+    result.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    return result;
+  }, [dateScopedOrders, searchTerm, statusFilter, invoiceFilter, sourceFilter, store.eInvoices]);
+
+  // Calculate rich KPI summaries based on active date range
+  const summaryMetrics = useMemo(() => {
+    const baseResult = dateScopedOrders;
+    const totalSales = baseResult.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    const cancelledOrders = baseResult.filter(o => o.status === OrderStatus.CANCELLED);
+    const activeOrders = baseResult.filter(o => o.status !== OrderStatus.CANCELLED);
+    const returnedSales = cancelledOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    const netSales = totalSales - returnedSales;
+    const avgBasket = activeOrders.length > 0 ? netSales / activeOrders.length : 0;
+
+    const invoicedCount = activeOrders.filter(o => Boolean(findOrderInvoice(o.id))).length;
+    const uninvoicedCount = Math.max(0, activeOrders.length - invoicedCount);
+    const invoiceCoveragePct = activeOrders.length > 0 ? Math.round((invoicedCount / activeOrders.length) * 100) : 0;
+    const returnRatePct = totalSales > 0 ? Math.round((returnedSales / totalSales) * 100) : 0;
+
+    const proposalOrders = activeOrders.filter(o => Boolean(o.proposalId));
+    const proposalSales = proposalOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    const posSales = netSales - proposalSales;
+    const posPct = netSales > 0 ? Math.round((posSales / netSales) * 100) : 100;
+
+    return {
+      totalSales,
+      returnedSales,
+      netSales,
+      activeCount: activeOrders.length,
+      cancelledCount: cancelledOrders.length,
+      avgBasket,
+      invoicedCount,
+      uninvoicedCount,
+      invoiceCoveragePct,
+      returnRatePct,
+      posSales,
+      proposalSales,
+      posPct,
+    };
+  }, [dateScopedOrders, store.eInvoices]);
+
+  const handleExportFilteredExcel = () => {
+    if (filteredOrders.length === 0) {
+      toast.error('Dışa aktarılacak satış kaydı bulunmuyor.');
+      return;
+    }
+    const exportData = filteredOrders.map(o => {
+      const inv = findOrderInvoice(o.id);
+      return {
+        'Satış No': o.id,
+        'Tarih': new Date(o.date).toLocaleString('tr-TR'),
+        'Müşteri': o.customerName || 'Bilinmiyor',
+        'Kaynak': o.proposalId ? 'Tekliften' : 'Hızlı Satış',
+        'Kalem Sayısı': (o.items || []).length,
+        'Durum': o.status,
+        'E-Fatura': inv ? `${inv.type} (${inv.status})` : 'Faturasız',
+        'Tutar': o.total,
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Satislar');
+    XLSX.writeFile(wb, `satislar_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
+  const getStatusMeta = (status: OrderStatus) => {
+    switch (status) {
+      case OrderStatus.COMPLETED:
+        return { textClass: 'text-emerald-700', bgClass: 'bg-emerald-50 border-emerald-200', Icon: CheckCircle2 };
+      case OrderStatus.PENDING:
+        return { textClass: 'text-amber-700', bgClass: 'bg-amber-50 border-amber-200', Icon: Clock };
+      case OrderStatus.PREPARED:
+        return { textClass: 'text-blue-700', bgClass: 'bg-blue-50 border-blue-200', Icon: PackageCheck };
+      case OrderStatus.SHIPPED:
+        return { textClass: 'text-violet-700', bgClass: 'bg-violet-50 border-violet-200', Icon: Truck };
+      case OrderStatus.CANCELLED:
+        return { textClass: 'text-red-700', bgClass: 'bg-red-50 border-red-200', Icon: XCircle };
+      default:
+        return { textClass: 'text-slate-700', bgClass: 'bg-slate-50 border-slate-200', Icon: Clock };
     }
   };
 
+  const hasActiveFilters =
+    Boolean(searchTerm) ||
+    statusFilter !== 'all' ||
+    invoiceFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    dateFilter !== 'all';
+
   return (
-    <div className="h-full flex flex-col space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div className="h-full flex flex-col space-y-5">
+      {/* Executive Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-            <ShoppingCart className="w-6 h-6 text-indigo-600" />
-            Satışlar
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+            Satışlar ve Performans
           </h1>
-          <p className="text-gray-500 mt-1">
-            Hızlı satışlar, tekliften dönüşenler ve tüm siparişleriniz.
+          <p className="text-sm text-slate-500 mt-0.5">
+            Hızlı satışlar, tekliften dönüşen siparişler, ciro trendleri ve Esila Efatura kapsamı
           </p>
         </div>
-      </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
-            <CircleDollarSign className="w-6 h-6 text-blue-600" />
-          </div>
-          <div>
-            <div className="text-sm font-medium text-gray-500 mb-1">Toplam Satış Tutarı</div>
-            <div className="text-2xl font-bold text-gray-900">
-              {summaryMetrics.totalSales.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-red-50 flex items-center justify-center shrink-0">
-            <RotateCcw className="w-6 h-6 text-red-600" />
-          </div>
-          <div>
-            <div className="text-sm font-medium text-gray-500 mb-1">Gerçekleşen İade Tutarı</div>
-            <div className="text-2xl font-bold text-red-600">
-              {summaryMetrics.returnedSales.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-emerald-50 flex items-center justify-center shrink-0">
-            <ShoppingCart className="w-6 h-6 text-emerald-600" />
-          </div>
-          <div>
-            <div className="text-sm font-medium text-gray-500 mb-1">Net Satış Miktarı</div>
-            <div className="text-2xl font-bold text-emerald-600">
-              {summaryMetrics.netSales.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 flex flex-col md:flex-row gap-4 flex-wrap">
-        <div className="flex-1 relative min-w-[250px]">
-          <Search className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input
-            type="text"
-            placeholder="Satış no veya müşteri adı ara..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
-          />
-        </div>
-        <div className="w-full md:w-48 relative">
-          <Calendar className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <select
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value as any)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none appearance-none transition-all"
-          >
-            <option value="all">Tüm Zamanlar</option>
-            <option value="today">Bugün</option>
-            <option value="this_week">Bu Hafta</option>
-            <option value="this_month">Bu Ay</option>
-            <option value="custom">Özel Tarih</option>
-          </select>
-        </div>
-        
-        {dateFilter === 'custom' && (
-          <div className="flex items-center gap-2 w-full md:w-auto">
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full md:w-40 px-3 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
-            />
-            <span className="text-gray-400">-</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full md:w-40 px-3 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
-            />
-          </div>
-        )}
-
-        <div className="w-full md:w-48 relative">
-          <Filter className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none appearance-none transition-all"
-          >
-            <option value="all">Tüm Durumlar</option>
-            {Object.values(OrderStatus).map(status => (
-              <option key={status} value={status}>{status}</option>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Quick Date Period Segmented Control */}
+          <div className="flex items-center gap-0.5 p-1 bg-slate-100 rounded-lg border border-slate-200/80">
+            {[
+              { id: 'all', label: 'Tümü' },
+              { id: 'today', label: 'Bugün' },
+              { id: 'this_week', label: 'Bu Hafta' },
+              { id: 'this_month', label: 'Bu Ay' },
+              { id: 'custom', label: 'Özel' },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setDateFilter(item.id as any)}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  dateFilter === item.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {item.label}
+              </button>
             ))}
-          </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAnalytics((prev) => !prev)}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              showAnalytics
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>{showAnalytics ? 'Grafikleri Gizle' : 'Grafikleri Göster'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportFilteredExcel}
+            className="px-3.5 py-2 text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>Excel İndir</span>
+          </button>
         </div>
       </div>
 
-      {selectedOrderIds.length > 0 && (
-        <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <span className="text-indigo-800 font-medium">
-            {selectedOrderIds.length} satış seçildi
+      {/* Custom Date Range Strip when active */}
+      {dateFilter === 'custom' && (
+        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center gap-3 text-sm">
+          <span className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+            <Calendar className="w-4 h-4 text-emerald-600" />
+            Özel Tarih Aralığı:
           </span>
-          <div className="flex gap-2 w-full sm:w-auto">
-            <button
-              onClick={handleBulkDelete}
-              className="flex-1 sm:flex-none justify-center px-4 py-2 bg-white border border-red-200 text-red-600 rounded-lg hover:bg-red-50 text-sm font-medium flex items-center gap-2 transition-colors"
-            >
-              <Trash2 className="w-4 h-4" />
-              Toplu Sil
-            </button>
-            <button
-              onClick={handleBulkExport}
-              className="flex-1 sm:flex-none justify-center px-4 py-2 bg-white border border-indigo-200 text-indigo-600 rounded-lg hover:bg-indigo-50 text-sm font-medium flex items-center gap-2 transition-colors"
-            >
-              <Download className="w-4 h-4" />
-              Excel'e Aktar
-            </button>
-            <button
-              onClick={handleBulkInvoice}
-              className="flex-1 sm:flex-none justify-center px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-medium flex items-center gap-2 transition-colors"
-            >
-              <Receipt className="w-4 h-4" />
-              E-Fatura Oluştur
-            </button>
-          </div>
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+          />
+          <span className="text-slate-400">–</span>
+          <input
+            type="date"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+          />
         </div>
       )}
 
-      {/* List */}
-      <div className="bg-white border border-gray-100 rounded-2xl shadow-sm flex-1 overflow-hidden flex flex-col">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[800px]">
-            <thead>
-              <tr className="bg-gray-50/50 border-b border-gray-100">
-                <th className="px-6 py-4 w-12">
-                  <div className="flex items-center">
+      {/* 4-Column Financial KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* KPI 1: Net Revenue */}
+        <div className="bg-white rounded-xl p-5 border border-slate-200 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">Net Satış Cirosu</span>
+            <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
+            {summaryMetrics.netSales.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums pt-2 border-t border-slate-100">
+            <span>{summaryMetrics.activeCount} aktif satış</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>
+              Ort. Sepet{' '}
+              <strong className="font-semibold text-slate-700">
+                {summaryMetrics.avgBasket.toLocaleString('tr-TR', {
+                  style: 'currency',
+                  currency: 'TRY',
+                  maximumFractionDigits: 0,
+                })}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {/* KPI 2: Gross Sales & Channel Split */}
+        <div className="bg-white rounded-xl p-5 border border-slate-200 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">Brüt Satış ve Kanal Payı</span>
+            <CircleDollarSign className="w-4 h-4 text-slate-500 shrink-0" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
+            {summaryMetrics.totalSales.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
+          </div>
+          <div className="space-y-1.5 pt-2 border-t border-slate-100">
+            <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden flex">
+              <div
+                className="h-full bg-emerald-600"
+                style={{ width: `${summaryMetrics.posPct}%` }}
+                title="Hızlı Satış / Sipariş"
+              />
+              <div
+                className="h-full bg-indigo-500"
+                style={{ width: `${100 - summaryMetrics.posPct}%` }}
+                title="Tekliften Dönüşen"
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+              <span>Hızlı Satış %{summaryMetrics.posPct}</span>
+              <span>Tekliften %{100 - summaryMetrics.posPct}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* KPI 3: E-Fatura Coverage */}
+        <div className="bg-white rounded-xl p-5 border border-slate-200 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">Esila Efatura Kapsamı</span>
+            <Receipt className="w-4 h-4 text-emerald-600 shrink-0" />
+          </div>
+          <div className="flex items-baseline gap-2 tabular-nums">
+            <span className="text-2xl font-bold text-slate-900">%{summaryMetrics.invoiceCoveragePct}</span>
+            <span className="text-xs text-slate-500">
+              ({summaryMetrics.invoicedCount}/{summaryMetrics.activeCount} faturalı)
+            </span>
+          </div>
+          <div className="space-y-1.5 pt-2 border-t border-slate-100">
+            <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-600 rounded-full transition-all"
+                style={{ width: `${summaryMetrics.invoiceCoveragePct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+              <span>{summaryMetrics.uninvoicedCount} satış fatura bekliyor</span>
+              {summaryMetrics.uninvoicedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setInvoiceFilter(invoiceFilter === 'uninvoiced' ? 'all' : 'uninvoiced')}
+                  className="text-emerald-700 font-semibold hover:underline"
+                >
+                  {invoiceFilter === 'uninvoiced' ? 'Tümünü Göster' : 'Listele'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* KPI 4: Returns & Cancellations */}
+        <div className="bg-white rounded-xl p-5 border border-slate-200 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">İptal ve İade Tutarı</span>
+            <RotateCcw className="w-4 h-4 text-red-600 shrink-0" />
+          </div>
+          <div className="text-2xl font-bold text-red-600 tabular-nums tracking-tight">
+            {summaryMetrics.returnedSales.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums pt-2 border-t border-slate-100">
+            <span>{summaryMetrics.cancelledCount} iptal</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>Brüt cironun %{summaryMetrics.returnRatePct}'i</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive Recharts Visual Analytics Section */}
+      {showAnalytics && (
+        <SatislarAnalytics
+          orders={dateScopedOrders}
+          products={store.products || []}
+          eInvoices={store.eInvoices || []}
+          activeStatusFilter={statusFilter}
+          onSelectStatusFilter={(st) => setStatusFilter(st)}
+          onSelectCustomerSearch={(name) => setSearchTerm(name)}
+        />
+      )}
+
+      {/* Sales List Container with Integrated Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-xl flex-1 overflow-hidden flex flex-col">
+        {/* Toolbar */}
+        <div className="p-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Satış no veya müşteri adı ara..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 transition-colors"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+            >
+              <option value="all">Tüm Durumlar</option>
+              {Object.values(OrderStatus).map(status => (
+                <option key={status} value={status}>{status}</option>
+              ))}
+            </select>
+
+            <select
+              value={invoiceFilter}
+              onChange={(e) => setInvoiceFilter(e.target.value as any)}
+              className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+            >
+              <option value="all">Tüm Fatura Durumları</option>
+              <option value="invoiced">Faturalı Satışlar</option>
+              <option value="uninvoiced">Fatura Bekleyenler</option>
+            </select>
+
+            <select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as any)}
+              className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+            >
+              <option value="all">Tüm Kaynaklar</option>
+              <option value="pos">Hızlı Satış / Sipariş</option>
+              <option value="proposal">Tekliften Dönüşen</option>
+            </select>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setStatusFilter('all');
+                  setInvoiceFilter('all');
+                  setSourceFilter('all');
+                  setDateFilter('all');
+                }}
+                className="px-2.5 py-2 text-xs font-medium text-slate-500 hover:text-slate-900 whitespace-nowrap"
+              >
+                Filtreleri Sıfırla
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between xl:justify-end gap-3 shrink-0">
+            <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+              {filteredOrders.length} kayıt listeleniyor
+            </span>
+            <div className="flex items-center gap-0.5 p-1 bg-slate-100 rounded-lg border border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  viewMode === 'table'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>Tablo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  viewMode === 'cards'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Kartlar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Bulk Action Contextual Bar */}
+        {selectedOrderIds.length > 0 && (
+          <div className="px-4 py-3 bg-emerald-50/80 border-b border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm text-emerald-950 tabular-nums">
+              <span className="font-semibold">{selectedOrderIds.length} satış seçildi</span>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderIds([])}
+                className="text-xs font-medium text-slate-600 hover:text-slate-900 underline"
+              >
+                Seçimi Temizle
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+              <button
+                onClick={handleBulkDelete}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-1.5 bg-white border border-red-200 text-red-700 rounded-lg hover:bg-red-50 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Toplu Sil
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkPrint}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-1.5 bg-white border border-indigo-200 text-indigo-700 rounded-lg hover:bg-indigo-50 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Seçilileri Yazdır
+              </button>
+              <button
+                onClick={handleBulkExport}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-1.5 bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Seçilileri Excel'e Aktar
+              </button>
+              <button
+                onClick={handleBulkInvoice}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Toplu Esila Efatura Oluştur
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Content: Table or Visual Cards */}
+        {filteredOrders.length === 0 ? (
+          <div className="py-16 px-6 text-center">
+            <ShoppingBag className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+            <div className="text-sm font-semibold text-slate-700">Gösterilecek satış kaydı bulunamadı</div>
+            <p className="text-xs text-slate-500 mt-1">
+              Arama teriminizi veya seçili tarih/durum filtrelerini değiştirerek tekrar deneyin.
+            </p>
+          </div>
+        ) : viewMode === 'table' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[880px]">
+              <thead>
+                <tr className="bg-slate-50/80 border-b border-slate-200 text-xs font-semibold text-slate-500">
+                  <th className="px-4 py-3.5 w-11 text-center">
                     <input
                       type="checkbox"
                       checked={filteredOrders.length > 0 && selectedOrderIds.length === filteredOrders.length}
                       onChange={handleSelectAll}
-                      className="w-4 h-4 text-indigo-600 bg-gray-100 border-gray-300 rounded focus:ring-indigo-500 focus:ring-2"
+                      className="w-4 h-4 text-emerald-600 bg-white border-slate-300 rounded focus:ring-emerald-500"
                     />
-                  </div>
-                </th>
-                <th className="px-6 py-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Kayıt No & Kaynak</th>
-                <th className="px-6 py-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Müşteri</th>
-                <th className="px-6 py-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Tarih</th>
-                <th className="px-6 py-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Tutar</th>
-                <th className="px-6 py-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Durum</th>
-                <th className="px-6 py-4 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">İşlem</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-gray-500">
-                    Kayıt bulunamadı.
-                  </td>
+                  </th>
+                  <th className="px-4 py-3.5">Kayıt No / Kaynak</th>
+                  <th className="px-4 py-3.5">Müşteri</th>
+                  <th className="px-4 py-3.5">Tarih</th>
+                  <th className="px-4 py-3.5 text-right">Tutar</th>
+                  <th className="px-4 py-3.5">Durum / E-Fatura</th>
+                  <th className="px-4 py-3.5 text-right">İşlemler</th>
                 </tr>
-              ) : (
-                filteredOrders.map(order => {
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredOrders.map(order => {
                   const source = getOrderSource(order);
-                  const SourceIcon = source.icon;
                   const linkedInvoice = findOrderInvoice(order.id);
+                  const statusMeta = getStatusMeta(order.status);
+                  const StatusIcon = statusMeta.Icon;
+                  const itemCount = (order.items || []).reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
+
                   return (
-                    <tr key={order.id} className="hover:bg-gray-50/50 transition-colors group">
-                      <td className="px-6 py-4 w-12" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center">
-                          <input
-                            type="checkbox"
-                            checked={selectedOrderIds.includes(order.id)}
-                            onChange={() => handleSelectOrder(order.id)}
-                            className="w-4 h-4 text-indigo-600 bg-gray-100 border-gray-300 rounded focus:ring-indigo-500 focus:ring-2"
-                          />
+                    <tr
+                      key={order.id}
+                      className={`hover:bg-slate-50/80 transition-colors ${
+                        selectedOrderIds.includes(order.id) ? 'bg-emerald-50/40' : ''
+                      }`}
+                    >
+                      <td className="px-4 py-3.5 text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedOrderIds.includes(order.id)}
+                          onChange={() => handleSelectOrder(order.id)}
+                          className="w-4 h-4 text-emerald-600 bg-white border-slate-300 rounded focus:ring-emerald-500"
+                        />
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="font-mono text-sm font-semibold text-slate-900">
+                          #{order.id.split('-')[0].toUpperCase()}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
+                          <span>{source.label}</span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="tabular-nums">{itemCount} kalem</span>
                         </div>
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-2">
-                            <Hash className="w-4 h-4 text-gray-400" />
-                            <span className="font-mono text-sm text-gray-900">{order.id.split('-')[0].toUpperCase()}</span>
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-semibold text-xs flex items-center justify-center shrink-0">
+                            {(order.customerName || 'M').slice(0, 1).toUpperCase()}
                           </div>
-                          <div className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium w-fit ${source.color}`}>
-                            <SourceIcon className="w-3 h-3" />
-                            {source.label}
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-900 truncate max-w-[200px]">
+                              {order.customerName || 'Perakende Müşteri'}
+                            </div>
                           </div>
                         </div>
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center shrink-0">
-                            <User className="w-4 h-4 text-blue-600" />
-                          </div>
-                          <span className="font-medium text-gray-900">{order.customerName}</span>
-                        </div>
+                      <td className="px-4 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {new Date(order.date).toLocaleDateString('tr-TR', {
+                          year: 'numeric',
+                          month: 'short',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
                       </td>
-                      <td className="px-6 py-4 text-sm text-gray-500">
-                        <div className="flex items-center gap-2">
-                          <Calendar className="w-4 h-4 text-gray-400" />
-                          {new Date(order.date).toLocaleDateString('tr-TR', { 
-                            year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute:'2-digit'
-                          })}
-                        </div>
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        <span className={`text-sm font-bold tabular-nums ${
+                          order.status === OrderStatus.CANCELLED ? 'text-red-600 line-through' : 'text-slate-900'
+                        }`}>
+                          {(order.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}{' '}
+                          {order.currency || '₺'}
+                        </span>
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-1.5 text-gray-900 font-medium">
-                          <CircleDollarSign className="w-4 h-4 text-emerald-500" />
-                          {(order.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {order.currency || '₺'}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
+                      <td className="px-4 py-3.5">
                         <div className="flex flex-col gap-1 items-start">
-                          <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border ${getStatusStyle(order.status)}`}>
-                            {order.status}
+                          <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusMeta.textClass}`}>
+                            <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span>{order.status}</span>
                           </span>
-                          {linkedInvoice && (
+                          {linkedInvoice ? (
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
-                                linkedInvoice.status === 'Onaylandı'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : linkedInvoice.status === 'Taslak'
-                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                    : 'bg-blue-50 text-blue-700 border-blue-200'
-                              }`}
+                              className="text-[11px] text-emerald-700 font-medium flex items-center gap-1"
                               title={`Belge No: ${linkedInvoice.id}`}
                             >
-                              <Receipt className="w-3 h-3" />
-                              {linkedInvoice.type === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv'} ({linkedInvoice.status})
+                              <Receipt className="w-3 h-3 shrink-0" />
+                              {linkedInvoice.type === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv'} · {linkedInvoice.status}
                             </span>
-                          )}
+                          ) : order.status !== OrderStatus.CANCELLED ? (
+                            <span className="text-[11px] text-slate-400">Fatura kesilmedi</span>
+                          ) : null}
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
+                      <td className="px-4 py-3.5 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
                           {order.status !== OrderStatus.CANCELLED && !linkedInvoice && (
                             <button
                               onClick={() => openInvoiceModal(order)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap"
                               title="Esila Efatura ile E-Fatura / E-Arşiv Oluştur"
                             >
-                              <Receipt className="w-4 h-4" />
+                              <Receipt className="w-3.5 h-3.5" />
                               E-Fatura
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => handlePrintOrder(order)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 bg-gray-50 hover:bg-gray-100 rounded-lg transition-colors"
-                            title="Yazdır / Fiş Al"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap"
+                            title="Fiş Tasarımını Önizle ve Yazdır"
                           >
-                            <Printer className="w-4 h-4" />
+                            <Printer className="w-3.5 h-3.5" />
                             Yazdır
                           </button>
                           {order.status !== OrderStatus.CANCELLED && (
                             <button
                               onClick={() => handleCancelOrder(order)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                               title="İptal Et / İade Al"
                             >
                               <RotateCcw className="w-4 h-4" />
-                              İptal
                             </button>
                           )}
                           <button
                             onClick={() => setSelectedOrder(order)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
                             title="Detay Görüntüle"
                           >
-                            <Eye className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" />
                             Detay
                           </button>
                         </div>
                       </td>
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          /* Visual Card Grid View */
+          <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/40">
+            {filteredOrders.map((order) => {
+              const source = getOrderSource(order);
+              const linkedInvoice = findOrderInvoice(order.id);
+              const statusMeta = getStatusMeta(order.status);
+              const StatusIcon = statusMeta.Icon;
+              const isSelected = selectedOrderIds.includes(order.id);
+              const previewItems = (order.items || []).slice(0, 3);
+              const extraCount = Math.max(0, (order.items || []).length - 3);
+
+              return (
+                <div
+                  key={order.id}
+                  className={`bg-white rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
+                    isSelected ? 'border-emerald-500 ring-1 ring-emerald-500/30' : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  {/* Card Top */}
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => handleSelectOrder(order.id)}
+                          className="w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-mono text-sm font-bold text-slate-900 truncate">
+                            #{order.id.split('-')[0].toUpperCase()}
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {new Date(order.date).toLocaleDateString('tr-TR', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}{' '}
+                            · {source.label}
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${statusMeta.textClass}`}>
+                        <StatusIcon className="w-3.5 h-3.5" />
+                        <span>{order.status}</span>
+                      </span>
+                    </div>
+
+                    {/* Customer & Total */}
+                    <div className="flex items-center justify-between gap-3 py-2.5 border-y border-slate-100">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
+                          {(order.customerName || 'M').slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 truncate">
+                            {order.customerName || 'Perakende Müşteri'}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {linkedInvoice
+                              ? `${linkedInvoice.type} · ${linkedInvoice.status}`
+                              : order.status === OrderStatus.CANCELLED
+                              ? 'İptal edildi'
+                              : 'Fatura bekleniyor'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className={`text-base font-bold tabular-nums ${
+                          order.status === OrderStatus.CANCELLED ? 'text-red-600 line-through' : 'text-slate-900'
+                        }`}>
+                          {(order.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}{' '}
+                          {order.currency || '₺'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {(order.items || []).length} ürün çeşidi
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Product Thumbnails Preview */}
+                    <div className="space-y-1.5">
+                      {previewItems.map((it, idx) => {
+                        const prod = (store.products || []).find((p) => String(p.id) === String(it.productId));
+                        return (
+                          <div key={idx} className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {prod?.image ? (
+                                <img
+                                  src={prod.image}
+                                  alt={it.productName || prod.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-6 h-6 rounded object-cover border border-slate-200 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-6 h-6 rounded bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                                  <Package className="w-3.5 h-3.5" />
+                                </div>
+                              )}
+                              <span className="text-slate-700 truncate">
+                                {it.productName || prod?.name || 'Ürün'}
+                              </span>
+                            </div>
+                            <span className="text-slate-500 tabular-nums shrink-0">
+                              {it.quantity} × {(Number(it.price) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {extraCount > 0 && (
+                        <div className="text-[11px] text-slate-400 pl-8">
+                          +{extraCount} ürün daha...
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Card Actions */}
+                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePrintOrder(order)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap"
+                        title="Fiş Tasarımını Önizle ve Yazdır"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        Yazdır
+                      </button>
+                      {order.status !== OrderStatus.CANCELLED && (
+                        <button
+                          onClick={() => handleCancelOrder(order)}
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          title="İptal Et / İade Al"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {order.status !== OrderStatus.CANCELLED && !linkedInvoice && (
+                        <button
+                          onClick={() => openInvoiceModal(order)}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          E-Fatura
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setSelectedOrder(order)}
+                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Detay
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Order Detail Modal */}
@@ -1252,7 +1711,19 @@ export const Satislar: React.FC = () => {
             </div>
             
             <div className="p-6 border-t border-gray-100 bg-gray-50 rounded-b-2xl flex justify-between items-center gap-3 flex-wrap">
-              <div>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedOrder;
+                    setSelectedOrder(null);
+                    handlePrintOrder(target);
+                  }}
+                  className="px-4 py-2.5 bg-indigo-600 text-white hover:bg-indigo-700 rounded-xl font-medium transition-colors inline-flex items-center gap-2 shadow-sm"
+                >
+                  <Printer className="w-4 h-4" />
+                  Fiş Önizle & Yazdır
+                </button>
                 {selectedOrder.status !== OrderStatus.CANCELLED && !findOrderInvoice(selectedOrder.id) && (
                   <button
                     onClick={() => {
@@ -1565,6 +2036,157 @@ export const Satislar: React.FC = () => {
                 >
                   Vazgeç
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 80mm Fiş Tasarımı Önizleme & Yazdır Modalı */}
+      {printPreviewOrder && printPreviewData && (() => {
+        const paperSetting = String(store.settings?.receiptTemplate_paperWidth || '300px');
+        const frameWidthPx =
+          paperSetting === '200px' || paperSetting === '58mm'
+            ? 240
+            : paperSetting === '400px'
+              ? 420
+              : 336;
+        const connType = store.settings?.printer_connection_type || 'browser';
+        const portLabel =
+          connType === 'usb'
+            ? `USB Doğrudan${store.settings?.printer_usb_device_name ? ` (${store.settings.printer_usb_device_name})` : ''}`
+            : connType === 'network'
+              ? `Ağ Yazıcısı (${store.settings?.printer_network_ip || 'IP tanımsız'}:${store.settings?.printer_network_port || 9100})`
+              : 'Tarayıcı / Sistem Yazıcısı';
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+              {/* Modal Header */}
+              <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 bg-slate-50">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                    <Printer className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-900 truncate">
+                      80mm Fiş Tasarımı ve Yazdırma
+                    </h3>
+                    <p className="text-xs text-slate-500 truncate">
+                      Satış #{printPreviewOrder.id} · Aktif Port: <strong className="text-slate-700">{portLabel}</strong>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClosePrintPreview}
+                  className="p-2 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 rounded-xl transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Template Mode Switcher */}
+              <div className="px-5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPreviewMode('bilgi_fisi')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 ${
+                      printPreviewMode === 'bilgi_fisi'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    80mm Bilgi Fişi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPreviewMode('earsiv')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 ${
+                      printPreviewMode === 'earsiv'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    80mm E-Arşiv Fatura
+                  </button>
+                </div>
+
+                <span className="text-xs text-slate-500">
+                  {printPreviewData.linkedInvoice
+                    ? `Bağlı Belge: ${printPreviewData.linkedInvoice.id}`
+                    : printPreviewMode === 'earsiv'
+                      ? 'Önizleme Belge No: ' + printPreviewData.documentID
+                      : 'Ayarlar > Yazıcı şablonu aktif'}
+                </span>
+              </div>
+
+              {/* Live 80mm Receipt Paper Preview */}
+              <div className="flex-1 overflow-y-auto bg-slate-100 p-5 flex justify-center items-start">
+                <div
+                  className="bg-white rounded-lg shadow-xl border border-slate-300 overflow-hidden shrink-0"
+                  style={{ width: `${frameWidthPx}px` }}
+                >
+                  <iframe
+                    key={`${printPreviewOrder.id}-${printPreviewMode}`}
+                    title="80mm Fiş Tasarımı Önizleme"
+                    srcDoc={printPreviewData.html}
+                    style={{
+                      width: `${frameWidthPx}px`,
+                      height: `${previewFrameHeight}px`,
+                      border: 'none',
+                      display: 'block',
+                      backgroundColor: '#ffffff',
+                    }}
+                    onLoad={(e) => {
+                      try {
+                        const doc = e.currentTarget.contentDocument;
+                        const contentHeight = doc?.documentElement?.scrollHeight || doc?.body?.scrollHeight || 0;
+                        if (contentHeight > 120) {
+                          setPreviewFrameHeight(contentHeight + 24);
+                        }
+                      } catch {
+                        // Ignore cross-origin sizing fallback
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-4 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-slate-500">
+                  Tasarım, Ayarlar &gt; Yazıcı &amp; Çıktı şablonunuzdan canlı oluşturulur.
+                </span>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleClosePrintPreview}
+                    className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors"
+                  >
+                    Kapat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      reprintThermalHtml(printPreviewData.html, store.settings);
+                      if (connType === 'browser') {
+                        toast.success(
+                          printPreviewMode === 'earsiv'
+                            ? '80mm E-Arşiv Fatura yazdırılıyor...'
+                            : '80mm Bilgi Fişi yazdırılıyor...'
+                        );
+                      }
+                    }}
+                    className="px-5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-sm transition-colors inline-flex items-center gap-2"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Yazdır ({printPreviewMode === 'earsiv' ? '80mm E-Arşiv' : '80mm Fiş'})
+                  </button>
+                </div>
               </div>
             </div>
           </div>

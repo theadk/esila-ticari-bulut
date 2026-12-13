@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Save, Mail, MessageSquare, MessageCircle, Printer, Settings as SettingsIcon, Upload, X, Hash, Users, Clock, FileText, Database, Download, BookOpen, Activity } from 'lucide-react';
+import { Save, Mail, MessageSquare, MessageCircle, Printer, Settings as SettingsIcon, Upload, X, Hash, Users, Clock, FileText, Database, Download, BookOpen, Activity, Receipt, ShieldCheck, AlertTriangle, CheckCircle2, Zap, CreditCard } from 'lucide-react';
 import { Settings } from '../types';
 import { useAppStore } from '../lib/store';
 import { copyToClipboard } from '../lib/utils';
@@ -7,6 +7,8 @@ import { UsersSettings } from '../components/UsersSettings';
 import { UserManual } from '../components/UserManual';
 import { ReceiptTemplateEditor } from '../components/ReceiptTemplateEditor';
 import { SystemStatus } from '../components/SystemStatus';
+import { WhatsAppSettingsPanel } from './WhatsAppBusiness';
+import { PaytrSettingsPanel } from '../components/PaytrSettingsPanel';
 import { sanitizeClientRichHtml } from '../lib/securityGuard';
 import toast from 'react-hot-toast';
 
@@ -28,6 +30,41 @@ export const Ayarlar: React.FC = () => {
     pkAliases?: string[];
     prefixes?: string[];
   } | null>(null);
+  const [pendingDocumentMode, setPendingDocumentMode] = useState<'bilgi_fisi' | 'earsiv' | null>(null);
+  const [confirmEArsivChecked, setConfirmEArsivChecked] = useState(false);
+
+  const currentSalesDocMode: 'bilgi_fisi' | 'earsiv' =
+    settings.sales_document_mode === 'earsiv' ? 'earsiv' : 'bilgi_fisi';
+  const hasEfaturaCreds = Boolean(settings.efatura_username?.trim() && settings.efatura_password?.trim());
+
+  const handleRequestDocumentModeChange = (targetMode: 'bilgi_fisi' | 'earsiv') => {
+    if (targetMode === currentSalesDocMode) return;
+    setConfirmEArsivChecked(false);
+    setPendingDocumentMode(targetMode);
+  };
+
+  const handleConfirmDocumentModeChange = () => {
+    if (!pendingDocumentMode) return;
+    if (pendingDocumentMode === 'earsiv' && !confirmEArsivChecked) {
+      toast.error('Lütfen onay kutusunu işaretleyin.');
+      return;
+    }
+    const updated: Settings = {
+      ...settings,
+      sales_document_mode: pendingDocumentMode,
+      sales_earsiv_confirmed_at:
+        pendingDocumentMode === 'earsiv' ? new Date().toISOString() : settings.sales_earsiv_confirmed_at,
+    };
+    setSettings(updated);
+    store.setSettings(updated);
+    setPendingDocumentMode(null);
+    setConfirmEArsivChecked(false);
+    toast.success(
+      pendingDocumentMode === 'earsiv'
+        ? 'Onaylandı! Hızlı Satış ve Siparişlerde entegrasyondan direkt E-Arşiv Fatura kesilecek.'
+        : 'Hızlı Satış ve Siparişler için Bilgi Fişi modu aktif edildi.'
+    );
+  };
 
   const handleTestKolayConnection = async () => {
     if (!settings.efatura_username || !settings.efatura_password) {
@@ -246,8 +283,109 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
 
   const handleSave = () => {
     store.setSettings(settings);
-    alert('Ayarlar kaydedildi.');
+    toast.success('Ayarlar başarıyla kaydedildi.');
   };
+
+  const renderSalesDocumentModeCard = () => (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4 className="text-base font-semibold text-gray-900 flex items-center gap-2">
+            <ShieldCheck size={18} className="text-emerald-600" />
+            Hızlı Satış ve Sipariş Belge Tercihi (Bilgi Fişi / E-Arşiv Fatura)
+          </h4>
+          <p className="text-xs text-gray-600 mt-1">
+            Hızlı Satış ve Siparişler ekranlarından işlem tamamlandığında bilgi fişi mi yoksa Esila Efatura entegrasyonundan direkt E-Arşiv Fatura mı kesileceğini seçin. Değişiklik için onay istenir.
+          </p>
+        </div>
+        <span
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border ${
+            currentSalesDocMode === 'earsiv'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-white text-slate-700 border-slate-200'
+          }`}
+        >
+          {currentSalesDocMode === 'earsiv' ? <Zap size={13} /> : <Receipt size={13} />}
+          Aktif Mod: {currentSalesDocMode === 'earsiv' ? 'Direkt E-Arşiv Fatura' : 'Bilgi Fişi'}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => handleRequestDocumentModeChange('bilgi_fisi')}
+          className={`text-left p-4 rounded-xl border-2 transition-all ${
+            currentSalesDocMode === 'bilgi_fisi'
+              ? 'border-slate-700 bg-white shadow-sm'
+              : 'border-gray-200 bg-white/70 hover:border-gray-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-2 font-semibold text-gray-900 text-sm">
+              <Receipt size={18} className="text-slate-700" />
+              Bilgi Fişi (80mm Termal)
+            </div>
+            {currentSalesDocMode === 'bilgi_fisi' && (
+              <CheckCircle2 size={18} className="text-slate-700 shrink-0" />
+            )}
+          </div>
+          <p className="text-xs text-gray-600 leading-relaxed">
+            Hızlı satış ve sipariş sonrası mali değeri olmayan bilgi fişi yazdırır. E-Arşiv fatura kesimi yapmaz.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleRequestDocumentModeChange('earsiv')}
+          className={`text-left p-4 rounded-xl border-2 transition-all ${
+            currentSalesDocMode === 'earsiv'
+              ? 'border-emerald-600 bg-emerald-50/60 shadow-sm'
+              : 'border-gray-200 bg-white/70 hover:border-emerald-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-2 font-semibold text-emerald-950 text-sm">
+              <FileText size={18} className="text-emerald-600" />
+              E-Arşiv Fatura (Entegrasyondan Direkt Kes)
+            </div>
+            {currentSalesDocMode === 'earsiv' && (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+            )}
+          </div>
+          <p className="text-xs text-gray-600 leading-relaxed">
+            Bilgi fişi yerine Esila Efatura entegrasyonu üzerinden anında GİB E-Arşiv Fatura oluşturur, kaydeder ve ETTN/Fatura No ile fiş çıktısı üretir.
+          </p>
+        </button>
+      </div>
+
+      {currentSalesDocMode === 'earsiv' && settings.sales_earsiv_confirmed_at && (
+        <div className="text-xs text-emerald-700 flex items-center gap-1.5">
+          <CheckCircle2 size={14} />
+          Onaylandı: {new Date(settings.sales_earsiv_confirmed_at).toLocaleString('tr-TR')}
+        </div>
+      )}
+
+      {!hasEfaturaCreds && (
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+            <span>
+              Esila Efatura web servis kullanıcı adı ve şifresi henüz tanımlı değil. Direkt E-Arşiv kesimi için E-Fatura sekmesinden bilgileri kaydedin.
+            </span>
+          </div>
+          {activeTab !== 'efatura' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('efatura')}
+              className="px-2.5 py-1 rounded bg-amber-600 text-white font-medium hover:bg-amber-700 transition-colors"
+            >
+              E-Fatura Ayarlarına Git
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -271,10 +409,12 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
     { id: 'eposta', label: 'E-Posta (SMTP)', icon: Mail },
     { id: 'sablonlar', label: 'E-Posta Şablonları', icon: Mail },
     { id: 'sms', label: 'SMS', icon: MessageSquare },
+    { id: 'whatsapp', label: 'WhatsApp Business', icon: MessageCircle },
     { id: 'yazici', label: 'Yazıcı & Çıktı', icon: Printer },
     { id: 'numaralandirma', label: 'Numaralandırma', icon: Hash },
     { id: 'kullanicilar', label: 'Kullanıcılar', icon: Users },
     { id: 'efatura', label: 'E-Fatura', icon: FileText },
+    { id: 'paytr', label: 'PayTR Sanal POS', icon: CreditCard },
     { id: 'yedekleme', label: 'Yedekleme & Kurtarma', icon: Database },
     { id: 'sistem', label: 'Sistem Durumu', icon: Activity },
     { id: 'kilavuz', label: 'Kullanım Kılavuzu', icon: BookOpen },
@@ -309,7 +449,7 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
 
       {/* Settings Content */}
       <div className="flex-1 p-4 sm:p-6 overflow-y-auto">
-        <div className={`w-full ${['kilavuz', 'yazici', 'efatura', 'sistem'].includes(activeTab) ? 'max-w-full' : 'max-w-full sm:max-w-3xl'}`}>
+        <div className={`w-full ${['kilavuz', 'yazici', 'efatura', 'paytr', 'sistem'].includes(activeTab) ? 'max-w-full' : 'max-w-full sm:max-w-3xl'}`}>
           {activeTab === 'genel' && (
             <div className="space-y-6 animate-fade-in">
               {tenantInfo && (
@@ -498,6 +638,10 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
                   </select>
                   <p className="text-xs text-gray-500 mt-1">Ürün detaylarında "Barkod Yazdır" denildiğinde üretilecek formatı belirler.</p>
                 </div>
+              </div>
+
+              <div className="mt-8">
+                {renderSalesDocumentModeCard()}
               </div>
 
               <h3 className="text-xl font-semibold text-gray-800 border-b pb-2 mb-4 mt-8">Müşteri Ekranı Ayarları</h3>
@@ -806,10 +950,33 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
             </div>
           )}
 
+          {activeTab === 'whatsapp' && (
+            <div className="space-y-4 animate-fade-in">
+              <h3 className="text-xl font-semibold text-gray-800 border-b pb-2 mb-4">WhatsApp Business Cloud API Ayarları</h3>
+              <WhatsAppSettingsPanel />
+            </div>
+          )}
+
           {activeTab === 'yazici' && (
             <div className="animate-fade-in">
-              <h3 className="text-lg font-semibold text-gray-800 border-b pb-2 mb-4">Fiş Tasarım Editörü</h3>
+              <h3 className="text-lg font-semibold text-gray-800 border-b pb-2 mb-4">
+                80mm E-Arşiv, Bilgi Fişi Şablonu &amp; Yazıcı Portu (USB / Network)
+              </h3>
               <ReceiptTemplateEditor store={store} />
+            </div>
+          )}
+
+          {activeTab === 'paytr' && (
+            <div className="animate-fade-in">
+              <PaytrSettingsPanel
+                cashAccounts={[
+                  { id: 'KASA', name: 'Ana Kasa (Nakit / POS)' },
+                  ...(store.bankAccounts || []).map((b: any) => ({
+                    id: String(b.id),
+                    name: b.bankName ? `${b.bankName}${b.accountName ? ` - ${b.accountName}` : ''}` : (b.name || String(b.id)),
+                  })),
+                ]}
+              />
             </div>
           )}
 
@@ -1081,6 +1248,10 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
                 </div>
               )}
 
+              <div className="max-w-3xl">
+                {renderSalesDocumentModeCard()}
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-3xl">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Web Servis Kullanıcı Adı</label>
@@ -1296,8 +1467,113 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
           )}
         </div>
       </div>
-    
 
+      {/* Bilgi Fişi / E-Arşiv Belge Tercihi Onay Modalı */}
+      {pendingDocumentMode && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-gray-200 w-full max-w-lg overflow-hidden">
+            <div className={`px-6 py-4 border-b flex items-center justify-between ${
+              pendingDocumentMode === 'earsiv' ? 'bg-emerald-50 border-emerald-100' : 'bg-slate-50 border-slate-200'
+            }`}>
+              <div className="flex items-center gap-2.5">
+                {pendingDocumentMode === 'earsiv' ? (
+                  <FileText size={20} className="text-emerald-600" />
+                ) : (
+                  <Receipt size={20} className="text-slate-700" />
+                )}
+                <h3 className="text-base font-bold text-gray-900">
+                  {pendingDocumentMode === 'earsiv'
+                    ? 'Otomatik E-Arşiv Fatura Onayı'
+                    : 'Bilgi Fişi Moduna Geçiş Onayı'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingDocumentMode(null);
+                  setConfirmEArsivChecked(false);
+                }}
+                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-white/70"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-sm text-gray-700">
+              {pendingDocumentMode === 'earsiv' ? (
+                <>
+                  <p className="leading-relaxed">
+                    <strong>Hızlı Satış</strong> ve <strong>Siparişler</strong> ekranlarında işlem tamamlandığında bilgi fişi yerine <strong>Esila Efatura entegrasyonu üzerinden doğrudan GİB E-Arşiv Fatura</strong> kesilecektir.
+                  </p>
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1.5">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle size={14} className="text-amber-600" />
+                      Önemli Bilgilendirme
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li>Her tamamlanan hızlı satış ve sipariş otomatik olarak resmi E-Arşiv Fatura olarak gönderilir.</li>
+                      <li>İşlem başına Esila Efatura kontörünüz kullanılır ve belge E-Fatura listesine kaydedilir.</li>
+                      <li>VKN/TCKN bilgisi girilmemiş perakende müşterilerde GİB standardı gereği 11111111111 kullanılır.</li>
+                    </ul>
+                  </div>
+
+                  {!hasEfaturaCreds && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2">
+                      <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                      <span>
+                        Uyarı: Esila Efatura kullanıcı adı veya şifresi boş görünüyor. Onayladıktan sonra <strong>E-Fatura</strong> sekmesinden giriş bilgilerinizi kaydedin, aksi halde fatura gönderimi hata verecektir.
+                      </span>
+                    </div>
+                  )}
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-lg border border-emerald-200 bg-emerald-50/50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={confirmEArsivChecked}
+                      onChange={(e) => setConfirmEArsivChecked(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span className="text-xs font-medium text-emerald-950">
+                      Hızlı Satış ve Siparişlerde bilgi fişi yerine Esila Efatura entegrasyonundan direkt E-Arşiv Fatura kesilmesini onaylıyorum.
+                    </span>
+                  </label>
+                </>
+              ) : (
+                <p className="leading-relaxed">
+                  <strong>Hızlı Satış</strong> ve <strong>Siparişler</strong> ekranlarında otomatik E-Arşiv Fatura kesimi kapatılacak ve yeniden <strong>Bilgi Fişi (80mm Termal)</strong> yazdırılacaktır. Onaylıyor musunuz?
+                </p>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingDocumentMode(null);
+                  setConfirmEArsivChecked(false);
+                }}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-100"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDocumentModeChange}
+                disabled={pendingDocumentMode === 'earsiv' && !confirmEArsivChecked}
+                className={`px-4 py-2 text-sm font-semibold text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                  pendingDocumentMode === 'earsiv'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-slate-800 hover:bg-slate-900'
+                }`}
+              >
+                {pendingDocumentMode === 'earsiv'
+                  ? 'Onayla ve E-Arşiv Moduna Geç'
+                  : 'Onayla ve Bilgi Fişine Geç'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

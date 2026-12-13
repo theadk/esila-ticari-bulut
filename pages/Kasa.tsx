@@ -1,13 +1,22 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppStore } from '../lib/store';
-import { Plus, Search, TrendingUp, TrendingDown, Wallet, X, Save, Printer, FileText, Filter, Calendar, Mic, MicOff } from 'lucide-react';
-import { CashTransaction } from '../types';
+import { Plus, Search, TrendingUp, TrendingDown, Wallet, X, Save, Printer, FileText, Filter, Calendar, Mic, MicOff, Landmark, Eye, Download } from 'lucide-react';
+import { BankAccount, CashTransaction } from '../types';
 import { Pagination } from '../components/Pagination';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
+import {
+  downloadHtmlAsPdf,
+  escapeHtml,
+  generateThermalReceiptHtml,
+  printHtml,
+  printHtmlDocument,
+  wrapPrintableHtml,
+} from '../lib/printUtils';
 
 import { hasPermission } from '../lib/permissions';
 import { CekSenet } from './CekSenet';
 import Taksitler from '../components/Taksitler';
+import { VakifKatilimMT940Panel, ZiraatMT940Panel } from '../components/ZiraatMT940Panel';
 
 export const Kasa: React.FC = () => {
   const store = useAppStore();
@@ -18,9 +27,10 @@ export const Kasa: React.FC = () => {
   const canDelete = hasPermission(currentUser, 'kasa', 'delete');
 
   const { settings, cashTransactions, setCashTransactions, customers, setCustomers, transactions, setTransactions, personnel, setPersonnel, bankAccounts, setBankAccounts } = store;
-  const [activeTab, setActiveTab] = useState<'kasa' | 'banka' | 'cek_senet' | 'masraf' | 'taksitler'>('kasa');
+  const [activeTab, setActiveTab] = useState<'kasa' | 'banka' | 'ziraat_mt940' | 'vakifkatilim_mt940' | 'cek_senet' | 'masraf' | 'taksitler'>('kasa');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'this_week' | 'this_month'>('all');
+  const [accountFilter, setAccountFilter] = useState<string>('all');
   
   const { isListening, supported, listen, stop } = useSpeechRecognition();
   const [activeSpeechField, setActiveSpeechField] = useState<string | null>(null);
@@ -49,6 +59,8 @@ export const Kasa: React.FC = () => {
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const [reportPrintModalOpen, setReportPrintModalOpen] = useState(false);
   const [selectedTxForPrint, setSelectedTxForPrint] = useState<CashTransaction | null>(null);
+  const [selectedTxForDetail, setSelectedTxForDetail] = useState<CashTransaction | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [formData, setFormData] = useState<{
     date: string;
     type: 'Gelir' | 'Gider';
@@ -84,6 +96,9 @@ export const Kasa: React.FC = () => {
       const searchMatch = t.description.toLowerCase().includes(searchTerm.toLowerCase()) || 
              t.category.toLowerCase().includes(searchTerm.toLowerCase());
 
+      const txAccount = t.accountId || 'KASA';
+      const accountMatch = accountFilter === 'all' ? true : txAccount === accountFilter;
+
       const tDate = new Date(t.date);
       tDate.setHours(0,0,0,0);
       let dateMatch = true;
@@ -94,9 +109,15 @@ export const Kasa: React.FC = () => {
       } else if (dateFilter === 'this_month') {
           dateMatch = tDate >= startOfMonth;
       }
-      return searchMatch && dateMatch;
+      return searchMatch && accountMatch && dateMatch;
     }).sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [cashTransactions, searchTerm, dateFilter]);
+  }, [cashTransactions, searchTerm, dateFilter, accountFilter]);
+
+  const getAccountLabel = (accountId?: string) => {
+    if (!accountId || accountId === 'KASA') return 'Nakit Kasa';
+    const bank = bankAccounts.find(b => b.id === accountId);
+    return bank ? `${bank.bankName} · ${bank.accountName}` : 'Banka Hesabı';
+  };
 
   // Breakdown metrics for the filtered report
   const reportIncomeTotal = filteredData.filter(t => t.type === 'Gelir').reduce((a,b)=>a+b.amount,0);
@@ -200,41 +221,233 @@ export const Kasa: React.FC = () => {
     setIsModalOpen(false);
   };
 
+  const getRelatedCustomer = (customerId?: string) => {
+    if (!customerId) return null;
+    return customers.find(c => c.id === customerId) || null;
+  };
+
+  const getRelatedPersonnel = (personnelId?: string) => {
+    if (!personnelId) return null;
+    return personnel.find(p => p.id === personnelId) || null;
+  };
+
+  const handleOpenDetail = (tx: CashTransaction) => {
+    setSelectedTxForDetail(tx);
+  };
+
   const handlePrintClick = (tx: CashTransaction) => {
-    import('../lib/printUtils').then(({ generateThermalReceiptHtml, printHtml }) => {
-      const html = generateThermalReceiptHtml({
-        storeName: settings?.companyName || 'ESİLA TİCARİ',
-        storeAddress: settings?.address || '',
-        storePhone: settings?.phone || '',
-        taxOffice: settings?.taxOffice || '',
-        taxNumber: settings?.taxNumber || '',
-        companyLogo: settings?.companyLogo,
-        date: new Date(tx.date).toLocaleString('tr-TR'),
-        receiptNumber: tx.id,
-        items: [{
-          name: tx.category + ' (' + tx.description + ')',
-          quantity: 1,
-          price: tx.amount,
-          total: tx.amount
-        }],
-        total: tx.amount,
-        paymentMethod: tx.type === 'Gelir' ? 'Tahsilat' : 'Ödeme',
-        footerText: settings?.printer_footer_text,
-        headerText: settings?.printer_header_text,
-        settings: settings
-      });
-      printHtml(html);
+    setSelectedTxForPrint(tx);
+    setPrintModalOpen(true);
+  };
+
+  const handlePrintThermal = (tx: CashTransaction) => {
+    const relatedCustomer = getRelatedCustomer(tx.customerId);
+    const html = generateThermalReceiptHtml({
+      storeName: settings?.companyName || 'ESİLA TİCARİ',
+      storeAddress: settings?.address || '',
+      storePhone: settings?.phone || '',
+      taxOffice: settings?.taxOffice || '',
+      taxNumber: settings?.taxNumber || '',
+      companyLogo: settings?.companyLogo,
+      date: new Date(tx.date).toLocaleDateString('tr-TR'),
+      receiptNumber: tx.id,
+      customerName: relatedCustomer ? (relatedCustomer.companyName || relatedCustomer.name) : undefined,
+      items: [{
+        name: `${tx.category} (${getAccountLabel(tx.accountId)}) - ${tx.description}`,
+        quantity: 1,
+        price: tx.amount,
+        total: tx.amount
+      }],
+      total: tx.amount,
+      paymentMethod: tx.type === 'Gelir' ? 'Tahsilat' : 'Ödeme',
+      footerText: settings?.printer_footer_text,
+      headerText: settings?.printer_header_text,
+      settings: settings
     });
+    printHtml(html);
+  };
+
+  const buildSingleReceiptA4BodyHtml = (tx: CashTransaction) => {
+    const accent = settings?.invoiceTemplate_color || '#065f46';
+    const relatedCustomer = getRelatedCustomer(tx.customerId);
+    const relatedPersonnel = getRelatedPersonnel(tx.personnelId);
+    const accountLabel = getAccountLabel(tx.accountId);
+    const bankAcc = tx.accountId && tx.accountId !== 'KASA' ? bankAccounts.find(b => b.id === tx.accountId) : null;
+    const isIncome = tx.type === 'Gelir';
+    const amountColor = isIncome ? '#047857' : '#b91c1c';
+    const titleLabel = isIncome ? 'TAHSİLAT MAKBUZU' : 'ÖDEME MAKBUZU';
+
+    return `
+      <div style="padding:28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#111827;background:#ffffff;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid ${escapeHtml(accent)};padding-bottom:16px;margin-bottom:20px;">
+          <div>
+            <h1 style="margin:0 0 6px 0;font-size:22px;color:${escapeHtml(accent)};">${titleLabel}</h1>
+            <div style="font-size:12px;color:#4b5563;">İşlem No: <strong>${escapeHtml(tx.id)}</strong></div>
+            <div style="font-size:12px;color:#4b5563;margin-top:2px;">Tarih: <strong>${escapeHtml(new Date(tx.date).toLocaleDateString('tr-TR'))}</strong></div>
+          </div>
+          <div style="text-align:right;max-width:280px;">
+            <div style="font-size:16px;font-weight:700;color:#111827;">${escapeHtml(settings?.companyName || 'ESİLA TİCARİ')}</div>
+            ${settings?.address ? `<div style="font-size:11px;color:#6b7280;margin-top:3px;">${escapeHtml(settings.address)}</div>` : ''}
+            ${settings?.taxOffice || settings?.taxNumber ? `<div style="font-size:11px;color:#6b7280;margin-top:2px;">${escapeHtml(settings?.taxOffice || '')}${settings?.taxOffice && settings?.taxNumber ? ' · ' : ''}${settings?.taxNumber ? `VKN: ${escapeHtml(settings.taxNumber)}` : ''}</div>` : ''}
+          </div>
+        </div>
+
+        <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:13px;">
+          <tbody>
+            <tr>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;width:30%;">İşlem Türü</td>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;">${escapeHtml(tx.type)} (${isIncome ? 'Tahsilat' : 'Ödeme'})</td>
+            </tr>
+            <tr>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;">Hesap</td>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;">${escapeHtml(accountLabel)}${bankAcc?.iban ? ` (${escapeHtml(bankAcc.iban)})` : ''}</td>
+            </tr>
+            <tr>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;">Kategori</td>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;">${escapeHtml(tx.category)}</td>
+            </tr>
+            ${relatedCustomer ? `
+              <tr>
+                <td style="padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;">İlgili Cari</td>
+                <td style="padding:10px 12px;border:1px solid #e5e7eb;">${escapeHtml(relatedCustomer.companyName || relatedCustomer.name)}${relatedCustomer.taxNumber ? ` (VKN/TC: ${escapeHtml(relatedCustomer.taxNumber)})` : ''}</td>
+              </tr>
+            ` : ''}
+            ${relatedPersonnel ? `
+              <tr>
+                <td style="padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;">İlgili Personel</td>
+                <td style="padding:10px 12px;border:1px solid #e5e7eb;">${escapeHtml(`${relatedPersonnel.firstName} ${relatedPersonnel.lastName}`)}${relatedPersonnel.department ? ` - ${escapeHtml(relatedPersonnel.department)}` : ''}</td>
+              </tr>
+            ` : ''}
+            <tr>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;font-weight:600;">Açıklama</td>
+              <td style="padding:10px 12px;border:1px solid #e5e7eb;line-height:1.5;">${escapeHtml(tx.description)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:16px 20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:32px;">
+          <span style="font-size:14px;font-weight:600;color:#374151;">Toplam ${escapeHtml(tx.type)} Tutarı</span>
+          <span style="font-size:22px;font-weight:700;color:${amountColor};">${isIncome ? '+' : '-'}${escapeHtml(tx.amount.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' }))}</span>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;gap:40px;margin-top:48px;font-size:12px;color:#4b5563;">
+          <div style="flex:1;text-align:center;border-top:1px solid #9ca3af;padding-top:8px;">Teslim Eden (Ad Soyad / İmza)</div>
+          <div style="flex:1;text-align:center;border-top:1px solid #9ca3af;padding-top:8px;">Teslim Alan (Ad Soyad / İmza)</div>
+        </div>
+        ${settings?.printer_footer_text ? `<div style="text-align:center;font-size:11px;color:#6b7280;margin-top:28px;">${escapeHtml(settings.printer_footer_text)}</div>` : ''}
+      </div>
+    `;
+  };
+
+  const handlePrintReceiptA4 = (tx: CashTransaction) => {
+    const bodyHtml = buildSingleReceiptA4BodyHtml(tx);
+    printHtmlDocument(wrapPrintableHtml(`Kasa Makbuzu - ${tx.id}`, bodyHtml, 'portrait'));
+  };
+
+  const handleDownloadReceiptPdf = async (tx: CashTransaction) => {
+    setIsExportingPdf(true);
+    try {
+      const bodyHtml = buildSingleReceiptA4BodyHtml(tx);
+      await downloadHtmlAsPdf(bodyHtml, `kasa_makbuzu_${tx.id}.pdf`, 'portrait');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const buildKasaReportBodyHtml = () => {
+    const accent = settings?.invoiceTemplate_color || '#1f2937';
+    const rangeLabel =
+      dateFilter === 'all' ? 'Tüm Zamanlar' :
+      dateFilter === 'today' ? 'Bugün' :
+      dateFilter === 'this_week' ? 'Bu Hafta' : 'Bu Ay';
+    const accountTitle = accountFilter === 'all' ? 'Tüm Hesaplar' : getAccountLabel(accountFilter);
+
+    const rowsHtml = filteredData.length === 0
+      ? `<tr><td colspan="6" style="padding:16px;text-align:center;color:#6b7280;border:1px solid #e5e7eb;">Seçilen kriterlere uygun işlem bulunamadı.</td></tr>`
+      : filteredData.map(tx => `
+          <tr>
+            <td style="padding:8px 10px;border:1px solid #e5e7eb;white-space:nowrap;">${escapeHtml(new Date(tx.date).toLocaleDateString('tr-TR'))}</td>
+            <td style="padding:8px 10px;border:1px solid #e5e7eb;">${escapeHtml(getAccountLabel(tx.accountId))}</td>
+            <td style="padding:8px 10px;border:1px solid #e5e7eb;color:${tx.type === 'Gelir' ? '#047857' : '#b91c1c'};font-weight:600;">${escapeHtml(tx.type)}</td>
+            <td style="padding:8px 10px;border:1px solid #e5e7eb;">${escapeHtml(tx.category)}</td>
+            <td style="padding:8px 10px;border:1px solid #e5e7eb;font-size:11px;">${escapeHtml(tx.description)}</td>
+            <td style="padding:8px 10px;border:1px solid #e5e7eb;text-align:right;font-weight:700;white-space:nowrap;color:${tx.type === 'Gelir' ? '#047857' : '#b91c1c'};">${tx.type === 'Gelir' ? '+' : '-'}${escapeHtml(tx.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺</td>
+          </tr>
+        `).join('');
+
+    return `
+      <div style="padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#111827;background:#ffffff;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid ${escapeHtml(accent)};padding-bottom:14px;margin-bottom:18px;">
+          <div>
+            <h1 style="margin:0 0 6px 0;font-size:22px;color:${escapeHtml(accent)};">KASA RAPORU</h1>
+            <div style="font-size:12px;color:#4b5563;">Hesap: <strong>${escapeHtml(accountTitle)}</strong> · Tarih Aralığı: <strong>${escapeHtml(rangeLabel)}</strong></div>
+            <div style="font-size:11px;color:#6b7280;margin-top:2px;">Çıktı Tarihi: ${escapeHtml(new Date().toLocaleString('tr-TR'))}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:16px;font-weight:700;color:${escapeHtml(accent)};">${escapeHtml(settings?.companyName || 'ESİLA TİCARİ')}</div>
+            ${settings?.taxOffice || settings?.taxNumber ? `<div style="font-size:11px;color:#6b7280;margin-top:2px;">${escapeHtml(settings?.taxOffice || '')} ${settings?.taxNumber ? `VKN: ${escapeHtml(settings.taxNumber)}` : ''}</div>` : ''}
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;">
+          <div style="padding:12px;border:1px solid #e5e7eb;border-radius:8px;background:#f9fafb;">
+            <div style="font-size:11px;color:#6b7280;margin-bottom:4px;">Toplam Gelir</div>
+            <div style="font-size:18px;font-weight:700;color:#047857;">${escapeHtml(reportIncomeTotal.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' }))}</div>
+          </div>
+          <div style="padding:12px;border:1px solid #e5e7eb;border-radius:8px;background:#f9fafb;">
+            <div style="font-size:11px;color:#6b7280;margin-bottom:4px;">Toplam Gider</div>
+            <div style="font-size:18px;font-weight:700;color:#b91c1c;">${escapeHtml(reportExpenseTotal.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' }))}</div>
+          </div>
+          <div style="padding:12px;border:1px solid #d1d5db;border-radius:8px;background:#f3f4f6;">
+            <div style="font-size:11px;color:#4b5563;margin-bottom:4px;font-weight:600;">Net Bakiye</div>
+            <div style="font-size:18px;font-weight:700;color:${reportBalance >= 0 ? '#047857' : '#b91c1c'};">${escapeHtml(reportBalance.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' }))}</div>
+          </div>
+        </div>
+
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:#111827;">İşlem Detayları (${filteredData.length} İşlem)</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead>
+            <tr style="background:#f3f4f6;color:#111827;">
+              <th style="padding:8px 10px;border:1px solid #d1d5db;text-align:left;">Tarih</th>
+              <th style="padding:8px 10px;border:1px solid #d1d5db;text-align:left;">Hesap</th>
+              <th style="padding:8px 10px;border:1px solid #d1d5db;text-align:left;">Tür</th>
+              <th style="padding:8px 10px;border:1px solid #d1d5db;text-align:left;">Kategori</th>
+              <th style="padding:8px 10px;border:1px solid #d1d5db;text-align:left;">Açıklama</th>
+              <th style="padding:8px 10px;border:1px solid #d1d5db;text-align:right;">Tutar</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  };
+
+  const handlePrintA4Report = () => {
+    const bodyHtml = buildKasaReportBodyHtml();
+    printHtmlDocument(wrapPrintableHtml('Kasa Raporu', bodyHtml, 'portrait'));
+  };
+
+  const handleDownloadA4ReportPdf = async () => {
+    setIsExportingPdf(true);
+    try {
+      const bodyHtml = buildKasaReportBodyHtml();
+      await downloadHtmlAsPdf(bodyHtml, `kasa_raporu_${new Date().toISOString().slice(0, 10)}.pdf`, 'portrait');
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   const handlePrint = () => {
-    window.print();
+    if (selectedTxForPrint) {
+      handlePrintThermal(selectedTxForPrint);
+    }
   };
 
   const exportToExcel = () => {
     import('../lib/utils').then(({ exportToCSV }) => {
-      const data = filteredTransactions.map(tx => ({
+      const data = filteredData.map(tx => ({
         'Tarih': new Date(tx.date).toLocaleDateString('tr-TR'),
+        'Hesap': getAccountLabel(tx.accountId),
         'İşlem Tipi': tx.type,
         'Kategori': tx.category,
         'Açıklama': tx.description,
@@ -291,34 +504,48 @@ export const Kasa: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex space-x-1 border-b border-gray-200">
+      <div className="flex space-x-1 border-b border-gray-200 overflow-x-auto">
         <button
           onClick={() => setActiveTab('kasa')}
-          className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'kasa' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'kasa' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
           Kasa Hareketleri
         </button>
         <button
           onClick={() => setActiveTab('banka')}
-          className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'banka' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'banka' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
           Banka Hesapları
         </button>
         <button
+          onClick={() => setActiveTab('ziraat_mt940')}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 inline-flex items-center gap-1.5 ${activeTab === 'ziraat_mt940' ? 'border-[#C8102E] text-[#C8102E]' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+        >
+          <Landmark size={15} />
+          Ziraat MT940
+        </button>
+        <button
+          onClick={() => setActiveTab('vakifkatilim_mt940')}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 inline-flex items-center gap-1.5 ${activeTab === 'vakifkatilim_mt940' ? 'border-[#007D8A] text-[#007D8A]' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+        >
+          <Landmark size={15} />
+          Vakıf Katılım MT940
+        </button>
+        <button
           onClick={() => setActiveTab('cek_senet')}
-          className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'cek_senet' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'cek_senet' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
           Çek ve Senet
         </button>
         <button
           onClick={() => setActiveTab('masraf')}
-          className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'masraf' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'masraf' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
           Gider Yönetimi
         </button>
         <button
           onClick={() => setActiveTab('taksitler')}
-          className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'taksitler' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'taksitler' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
           Taksit Takibi
         </button>
@@ -422,8 +649,22 @@ export const Kasa: React.FC = () => {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <div className="flex gap-2 w-full sm:w-auto">
-             <div className="relative flex-1 sm:w-48">
+          <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+             <div className="relative flex-1 sm:w-52">
+               <Landmark className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={16} />
+               <select
+                 value={accountFilter}
+                 onChange={e => { setAccountFilter(e.target.value); setCurrentPage(1); }}
+                 className="w-full pl-9 pr-4 py-2.5 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-sm appearance-none bg-white font-medium text-gray-700"
+               >
+                 <option value="all">Tüm Hesaplar</option>
+                 <option value="KASA">Nakit Kasa</option>
+                 {bankAccounts.map(b => (
+                   <option key={b.id} value={b.id}>{b.bankName} - {b.accountName}</option>
+                 ))}
+               </select>
+             </div>
+             <div className="relative flex-1 sm:w-44">
                <Filter className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={16} />
                <select
                  value={dateFilter}
@@ -451,7 +692,7 @@ export const Kasa: React.FC = () => {
             <thead className="bg-gray-50 text-gray-600 font-medium text-sm">
               <tr>
                 <th className="px-6 py-4">Tarih</th>
-                <th className="px-6 py-4">Kategori</th>
+                <th className="px-6 py-4">Kategori / Hesap</th>
                 <th className="px-6 py-4">Açıklama</th>
                 <th className="px-6 py-4">İşlem Türü</th>
                 <th className="px-6 py-4 text-right">Tutar</th>
@@ -468,25 +709,41 @@ export const Kasa: React.FC = () => {
               ) : (
                 paginatedData.map(tx => (
                   <tr key={tx.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-6 py-4 text-sm text-gray-600">{new Date(tx.date).toLocaleDateString('tr-TR')}</td>
-                    <td className="px-6 py-4 text-sm text-gray-800">{tx.category}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600 whitespace-nowrap">{new Date(tx.date).toLocaleDateString('tr-TR')}</td>
+                    <td className="px-6 py-4 text-sm text-gray-800">
+                      <div className="font-medium text-gray-800">{tx.category}</div>
+                      <div className="text-xs text-gray-500">{getAccountLabel(tx.accountId)}</div>
+                    </td>
                     <td className="px-6 py-4 text-sm text-gray-800">{tx.description}</td>
                     <td className="px-6 py-4 text-sm">
                       <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${tx.type === 'Gelir' ? 'text-emerald-700 bg-emerald-100' : 'text-red-700 bg-red-100'}`}>
                         {tx.type}
                       </span>
                     </td>
-                    <td className={`px-6 py-4 text-right font-semibold ${tx.type === 'Gelir' ? 'text-emerald-600' : 'text-red-600'}`}>
+                    <td className={`px-6 py-4 text-right font-semibold whitespace-nowrap ${tx.type === 'Gelir' ? 'text-emerald-600' : 'text-red-600'}`}>
                       {tx.type === 'Gelir' ? '+' : '-'}{tx.amount.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
                     </td>
-                    <td className="px-6 py-4 text-right">
-                      <button
-                        onClick={() => handlePrintClick(tx)}
-                        className="text-gray-400 hover:text-gray-600 p-2 rounded-lg hover:bg-gray-100 transition-colors"
-                        title="Yazdır"
-                      >
-                        <Printer size={18} />
-                      </button>
+                    <td className="px-6 py-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDetail(tx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                          title="İşlem Detayını Gör"
+                        >
+                          <Eye size={14} />
+                          Detay
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintClick(tx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors"
+                          title="Makbuz Yazdır / PDF"
+                        >
+                          <Printer size={14} />
+                          Yazdır
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -503,6 +760,8 @@ export const Kasa: React.FC = () => {
           totalItems={filteredData.length}
         />
       </div>
+      </>
+      )}
 
       {isBankModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 animate-fade-in">
@@ -732,94 +991,56 @@ export const Kasa: React.FC = () => {
       )}
 
       {printModalOpen && selectedTxForPrint && (
-        <div className="print-target fixed inset-0 bg-gray-500/75 z-50 flex items-start justify-center p-4 sm:p-4 sm:p-6 shadow-2xl backdrop-blur-sm overflow-y-auto print:bg-white print:p-0 print:m-0 animate-fade-in print:block print:relative print:h-auto print:overflow-visible">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-full sm:max-w-lg mb-8 print:shadow-none print:max-w-full print:m-0 print:rounded-none">
-            {/* Modal Header - Hidden on Print */}
-            <div className="p-4 border-b flex justify-between items-center bg-gray-50 rounded-t-xl no-print">
+        <div className="fixed inset-0 bg-gray-500/75 z-50 flex items-start justify-center p-4 sm:p-6 shadow-2xl backdrop-blur-sm overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-full sm:max-w-lg mb-8">
+            <div className="p-4 border-b flex justify-between items-center bg-gray-50 rounded-t-xl">
               <div className="flex items-center gap-3">
-                <Printer className="text-gray-400" />
-                <h3 className="text-lg font-bold text-gray-800">Tahsilat/Ödeme Makbuzu Yazdır</h3>
+                <Printer className="text-emerald-600" size={20} />
+                <h3 className="text-lg font-bold text-gray-800">Tahsilat / Ödeme Makbuzu Yazdır</h3>
               </div>
-              <button onClick={() => setPrintModalOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors">
-                 <X size={24} />
+              <button type="button" onClick={() => setPrintModalOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors">
+                 <X size={22} />
               </button>
             </div>
 
-            {/* Print Content - 80mm format layout */}
-            <div className="p-4 md:p-8 print:p-0">
-               <div className="print-only">
-                 <div className="max-w-[300px] mx-auto text-sm">
-                    <div className="text-center mb-6">
+            <div className="p-4 md:p-6">
+               <div className="bg-gray-50 p-4 sm:p-6 rounded-lg border border-gray-200">
+                  <div className="max-w-[320px] mx-auto bg-white p-4 sm:p-6 shadow-sm border border-gray-100">
+                    <div className="text-center mb-5">
                       {settings.companyLogo ? (
-                        <img src={settings.companyLogo} alt="Logo" className="max-h-16 object-contain mx-auto mb-2" />
+                        <img src={settings.companyLogo} alt="Logo" className="max-h-14 object-contain mx-auto mb-2" />
                       ) : (
-                        <h1 className="font-logo text-4xl mb-2 text-black">{settings.printer_header_text || 'esila'}</h1>
+                        <h1 className="font-logo text-3xl mb-1 text-emerald-900">{settings.printer_header_text || 'esila'}</h1>
                       )}
-                      <p className="text-xs font-medium">{settings.companyName}</p>
-                      <p className="text-xs whitespace-pre-line">{settings.address}</p>
+                      <p className="text-xs text-gray-600 font-semibold">{settings.companyName}</p>
+                      {settings.address && <p className="text-xs text-gray-500 whitespace-pre-line">{settings.address}</p>}
                       {settings.taxOffice && settings.taxNumber && (
-                        <p className="text-xs mt-1">{settings.taxOffice} - VKN: {settings.taxNumber}</p>
+                        <p className="text-[11px] text-gray-500 mt-1">{settings.taxOffice} · VKN: {settings.taxNumber}</p>
                       )}
                     </div>
                     
-                    <div className="border-b border-black my-4"></div>
+                    <div className="border-b-2 border-dashed border-gray-300 my-3"></div>
                     
-                    <div className="mb-4 text-sm">
+                    <div className="mb-3 text-xs space-y-1 text-gray-700">
+                      <p><strong>İşlem No:</strong> <span className="font-mono">{selectedTxForPrint.id}</span></p>
                       <p><strong>Tarih:</strong> {new Date(selectedTxForPrint.date).toLocaleDateString('tr-TR')}</p>
-                      <p><strong>İşlem No:</strong> {selectedTxForPrint.id}</p>
-                      <p><strong>Tür:</strong> {selectedTxForPrint.category}</p>
-                    </div>
-
-                    <div className="border-b border-black my-4"></div>
-
-                    <div className="mb-4 text-sm">
-                       <p className="font-bold border-b border-dashed border-gray-300 pb-2 mb-2">Açıklama</p>
-                       <p>{selectedTxForPrint.description}</p>
-                    </div>
-                    
-                    <div className="border-b border-black my-4"></div>
-                    
-                    <div className="flex justify-between font-bold text-base mt-2">
-                       <span>{selectedTxForPrint.type} Tutarı ({selectedTxForPrint.type === 'Gelir' ? 'Tahsilat' : 'Ödeme'}):</span>
-                       <span>{selectedTxForPrint.amount.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}</span>
-                    </div>
-                    
-                    <div className="text-center text-xs text-gray-500 mt-8">
-                       <p className="whitespace-pre-line">{settings.printer_footer_text}</p>
-                    </div>
-                 </div>
-               </div>
-
-               {/* Preview Content (visible only on screen) */}
-               <div className="no-print bg-gray-50 p-4 sm:p-6 rounded-lg border border-gray-200">
-                  <div className="max-w-[300px] mx-auto bg-white p-4 sm:p-6 shadow-sm border border-gray-100">
-                    <div className="text-center mb-6">
-                      {settings.companyLogo ? (
-                        <img src={settings.companyLogo} alt="Logo" className="max-h-16 object-contain mx-auto mb-2" />
-                      ) : (
-                        <h1 className="font-logo text-4xl mb-2 text-emerald-900">{settings.printer_header_text || 'esila'}</h1>
+                      <p><strong>Hesap:</strong> {getAccountLabel(selectedTxForPrint.accountId)}</p>
+                      <p><strong>Kategori:</strong> {selectedTxForPrint.category}</p>
+                      {getRelatedCustomer(selectedTxForPrint.customerId) && (
+                        <p><strong>Cari:</strong> {getRelatedCustomer(selectedTxForPrint.customerId)?.companyName || getRelatedCustomer(selectedTxForPrint.customerId)?.name}</p>
                       )}
-                      <p className="text-xs text-gray-500 font-medium">{settings.companyName}</p>
-                      <p className="text-xs text-gray-500 whitespace-pre-line">{settings.address}</p>
                     </div>
                     
-                    <div className="border-b-2 border-dashed border-gray-300 my-4"></div>
+                    <div className="border-b-2 border-dashed border-gray-300 my-3"></div>
                     
-                    <div className="mb-4 text-sm">
-                      <p><strong>Tarih:</strong> {new Date(selectedTxForPrint.date).toLocaleDateString('tr-TR')}</p>
-                      <p><strong>Tür:</strong> {selectedTxForPrint.category}</p>
+                    <div className="mb-3 text-xs text-gray-700">
+                      <p className="font-bold border-b border-dashed border-gray-200 pb-1.5 mb-1.5">Açıklama</p>
+                      <p className="break-words">{selectedTxForPrint.description}</p>
                     </div>
                     
-                    <div className="border-b-2 border-dashed border-gray-300 my-4"></div>
+                    <div className="border-b border-gray-300 my-3"></div>
                     
-                     <div className="mb-4 text-sm">
-                       <p className="font-bold border-b border-dashed border-gray-300 pb-2 mb-2">Açıklama</p>
-                       <p>{selectedTxForPrint.description}</p>
-                    </div>
-                    
-                    <div className="border-b border-gray-300 my-4"></div>
-                    
-                    <div className="flex justify-between font-bold text-lg mt-2">
+                    <div className="flex justify-between items-center font-bold text-base mt-2">
                        <span>{selectedTxForPrint.type} Tutarı:</span>
                        <span className={selectedTxForPrint.type === 'Gelir' ? 'text-emerald-600' : 'text-red-600'}>
                          {selectedTxForPrint.amount.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
@@ -830,18 +1051,37 @@ export const Kasa: React.FC = () => {
             </div>
 
             {/* Modal Footer - Hidden on Print */}
-            <div className="p-4 border-t bg-gray-50 flex justify-end gap-3 rounded-b-xl no-print">
+            <div className="p-4 border-t bg-gray-50 flex flex-wrap justify-end gap-2 rounded-b-xl no-print">
                <button 
+                 type="button"
                  onClick={() => setPrintModalOpen(false)}
-                 className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors font-medium"
+                 className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors font-medium text-sm"
                >
-                 İptal
+                 Kapat
                </button>
                <button 
-                 onClick={handlePrint}
-                 className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors font-medium flex items-center gap-2"
+                 type="button"
+                 disabled={isExportingPdf}
+                 onClick={() => handleDownloadReceiptPdf(selectedTxForPrint)}
+                 className="px-4 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 rounded-lg transition-colors font-medium text-sm flex items-center gap-1.5"
                >
-                 <Printer size={18} />
+                 <Download size={16} />
+                 {isExportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
+               </button>
+               <button 
+                 type="button"
+                 onClick={() => handlePrintReceiptA4(selectedTxForPrint)}
+                 className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg transition-colors font-medium text-sm flex items-center gap-1.5"
+               >
+                 <FileText size={16} />
+                 A4 Yazdır
+               </button>
+               <button 
+                 type="button"
+                 onClick={handlePrint}
+                 className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors font-medium text-sm flex items-center gap-1.5"
+               >
+                 <Printer size={16} />
                  Yazdır (80mm)
                </button>
             </div>
@@ -849,28 +1089,168 @@ export const Kasa: React.FC = () => {
         </div>
       )}
 
+      {/* Transaction Detail Modal */}
+      {selectedTxForDetail && (() => {
+        const detailCustomer = getRelatedCustomer(selectedTxForDetail.customerId);
+        const detailPersonnel = getRelatedPersonnel(selectedTxForDetail.personnelId);
+        const detailBank = selectedTxForDetail.accountId && selectedTxForDetail.accountId !== 'KASA'
+          ? bankAccounts.find(b => b.id === selectedTxForDetail.accountId)
+          : null;
+        return (
+          <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in">
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh]">
+              <div className="p-4 border-b bg-gray-50 flex justify-between items-center">
+                <div className="flex items-center gap-2.5">
+                  <Eye size={20} className="text-emerald-600" />
+                  <div>
+                    <h3 className="font-bold text-base text-gray-900">Kasa İşlem Detayı</h3>
+                    <p className="text-xs font-mono text-gray-500">{selectedTxForDetail.id}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTxForDetail(null)}
+                  className="text-gray-500 hover:text-gray-800 p-1 rounded-lg hover:bg-gray-200/70 transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                <div className="flex items-center justify-between p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                      selectedTxForDetail.type === 'Gelir'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-red-100 text-red-800'
+                    }`}>
+                      {selectedTxForDetail.type} ({selectedTxForDetail.type === 'Gelir' ? 'Tahsilat' : 'Ödeme'})
+                    </span>
+                    <div className="text-sm font-semibold text-gray-900 mt-1.5">{selectedTxForDetail.category}</div>
+                  </div>
+                  <div className={`text-2xl font-bold tabular-nums ${
+                    selectedTxForDetail.type === 'Gelir' ? 'text-emerald-600' : 'text-red-600'
+                  }`}>
+                    {selectedTxForDetail.type === 'Gelir' ? '+' : '-'}
+                    {selectedTxForDetail.amount.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                  <div className="p-3 rounded-lg border border-gray-100 bg-white">
+                    <div className="text-xs text-gray-500">İşlem Tarihi</div>
+                    <div className="font-semibold text-gray-900 mt-0.5">
+                      {new Date(selectedTxForDetail.date).toLocaleDateString('tr-TR')}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg border border-gray-100 bg-white">
+                    <div className="text-xs text-gray-500">Hesap</div>
+                    <div className="font-semibold text-gray-900 mt-0.5">
+                      {getAccountLabel(selectedTxForDetail.accountId)}
+                    </div>
+                    {detailBank?.iban && (
+                      <div className="text-xs font-mono text-gray-500 mt-0.5">{detailBank.iban}</div>
+                    )}
+                  </div>
+                  {detailCustomer && (
+                    <div className="p-3 rounded-lg border border-gray-100 bg-white sm:col-span-2">
+                      <div className="text-xs text-gray-500">İlgili Cari Hesap</div>
+                      <div className="font-semibold text-gray-900 mt-0.5">
+                        {detailCustomer.companyName || detailCustomer.name}
+                      </div>
+                      <div className="text-xs text-gray-500 mt-0.5">
+                        {[detailCustomer.taxNumber ? `VKN/TC: ${detailCustomer.taxNumber}` : '', detailCustomer.phone || ''].filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                  )}
+                  {detailPersonnel && (
+                    <div className="p-3 rounded-lg border border-gray-100 bg-white sm:col-span-2">
+                      <div className="text-xs text-gray-500">İlgili Personel</div>
+                      <div className="font-semibold text-gray-900 mt-0.5">
+                        {detailPersonnel.firstName} {detailPersonnel.lastName}
+                        {detailPersonnel.department ? ` — ${detailPersonnel.department}` : ''}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-lg border border-gray-200 bg-gray-50/70">
+                  <div className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Açıklama</div>
+                  <p className="text-sm text-gray-800 whitespace-pre-wrap break-words leading-relaxed">
+                    {selectedTxForDetail.description || '—'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 border-t bg-gray-50 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTxForDetail(null)}
+                  className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+                >
+                  Kapat
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportingPdf}
+                  onClick={() => handleDownloadReceiptPdf(selectedTxForDetail)}
+                  className="px-3.5 py-2 text-sm font-medium text-gray-800 bg-white border border-gray-300 hover:bg-gray-50 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Download size={15} />
+                  {isExportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintReceiptA4(selectedTxForDetail)}
+                  className="px-3.5 py-2 text-sm font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <FileText size={15} />
+                  A4 Makbuz
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintThermal(selectedTxForDetail)}
+                  className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Printer size={15} />
+                  80mm Yazdır
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* A4 Report Print Modal */}
       {reportPrintModalOpen && (
-        <div className="fixed inset-0 bg-gray-500/75 z-50 flex items-start justify-center p-4 sm:p-4 sm:p-6 shadow-2xl backdrop-blur-sm overflow-y-auto print:bg-white print:p-0 print:m-0 animate-fade-in print:block">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-full sm:max-w-4xl mb-8 print:shadow-none print:max-w-full print:m-0 print:rounded-none">
+        <div className="fixed inset-0 bg-gray-500/75 z-50 flex items-start justify-center p-4 sm:p-6 shadow-2xl backdrop-blur-sm overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-full sm:max-w-4xl mb-8">
             {/* Modal Header */}
-            <div className="p-4 border-b flex justify-between items-center bg-gray-50 rounded-t-xl no-print">
+            <div className="p-4 border-b flex flex-wrap justify-between items-center gap-3 bg-gray-50 rounded-t-xl no-print">
               <div className="flex items-center gap-3">
                 <FileText className="text-gray-400" />
                 <h3 className="text-lg font-bold text-gray-800">Kasa Raporu Yazdır (A4)</h3>
               </div>
-              <div className="flex items-center gap-3">
-                <button 
-                  onClick={() => {
-                    setTimeout(() => window.print(), 100);
-                  }}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors font-medium flex items-center gap-2"
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isExportingPdf}
+                  onClick={handleDownloadA4ReportPdf}
+                  className="px-3.5 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 rounded-lg transition-colors font-medium text-sm flex items-center gap-1.5"
                 >
-                  <Printer size={18} />
-                  Yazdır / PDF İndir
+                  <Download size={16} />
+                  {isExportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
                 </button>
-                <button onClick={() => setReportPrintModalOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors p-2">
-                  <X size={24} />
+                <button 
+                  type="button"
+                  onClick={handlePrintA4Report}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors font-medium text-sm flex items-center gap-1.5"
+                >
+                  <Printer size={16} />
+                  Yazdır
+                </button>
+                <button type="button" onClick={() => setReportPrintModalOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors p-2">
+                  <X size={22} />
                 </button>
               </div>
             </div>
@@ -1022,16 +1402,28 @@ export const Kasa: React.FC = () => {
           </div>
         </div>
       )}
-      </>
-      )}
 
       {activeTab === 'banka' && (
         <div className="space-y-6 animate-in fade-in">
-          <div className="flex justify-between items-center">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <h3 className="text-xl font-bold text-gray-800">Banka Hesapları</h3>
-            <button onClick={() => { setBankFormData({ bankName: '', accountName: '', iban: '', balance: 0 }); setIsBankModalOpen(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-2">
-              <Plus size={18} /> Yeni Banka Hesabı
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setActiveTab('ziraat_mt940')}
+                className="bg-[#C8102E] hover:bg-[#a60d26] text-white px-3.5 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-1.5 text-sm"
+              >
+                <Landmark size={16} /> Ziraat MT940
+              </button>
+              <button
+                onClick={() => setActiveTab('vakifkatilim_mt940')}
+                className="bg-[#007D8A] hover:bg-[#00636e] text-white px-3.5 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-1.5 text-sm"
+              >
+                <Landmark size={16} /> Vakıf Katılım MT940
+              </button>
+              <button onClick={() => { setBankFormData({ bankName: '', accountName: '', iban: '', balance: 0 }); setIsBankModalOpen(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-2 text-sm">
+                <Plus size={18} /> Yeni Banka Hesabı
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
              {bankAccounts && bankAccounts.map(account => (
@@ -1061,11 +1453,36 @@ export const Kasa: React.FC = () => {
                             {account.balance.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
                          </p>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => { setAccountFilter(account.id); setActiveTab('kasa'); }}
+                        className="text-xs font-medium text-emerald-700 hover:text-emerald-900 underline"
+                      >
+                        Hareketler
+                      </button>
                    </div>
                 </div>
              ))}
           </div>
         </div>
+      )}
+
+      {activeTab === 'ziraat_mt940' && (
+        <ZiraatMT940Panel
+          onNavigateToKasa={(accId) => {
+            setAccountFilter(accId || 'all');
+            setActiveTab('kasa');
+          }}
+        />
+      )}
+
+      {activeTab === 'vakifkatilim_mt940' && (
+        <VakifKatilimMT940Panel
+          onNavigateToKasa={(accId) => {
+            setAccountFilter(accId || 'all');
+            setActiveTab('kasa');
+          }}
+        />
       )}
 
       {activeTab === 'cek_senet' && (
@@ -1104,9 +1521,10 @@ export const Kasa: React.FC = () => {
                <thead>
                  <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-medium">
                    <th className="p-4">Tarih</th>
-                   <th className="p-4">Kategori</th>
+                   <th className="p-4">Kategori / Hesap</th>
                    <th className="p-4 w-1/2">Açıklama</th>
                    <th className="p-4 text-right">Tutar</th>
+                   <th className="p-4 text-right">İşlemler</th>
                  </tr>
                </thead>
                <tbody className="divide-y divide-gray-50">
@@ -1117,16 +1535,37 @@ export const Kasa: React.FC = () => {
                        <span className="px-2 py-1 rounded-full text-xs font-medium bg-red-50 text-red-700">
                          {tx.category}
                        </span>
+                       <div className="text-xs text-gray-500 mt-1">{getAccountLabel(tx.accountId)}</div>
                      </td>
                      <td className="p-4 text-gray-800">{tx.description}</td>
                      <td className="p-4 text-right font-bold text-red-600 whitespace-nowrap">
                        -{tx.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
                      </td>
+                     <td className="p-4 text-right whitespace-nowrap">
+                       <div className="inline-flex items-center justify-end gap-1.5">
+                         <button
+                           type="button"
+                           onClick={() => handleOpenDetail(tx)}
+                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                         >
+                           <Eye size={14} />
+                           Detay
+                         </button>
+                         <button
+                           type="button"
+                           onClick={() => handlePrintClick(tx)}
+                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors"
+                         >
+                           <Printer size={14} />
+                           Yazdır
+                         </button>
+                       </div>
+                     </td>
                    </tr>
                  ))}
                  {cashTransactions.filter(tx => tx.type === 'Gider').length === 0 && (
                    <tr>
-                     <td colSpan={4} className="p-8 text-center text-gray-500">
+                     <td colSpan={5} className="p-8 text-center text-gray-500">
                        Kayıtlı masraf/gider bulunamadı.
                      </td>
                    </tr>

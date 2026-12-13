@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Plus, ChevronDown, MoreHorizontal, Search, Edit2, Trash2, Mail, Phone, MapPin, X, Save, Building, User, FileText, History, Download, CreditCard, Send, Upload, Printer, MessageCircle, MessageSquare, CheckCircle, Landmark, Mic, MicOff, Calendar } from 'lucide-react';
+import { Plus, ChevronDown, MoreHorizontal, Search, Edit2, Trash2, Mail, Phone, MapPin, X, Save, Building, User, FileText, History, Download, CreditCard, Send, Upload, Printer, MessageCircle, MessageSquare, CheckCircle, Landmark, Mic, MicOff, Calendar, Link2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Customer, CustomerTransaction, CashTransaction } from '../types';
 import { useAppStore } from '../lib/store';
@@ -11,8 +11,10 @@ import { sendSMS } from '../src/utils/smsRequest';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
 import { CRM } from './CRM';
 import { CariRaporModal } from '../components/CariRaporModal';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
+import { escapeHtml, printHtmlDocument, downloadHtmlAsPdf, wrapPrintableHtml } from '../lib/printUtils';
+import { WhatsAppSendModal } from '../components/WhatsAppSendModal';
+import { PaytrPaymentModal } from '../components/PaytrPaymentModal';
+import { buildCariWhatsAppMessage, buildCariStatementSummary, normalizePhoneClient } from '../lib/whatsapp';
 
 const INITIAL_FORM: Customer = {
   id: '',
@@ -56,7 +58,8 @@ export const Cariler: React.FC = () => {
   const setCashTransactions = store.setCashTransactions;
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState<'Alıcı' | 'Satıcı' | 'CRM'>('Alıcı');
+  const [activeTab, setActiveTab] = useState<'Tümü' | 'Alıcı' | 'Satıcı' | 'CRM'>('Tümü');
+  const [paytrCustomerModal, setPaytrCustomerModal] = useState<Customer | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState<Customer>(INITIAL_FORM);
   const [isEditing, setIsEditing] = useState(false);
@@ -80,12 +83,17 @@ export const Cariler: React.FC = () => {
   // Bulk Actions
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
   const [isBulkWhatsAppOpen, setIsBulkWhatsAppOpen] = useState(false);
+  const [bulkWhatsAppMode, setBulkWhatsAppMode] = useState<'ekstre' | 'hatirlatma' | 'bakiye'>('ekstre');
   const [isBulkSMSOpen, setIsBulkSMSOpen] = useState(false);
   const [activeView, setActiveView] = useState<'liste' | 'hatirlatmalar'>('liste');
   const [selectedReminderIds, setSelectedReminderIds] = useState<string[]>([]);
   const [isReminderSMSOpen, setIsReminderSMSOpen] = useState(false);
   const [reminderSMSText, setReminderSMSText] = useState('');
   const [isReminderWhatsAppOpen, setIsReminderWhatsAppOpen] = useState(false);
+  const [waCariModal, setWaCariModal] = useState<{
+    customer: Customer;
+    initialMessage: string;
+  } | null>(null);
 
   const reminderCustomers = React.useMemo(() => {
     if (!customers) return [];
@@ -216,83 +224,75 @@ export const Cariler: React.FC = () => {
   };
 
   const printPaymentReceipt = (tx: CustomerTransaction, customer: any) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    
     const isTahsilat = tx.type === 'Tahsilat';
     const title = isTahsilat ? 'TAHSİLAT MAKBUZU' : 'ÖDEME MAKBUZU';
-    const amountAbs = Math.abs(tx.amount).toLocaleString('tr-TR', { minimumFractionDigits: 2 });
-    
-    const html = `
-      <html>
+    const amountAbs = Math.abs(Number(tx.amount) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 });
+
+    const html = `<!DOCTYPE html>
+      <html lang="tr">
         <head>
-          <title>${title}</title>
+          <meta charset="UTF-8" />
+          <title>${escapeHtml(title)}</title>
           <style>
             @page { margin: 0; size: 80mm auto; }
-            body { 
-              font-family: 'Courier New', Courier, monospace; 
-              color: #000; 
-              width: 80mm; 
-              margin: 0; 
-              padding: 5mm; 
-              font-size: 14px;
+            body {
+              font-family: 'Courier New', Courier, monospace;
+              color: #000;
+              width: 80mm;
+              margin: 0 auto;
+              padding: 5mm;
+              font-size: 13px;
               box-sizing: border-box;
+              background: #fff;
             }
-            .header { text-align: center; border-bottom: 1px dashed #000; padding-bottom: 5px; margin-bottom: 10px; }
-            .header h1 { margin: 0; font-size: 18px; font-weight: bold; }
-            .header p { margin: 2px 0 0; font-size: 12px; }
+            .header { text-align: center; border-bottom: 1px dashed #000; padding-bottom: 6px; margin-bottom: 10px; }
+            .header h1 { margin: 0; font-size: 16px; font-weight: bold; }
+            .header p { margin: 2px 0 0; font-size: 11px; }
             .content { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
-            .row { display: flex; justify-content: space-between; border-bottom: 1px dotted #000; padding: 2px 0; font-size: 12px; }
+            .row { display: flex; justify-content: space-between; border-bottom: 1px dotted #000; padding: 2px 0; font-size: 12px; gap: 8px; }
             .label { font-weight: bold; }
-            .value { text-align: right; max-width: 60%; word-wrap: break-word; }
+            .value { text-align: right; max-width: 65%; word-wrap: break-word; }
             .amount-box { text-align: center; margin-top: 10px; padding: 10px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; }
-            .amount-box .label { font-size: 14px; margin-bottom: 5px; }
+            .amount-box .label { font-size: 13px; margin-bottom: 4px; }
             .amount-box .total { font-size: 20px; font-weight: bold; }
-            .footer { margin-top: 20px; text-align: center; font-size: 12px; }
-            .signature { margin-top: 30px; border-top: 1px dashed #000; padding-top: 5px; width: 80%; margin-left: auto; margin-right: auto; }
-            * {
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-            }
+            .footer { margin-top: 18px; text-align: center; font-size: 11px; }
+            .signature { margin-top: 28px; border-top: 1px dashed #000; padding-top: 5px; width: 80%; margin-left: auto; margin-right: auto; }
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
           </style>
         </head>
         <body>
           <div class="header">
-            <h1>${title}</h1>
-            <p>Tarih: ${new Date(tx.date).toLocaleDateString('tr-TR')}</p>
-            <p>No: ${tx.id.toUpperCase()}</p>
+            <h1>${escapeHtml(title)}</h1>
+            <p>${escapeHtml(store.settings?.companyName || '')}</p>
+            <p>Tarih: ${escapeHtml(new Date(tx.date).toLocaleDateString('tr-TR'))}</p>
+            <p>No: ${escapeHtml(String(tx.id || '').toUpperCase())}</p>
           </div>
           <div class="content">
             <div class="row">
               <span class="label">Cari:</span>
-              <span class="value">${customer.companyName || customer.name}</span>
+              <span class="value">${escapeHtml(customer?.companyName || customer?.name || '-')}</span>
             </div>
             <div class="row">
               <span class="label">Açıklama:</span>
-              <span class="value">${tx.description || '-'}</span>
+              <span class="value">${escapeHtml(tx.description || '-')}</span>
             </div>
             <div class="row">
               <span class="label">İşlem:</span>
-              <span class="value">${tx.type}</span>
+              <span class="value">${escapeHtml(tx.type)}</span>
             </div>
           </div>
           <div class="amount-box">
             <div class="label">İşlem Tutarı</div>
-            <div class="total">${amountAbs} ₺</div>
+            <div class="total">${escapeHtml(amountAbs)} ₺</div>
           </div>
           <div class="footer">
             <p>Bizi tercih ettiğiniz için teşekkür ederiz.</p>
             <div class="signature">Yetkili İmza</div>
           </div>
-          <script>
-            setTimeout(() => { window.print(); window.close(); }, 500);
-          </script>
         </body>
-      </html>
-    `;
-    
-    printWindow.document.write(html);
-    printWindow.document.close();
+      </html>`;
+
+    printHtmlDocument(html);
   };
 
     const handleSaveInstallmentPlan = (e: React.FormEvent) => {
@@ -766,26 +766,290 @@ export const Cariler: React.FC = () => {
   };
 
   const [printEkstreModalOpen, setPrintEkstreModalOpen] = useState(false);
+  const [printListModalOpen, setPrintListModalOpen] = useState(false);
+  const [printListOnlySelected, setPrintListOnlySelected] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
-  const printCustomerHistory = (customer: Customer) => {
+  const printCustomerHistory = (_customer: Customer) => {
     setPrintEkstreModalOpen(true);
   };
+
+  const buildCariListBodyHtml = (list: Customer[]) => {
+    const accent = store.settings?.invoiceTemplate_color || '#065f46';
+    const companyName = store.settings?.companyName || store.settings?.printer_header_text || 'Esila Ticari';
+    const tabTitle =
+      activeTab === 'Satıcı'
+        ? 'Tedarikçiler (Satıcı)'
+        : activeTab === 'Alıcı'
+          ? 'Müşteriler (Alıcı)'
+          : 'Tüm Cariler';
+    const totalReceivable = list.reduce((sum, c) => sum + (Number(c.balance) > 0 ? Number(c.balance) : 0), 0);
+    const totalPayable = list.reduce((sum, c) => sum + (Number(c.balance) < 0 ? Math.abs(Number(c.balance)) : 0), 0);
+    const netBalance = list.reduce((sum, c) => sum + (Number(c.balance) || 0), 0);
+
+    const rowsHtml =
+      list.length === 0
+        ? `<tr><td colspan="7" style="padding: 18px; text-align: center; color: #6b7280; border: 1px solid #e5e7eb;">Listelenecek cari hesap kaydı bulunamadı.</td></tr>`
+        : list
+            .map((c, idx) => {
+              const bal = Number(c.balance) || 0;
+              const balColor = bal > 0 ? '#047857' : bal < 0 ? '#b91c1c' : '#374151';
+              const location = c.city ? `${c.city}${c.district ? ` / ${c.district}` : ''}` : c.address || '-';
+              const contact = [c.phone, c.email].filter(Boolean).map(escapeHtml).join('<br/>') || '-';
+              return `
+                <tr style="background: ${idx % 2 === 1 ? '#f9fafb' : '#ffffff'};">
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb; text-align: center; color: #6b7280;">${idx + 1}</td>
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb;">${escapeHtml(c.customerType || '-')}</td>
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb;">
+                    <div style="font-weight: 600; color: #111827;">${escapeHtml(c.companyName || c.name || '-')}</div>
+                    ${c.companyName && c.name ? `<div style="font-size: 10px; color: #6b7280;">${escapeHtml(c.name)}</div>` : ''}
+                  </td>
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb; font-family: monospace; font-size: 11px;">${escapeHtml(c.taxNumber || '-')}</td>
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb; font-size: 11px;">${contact}</td>
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb; font-size: 11px;">${escapeHtml(location)}</td>
+                  <td style="padding: 7px 8px; border: 1px solid #e5e7eb; text-align: right; font-weight: 700; color: ${balColor}; white-space: nowrap;">
+                    ${escapeHtml(bal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺
+                  </td>
+                </tr>
+              `;
+            })
+            .join('');
+
+    return `
+      <div style="padding: 24px; background: #ffffff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid ${escapeHtml(accent)}; padding-bottom: 14px; margin-bottom: 16px;">
+          <div>
+            <h1 style="margin: 0; font-size: 22px; font-weight: 800; color: ${escapeHtml(accent)};">CARİ HESAPLAR LİSTESİ</h1>
+            <div style="margin-top: 4px; font-size: 12px; color: #4b5563;">Kategori: <strong>${escapeHtml(tabTitle)}</strong>${searchTerm ? ` • Arama: "${escapeHtml(searchTerm)}"` : ''}</div>
+            <div style="margin-top: 2px; font-size: 11px; color: #6b7280;">Çıktı Tarihi: ${escapeHtml(new Date().toLocaleString('tr-TR'))}</div>
+          </div>
+          <div style="text-align: right;">
+            ${store.settings?.companyLogo ? `<img src="${escapeHtml(store.settings.companyLogo)}" alt="Logo" style="max-height: 48px; max-width: 160px; object-fit: contain; margin-bottom: 4px;" />` : ''}
+            <div style="font-size: 14px; font-weight: 700; color: #111827;">${escapeHtml(companyName)}</div>
+            ${store.settings?.taxNumber ? `<div style="font-size: 11px; color: #6b7280;">VKN: ${escapeHtml(store.settings.taxNumber)}</div>` : ''}
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 10px; margin-bottom: 16px;">
+          <div style="flex: 1; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb;">
+            <div style="font-size: 10px; text-transform: uppercase; color: #6b7280; font-weight: 600;">Toplam Cari</div>
+            <div style="font-size: 17px; font-weight: 700; color: #111827; margin-top: 2px;">${list.length}</div>
+          </div>
+          <div style="flex: 1; padding: 10px 12px; border: 1px solid #a7f3d0; border-radius: 8px; background: #ecfdf5;">
+            <div style="font-size: 10px; text-transform: uppercase; color: #065f46; font-weight: 600;">Toplam Alacak (Borçlu Cariler)</div>
+            <div style="font-size: 17px; font-weight: 700; color: #047857; margin-top: 2px;">${escapeHtml(totalReceivable.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺</div>
+          </div>
+          <div style="flex: 1; padding: 10px 12px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2;">
+            <div style="font-size: 10px; text-transform: uppercase; color: #991b1b; font-weight: 600;">Toplam Borç (Alacaklı Cariler)</div>
+            <div style="font-size: 17px; font-weight: 700; color: #b91c1c; margin-top: 2px;">${escapeHtml(totalPayable.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺</div>
+          </div>
+          <div style="flex: 1; padding: 10px 12px; border: 1px solid #bfdbfe; border-radius: 8px; background: #eff6ff;">
+            <div style="font-size: 10px; text-transform: uppercase; color: #1e40af; font-weight: 600;">Net Bakiye</div>
+            <div style="font-size: 17px; font-weight: 700; color: ${netBalance >= 0 ? '#1d4ed8' : '#b91c1c'}; margin-top: 2px;">${escapeHtml(netBalance.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺</div>
+          </div>
+        </div>
+
+        <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
+          <thead>
+            <tr style="background: ${escapeHtml(accent)}; color: #ffffff;">
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: center; width: 38px;">#</th>
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: left; width: 65px;">Tür</th>
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: left;">Cari Adı / Ünvan</th>
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: left; width: 105px;">VKN / TCKN</th>
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: left; width: 175px;">İletişim</th>
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: left; width: 130px;">İl / İlçe</th>
+              <th style="padding: 8px; border: 1px solid ${escapeHtml(accent)}; text-align: right; width: 115px;">Bakiye</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+          <tfoot>
+            <tr style="background: #f3f4f6; font-weight: 700;">
+              <td colspan="6" style="padding: 9px 10px; border: 1px solid #d1d5db; text-align: right;">GENEL NET BAKİYE (${list.length} Cari):</td>
+              <td style="padding: 9px 10px; border: 1px solid #d1d5db; text-align: right; color: ${netBalance >= 0 ? '#047857' : '#b91c1c'}; white-space: nowrap;">
+                ${escapeHtml(netBalance.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    `;
+  };
+
+  const getPrintableCustomerList = () => {
+    if (printListOnlySelected && selectedCustomerIds.length > 0) {
+      return filteredCustomers.filter((c) => selectedCustomerIds.includes(c.id));
+    }
+    return filteredCustomers;
+  };
+
+  const handlePrintCariList = async () => {
+    const list = getPrintableCustomerList();
+    if (list.length === 0) {
+      toast.error('Yazdırılacak cari hesap bulunamadı.');
+      return;
+    }
+    const bodyHtml = buildCariListBodyHtml(list);
+    await printHtmlDocument(wrapPrintableHtml('Cari Hesaplar Listesi', bodyHtml, 'landscape'));
+  };
+
+  const handleDownloadCariListPDF = async () => {
+    const list = getPrintableCustomerList();
+    if (list.length === 0) {
+      toast.error('PDF oluşturulacak cari hesap bulunamadı.');
+      return;
+    }
+    setIsExportingPdf(true);
+    const toastId = toast.loading('Cari Hesaplar PDF hazırlanıyor...');
+    try {
+      const bodyHtml = buildCariListBodyHtml(list);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      await downloadHtmlAsPdf(bodyHtml, `Cari_Hesaplar_${dateStr}.pdf`, 'landscape');
+      toast.success('PDF başarıyla indirildi.', { id: toastId });
+    } catch (err) {
+      console.error(err);
+      toast.error('PDF oluşturulurken hata oluştu.', { id: toastId });
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const buildEkstreBodyHtml = (customer: Customer, txList: CustomerTransaction[]) => {
+    const accent = store.settings?.invoiceTemplate_color || '#1f2937';
+    const companyName = store.settings?.companyName || store.settings?.printer_header_text || 'Esila Ticari';
+    const totalDebit = txList
+      .filter((tx) => tx.type === 'Satış' || tx.type === 'Alış' || tx.type === 'Borçlandırma' || tx.type === 'Devir')
+      .reduce((s, tx) => s + Math.abs(Number(tx.amount) || 0), 0);
+    const totalCredit = txList
+      .filter((tx) => tx.type === 'Tahsilat' || tx.type === 'Ödeme')
+      .reduce((s, tx) => s + Math.abs(Number(tx.amount) || 0), 0);
+
+    const filterNote =
+      historyDateStart || historyDateEnd || historyTypeFilter !== 'all'
+        ? `Filtre: ${historyDateStart || '...'} - ${historyDateEnd || '...'}${historyTypeFilter !== 'all' ? ` • İşlem: ${historyTypeFilter}` : ''}`
+        : '';
+
+    const rowsHtml =
+      txList.length === 0
+        ? `<tr><td colspan="4" style="padding: 18px; text-align: center; color: #6b7280; border: 1px solid #e5e7eb;">Kayıtlı hesap hareketi bulunmuyor.</td></tr>`
+        : txList
+            .map((tx, idx) => {
+              const isDebit = tx.type === 'Satış' || tx.type === 'Alış' || tx.type === 'Borçlandırma';
+              const amtColor = isDebit ? '#b91c1c' : '#047857';
+              return `
+                <tr style="background: ${idx % 2 === 1 ? '#f9fafb' : '#ffffff'};">
+                  <td style="padding: 8px 10px; border: 1px solid #e5e7eb; white-space: nowrap; color: #374151;">${escapeHtml(new Date(tx.date).toLocaleDateString('tr-TR'))}</td>
+                  <td style="padding: 8px 10px; border: 1px solid #e5e7eb; font-weight: 600; color: ${amtColor};">${escapeHtml(tx.type)}</td>
+                  <td style="padding: 8px 10px; border: 1px solid #e5e7eb; color: #1f2937;">${escapeHtml(tx.description || '-')}</td>
+                  <td style="padding: 8px 10px; border: 1px solid #e5e7eb; text-align: right; font-weight: 700; color: ${amtColor}; white-space: nowrap;">
+                    ${escapeHtml((Number(tx.amount) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺
+                  </td>
+                </tr>
+              `;
+            })
+            .join('');
+
+    const bal = Number(customer.balance) || 0;
+    return `
+      <div style="padding: 28px; background: #ffffff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid ${escapeHtml(accent)}; padding-bottom: 16px; margin-bottom: 20px;">
+          <div>
+            <h1 style="margin: 0; font-size: 24px; font-weight: 800; color: ${escapeHtml(accent)};">CARİ HESAP EKSTRESİ</h1>
+            <div style="margin-top: 6px; font-size: 16px; font-weight: 700; color: #111827;">${escapeHtml(customer.companyName || customer.name)}</div>
+            <div style="margin-top: 2px; font-size: 12px; color: #4b5563;">Vergi D. / No: ${escapeHtml(customer.taxOffice || '-')} / ${escapeHtml(customer.taxNumber || '-')}</div>
+            <div style="margin-top: 4px; font-size: 11px; color: #6b7280;">Çıktı Tarihi: ${escapeHtml(new Date().toLocaleString('tr-TR'))}</div>
+            ${filterNote ? `<div style="margin-top: 2px; font-size: 11px; color: #4b5563;">${escapeHtml(filterNote)}</div>` : ''}
+          </div>
+          <div style="text-align: right;">
+            ${store.settings?.companyLogo ? `<img src="${escapeHtml(store.settings.companyLogo)}" alt="Logo" style="max-height: 56px; max-width: 170px; object-fit: contain; margin-bottom: 6px;" />` : ''}
+            <div style="font-size: 15px; font-weight: 700; color: ${escapeHtml(accent)};">${escapeHtml(companyName)}</div>
+            ${store.settings?.phone ? `<div style="font-size: 11px; color: #6b7280;">Tel: ${escapeHtml(store.settings.phone)}</div>` : ''}
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 14px; margin-bottom: 20px;">
+          <div style="flex: 1; padding: 12px 14px; border: 1px solid #d1d5db; border-radius: 8px; background: #f9fafb;">
+            <div style="font-size: 11px; font-weight: 600; color: #6b7280;">Müşteri / Firma Yetkilisi</div>
+            <div style="font-size: 15px; font-weight: 700; color: #111827; margin-top: 3px;">${escapeHtml(customer.name || '-')}</div>
+            <div style="font-size: 12px; color: #4b5563; margin-top: 2px;">${escapeHtml(customer.phone || '')}${customer.email ? ` • ${escapeHtml(customer.email)}` : ''}</div>
+          </div>
+          <div style="flex: 1; padding: 12px 14px; border: 1px solid #bfdbfe; border-radius: 8px; background: #eff6ff;">
+            <div style="font-size: 11px; font-weight: 700; color: #1e40af;">Güncel Bakiye</div>
+            <div style="font-size: 20px; font-weight: 800; color: ${bal >= 0 ? '#047857' : '#b91c1c'}; margin-top: 2px;">
+              ${escapeHtml(bal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))} ₺
+            </div>
+            <div style="font-size: 11px; color: #1d4ed8; margin-top: 2px;">
+              ${bal >= 0 ? 'Müşteri Borçludur' : 'Firmamız Borçludur (Fazla Tahsilat)'}
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-bottom: 8px; font-size: 14px; font-weight: 700; color: ${escapeHtml(accent)};">Hesap Hareketleri (${txList.length} kayıt)</div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
+          <thead>
+            <tr style="background: ${escapeHtml(accent)}; color: #ffffff;">
+              <th style="padding: 9px 10px; border: 1px solid ${escapeHtml(accent)}; text-align: left; width: 100px;">Tarih</th>
+              <th style="padding: 9px 10px; border: 1px solid ${escapeHtml(accent)}; text-align: left; width: 110px;">İşlem Tipi</th>
+              <th style="padding: 9px 10px; border: 1px solid ${escapeHtml(accent)}; text-align: left;">Açıklama</th>
+              <th style="padding: 9px 10px; border: 1px solid ${escapeHtml(accent)}; text-align: right; width: 125px;">Tutar</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+          <tfoot>
+            <tr style="background: #f3f4f6; font-weight: 700;">
+              <td colspan="3" style="padding: 9px 10px; border: 1px solid #d1d5db; text-align: right;">Toplam Borçlandırma / Tahsilat Özeti:</td>
+              <td style="padding: 9px 10px; border: 1px solid #d1d5db; text-align: right; white-space: nowrap;">
+                +${escapeHtml(totalDebit.toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} / -${escapeHtml(totalCredit.toLocaleString('tr-TR', { minimumFractionDigits: 2 }))} ₺
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+
+        <div style="display: flex; justify-content: space-between; margin-top: 48px; padding: 0 24px;">
+          <div style="text-align: center;">
+            <div style="width: 180px; border-top: 1px solid #374151; margin-bottom: 6px;"></div>
+            <div style="font-size: 12px; color: #374151;">Müşteri Kaşe / İmza</div>
+          </div>
+          <div style="text-align: center;">
+            <div style="width: 180px; border-top: 1px solid #374151; margin-bottom: 6px;"></div>
+            <div style="font-size: 12px; color: #374151;">Firma Yetkilisi İmza</div>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  const handlePrintEkstre = async () => {
+    if (!selectedCustomerForHistory) return;
+    const bodyHtml = buildEkstreBodyHtml(selectedCustomerForHistory, customerHistoryTransactions);
+    await printHtmlDocument(
+      wrapPrintableHtml(
+        `Cari Ekstre - ${selectedCustomerForHistory.companyName || selectedCustomerForHistory.name}`,
+        bodyHtml,
+        'portrait'
+      )
+    );
+  };
+
   const downloadEkstrePDF = async () => {
-    const printElement = document.getElementById('ekstre-print-content');
-    if (!printElement || !selectedCustomerForHistory) return;
+    if (!selectedCustomerForHistory) return;
+    setIsExportingPdf(true);
     const toastId = toast.loading("PDF hazırlanıyor...");
     try {
-      const canvas = await html2canvas(printElement, { scale: 2, useCORS: true, logging: false });
-      const imgData = canvas.toDataURL('image/jpeg', 1.0);
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-      pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight);
-      pdf.save(`Cari_Ekstre_${selectedCustomerForHistory.name.replace(/\s+/g, '_')}.pdf`);
+      const bodyHtml = buildEkstreBodyHtml(selectedCustomerForHistory, customerHistoryTransactions);
+      const safeName = (selectedCustomerForHistory.companyName || selectedCustomerForHistory.name || 'Cari')
+        .replace(/[^a-zA-Z0-9ğüşöçıİĞÜŞÖÇ_-]+/g, '_')
+        .slice(0, 60);
+      await downloadHtmlAsPdf(bodyHtml, `Cari_Ekstre_${safeName}.pdf`, 'portrait');
       toast.success("PDF başarıyla indirildi.", { id: toastId });
     } catch (err) {
       console.error(err);
       toast.error("PDF oluşturulurken hata oluştu.", { id: toastId });
+    } finally {
+      setIsExportingPdf(false);
     }
   };
 
@@ -1103,24 +1367,42 @@ export const Cariler: React.FC = () => {
     }
   };
 
-  const filteredCustomers = customers.filter(c => {
-    // Filter by type
-    if (c.type !== activeTab) {
-      return false;
-    }
+  const roleLower = String(currentUser?.role || '').trim().toLowerCase();
+  const isAdminRole =
+    !currentUser ||
+    roleLower === 'admin' ||
+    roleLower === 'yönetici' ||
+    roleLower === 'superadmin' ||
+    roleLower === 'süper admin';
 
-    // Kendi carilerini görebilsin (Yetki kontrolü)
-    if (currentUser?.role !== 'Admin') {
-      if (c.assignedUser !== currentUser?.id) {
+  const visibleCustomersByRole = (customers || []).filter((c) => {
+    if (!isAdminRole) {
+      if (c.assignedUser && String(c.assignedUser) !== String(currentUser?.id)) {
         return false;
       }
     }
+    return true;
+  });
 
-    const searchStr = searchTerm.toLowerCase();
-    const matchName = c.name?.toLowerCase().includes(searchStr);
-    const matchTitle = c.companyName?.toLowerCase().includes(searchStr);
-    const matchEmail = c.email?.toLowerCase().includes(searchStr);
-    return matchName || matchTitle || matchEmail;
+  const aliciCount = visibleCustomersByRole.filter((c) => (c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı') === 'Alıcı').length;
+  const saticiCount = visibleCustomersByRole.filter((c) => (c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı') === 'Satıcı').length;
+
+  const filteredCustomers = visibleCustomersByRole.filter(c => {
+    // Filter by normalized type unless viewing Tümü
+    const normalizedType = c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı';
+    if (activeTab !== 'Tümü' && activeTab !== 'CRM' && normalizedType !== activeTab) {
+      return false;
+    }
+
+    const searchStr = searchTerm.trim().toLowerCase();
+    if (!searchStr) return true;
+    const matchName = String(c.name || '').toLowerCase().includes(searchStr);
+    const matchTitle = String(c.companyName || '').toLowerCase().includes(searchStr);
+    const matchEmail = String(c.email || '').toLowerCase().includes(searchStr);
+    const matchPhone = String(c.phone || '').toLowerCase().includes(searchStr);
+    const matchTax = String(c.taxNumber || '').toLowerCase().includes(searchStr);
+    const matchId = String(c.id || '').toLowerCase().includes(searchStr);
+    return matchName || matchTitle || matchEmail || matchPhone || matchTax || matchId;
   }).reverse(); // Sort newest first based on insertion order
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -1132,7 +1414,7 @@ export const Cariler: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm]);
+  }, [searchTerm, activeTab]);
 
   useEffect(() => {
     const handleOpenNewCari = () => {
@@ -1140,17 +1422,24 @@ export const Cariler: React.FC = () => {
     };
     window.addEventListener('open-new-cari', handleOpenNewCari);
     return () => window.removeEventListener('open-new-cari', handleOpenNewCari);
-  }, [store.settings]);
+  }, [store.settings, activeTab]);
 
   const handleAddNew = () => {
     const nextId = `${store.settings.prefix_customer || 'CAR'}-${store.settings.next_customer_id || 1001}-${Math.random().toString(36).substr(2, 3).toUpperCase()}`;
-    setFormData({ ...INITIAL_FORM, id: nextId });
+    const defaultType: 'Alıcı' | 'Satıcı' = activeTab === 'Satıcı' ? 'Satıcı' : 'Alıcı';
+    setFormData({ ...INITIAL_FORM, id: nextId, type: defaultType });
     setIsEditing(false);
     setIsModalOpen(true);
   };
 
   const handleEdit = (customer: Customer) => {
-    setFormData({ ...customer });
+    setFormData({
+      ...INITIAL_FORM,
+      ...customer,
+      type: customer.type === 'Satıcı' ? 'Satıcı' : 'Alıcı',
+      customerType: customer.customerType === 'Tüzel' ? 'Tüzel' : 'Şahıs',
+      status: customer.status === 'Pasif' ? 'Pasif' : 'Aktif',
+    });
     setIsEditing(true);
     setIsModalOpen(true);
   };
@@ -1173,15 +1462,33 @@ export const Cariler: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    const normalizedCustomer: Customer = {
+      ...formData,
+      type: formData.type === 'Satıcı' ? 'Satıcı' : 'Alıcı',
+      customerType: formData.customerType === 'Tüzel' ? 'Tüzel' : 'Şahıs',
+      status: formData.status === 'Pasif' ? 'Pasif' : 'Aktif',
+      balance: Number(formData.balance) || 0,
+    };
+
     if (isEditing) {
-      setCustomers((prev: any) => (prev || []).map(c => c.id === formData.id ? formData : c));
+      setCustomers((prev: any) => (prev || []).map((c: any) => String(c.id) === String(normalizedCustomer.id) ? normalizedCustomer : c));
+      toast.success('Cari başarıyla güncellendi.');
     } else {
-      const newCustomer = { ...formData, assignedUser: formData.assignedUser || currentUser?.id };
+      const newCustomer = {
+        ...normalizedCustomer,
+        id: normalizedCustomer.id || `CAR-${Date.now()}-${Math.random().toString(36).substr(2, 3).toUpperCase()}`,
+        assignedUser: normalizedCustomer.assignedUser || currentUser?.id,
+      };
       setCustomers((prev: any) => [...(prev || []), newCustomer]);
       store.setSettings({
         ...store.settings,
         next_customer_id: (store.settings.next_customer_id || 1001) + 1
       });
+      toast.success('Yeni cari başarıyla kaydedildi.');
+    }
+
+    if (activeTab !== 'Tümü' && activeTab !== 'CRM' && normalizedCustomer.type !== activeTab) {
+      setActiveTab(normalizedCustomer.type);
     }
     setIsModalOpen(false);
   };
@@ -1224,7 +1531,8 @@ export const Cariler: React.FC = () => {
         <div className="flex flex-wrap gap-2">
           <button 
             onClick={() => {
-              setTimeout(() => window.print(), 100);
+              setPrintListOnlySelected(selectedCustomerIds.length > 0);
+              setPrintListModalOpen(true);
             }}
             className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg transition-colors font-medium flex items-center gap-2 print:hidden"
             title="Yazdır / PDF"
@@ -1245,11 +1553,24 @@ export const Cariler: React.FC = () => {
               </button>
               <div className="absolute right-0 mt-2 w-72 bg-white border border-gray-100 rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all flex flex-col overflow-hidden">
                 <button 
-                  onClick={() => setIsBulkWhatsAppOpen(true)}
-                  className="px-4 py-3 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-b text-gray-700"
+                  onClick={() => {
+                    setBulkWhatsAppMode('ekstre');
+                    setIsBulkWhatsAppOpen(true);
+                  }}
+                  className="px-4 py-3 text-left text-sm hover:bg-emerald-50 flex items-center gap-2 border-b text-gray-700 font-medium"
+                >
+                  <FileText size={16} className="text-emerald-600" />
+                  Toplu WhatsApp Cari Ekstresi
+                </button>
+                <button 
+                  onClick={() => {
+                    setBulkWhatsAppMode('hatirlatma');
+                    setIsBulkWhatsAppOpen(true);
+                  }}
+                  className="px-4 py-3 text-left text-sm hover:bg-emerald-50 flex items-center gap-2 border-b text-gray-700 font-medium"
                 >
                   <MessageCircle size={16} className="text-green-600" />
-                  Toplu WhatsApp Mesajı
+                  Toplu WhatsApp Borç Hatırlatması
                 </button>
                 <button 
                   onClick={() => setIsBulkSMSOpen(true)}
@@ -1305,18 +1626,24 @@ export const Cariler: React.FC = () => {
       {activeView === 'liste' && (
       <div className="space-y-6 animate-in fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-gray-200">
-        <div className="flex space-x-1">
+        <div className="flex flex-wrap space-x-1">
+          <button
+            onClick={() => setActiveTab('Tümü')}
+            className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'Tümü' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+          >
+            Tümü ({visibleCustomersByRole.length})
+          </button>
           <button
             onClick={() => setActiveTab('Alıcı')}
             className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'Alıcı' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
           >
-            Müşteriler (Alıcı)
+            Müşteriler (Alıcı) ({aliciCount})
           </button>
           <button
             onClick={() => setActiveTab('Satıcı')}
             className={`px-4 py-2.5 text-sm font-medium transition-colors border-b-2 ${activeTab === 'Satıcı' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
           >
-            Tedarikçiler (Satıcı)
+            Tedarikçiler (Satıcı) ({saticiCount})
           </button>
           <button
             onClick={() => setActiveTab('CRM')}
@@ -1358,18 +1685,105 @@ export const Cariler: React.FC = () => {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button 
                onClick={() => {
                  const debtors = filteredCustomers.filter(c => c.balance > 0).map(c => c.id);
+                 if (debtors.length === 0) {
+                   toast.error('Listede borçlu cari bulunamadı.');
+                   return;
+                 }
                  setSelectedCustomerIds(debtors);
                }}
-               className="text-sm px-4 py-2 bg-red-50 text-red-600 hover:bg-red-100 font-medium rounded-lg transition-colors border border-red-200"
+               className="text-sm px-3.5 py-2 bg-red-50 text-red-700 hover:bg-red-100 font-medium rounded-lg transition-colors border border-red-200 whitespace-nowrap tabular-nums"
             >
-               Tüm Borçlu Carileri Seç ({filteredCustomers.filter(c => c.balance > 0).length})
+               Borçlu Carileri Seç ({filteredCustomers.filter(c => c.balance > 0).length})
+            </button>
+            <button
+              onClick={() => {
+                const withPhone = filteredCustomers
+                  .filter((c) => Boolean(normalizePhoneClient(c.phone || '')))
+                  .map((c) => c.id);
+                if (withPhone.length === 0) {
+                  toast.error('Listede telefon numarası kayıtlı cari bulunamadı.');
+                  return;
+                }
+                setSelectedCustomerIds(withPhone);
+              }}
+              className="text-sm px-3.5 py-2 bg-slate-50 text-slate-700 hover:bg-slate-100 font-medium rounded-lg transition-colors border border-slate-200 whitespace-nowrap tabular-nums"
+            >
+              Telefonlu Tümünü Seç ({filteredCustomers.filter((c) => Boolean(normalizePhoneClient(c.phone || ''))).length})
             </button>
           </div>
         </div>
+
+        {/* Multi-Select One-Click Bulk WhatsApp Action Bar */}
+        {selectedCustomerIds.length > 0 && (() => {
+          const selectedList = selectedCustomerIds
+            .map((id) => customers.find((x) => x.id === id))
+            .filter((c): c is Customer => Boolean(c));
+          const validPhoneCount = selectedList.filter((c) => Boolean(normalizePhoneClient(c.phone || ''))).length;
+          const totalSelectedBalance = selectedList.reduce((acc, c) => acc + (Number(c.balance) || 0), 0);
+          return (
+            <div className="px-4 py-3 bg-emerald-50/80 border-b border-emerald-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-700 tabular-nums">
+                <span className="font-semibold text-emerald-900">
+                  {selectedList.length} cari seçildi
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-600">
+                  {validPhoneCount} WhatsApp numarası hazır
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-600">
+                  Toplam Bakiye:{' '}
+                  <strong className="font-semibold text-slate-900">
+                    {totalSelectedBalance.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCustomerIds([])}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-800 underline ml-1"
+                >
+                  Seçimi Temizle
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (validPhoneCount === 0) {
+                      toast.error('Seçili carilerin geçerli WhatsApp telefon numarası bulunmuyor.');
+                      return;
+                    }
+                    setBulkWhatsAppMode('ekstre');
+                    setIsBulkWhatsAppOpen(true);
+                  }}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg flex items-center gap-2 transition-colors shadow-sm whitespace-nowrap"
+                >
+                  <FileText size={16} />
+                  <span>WhatsApp Cari Ekstresi Gönder ({validPhoneCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (validPhoneCount === 0) {
+                      toast.error('Seçili carilerin geçerli WhatsApp telefon numarası bulunmuyor.');
+                      return;
+                    }
+                    setBulkWhatsAppMode('hatirlatma');
+                    setIsBulkWhatsAppOpen(true);
+                  }}
+                  className="px-3.5 py-2 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-sm font-semibold rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle size={16} className="text-emerald-600" />
+                  <span>WhatsApp Borç Hatırlatması ({validPhoneCount})</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left">
@@ -1379,12 +1793,16 @@ export const Cariler: React.FC = () => {
                   <input 
                     type="checkbox" 
                     className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500 border-gray-300"
-                    checked={paginatedCustomers.length > 0 && selectedCustomerIds.length === paginatedCustomers.length}
+                    checked={
+                      paginatedCustomers.length > 0 &&
+                      paginatedCustomers.every((c) => selectedCustomerIds.includes(c.id))
+                    }
                     onChange={(e) => {
+                      const pageIds = paginatedCustomers.map((c) => c.id);
                       if (e.target.checked) {
-                        setSelectedCustomerIds(paginatedCustomers.map(c => c.id));
+                        setSelectedCustomerIds((prev) => Array.from(new Set([...prev, ...pageIds])));
                       } else {
-                        setSelectedCustomerIds([]);
+                        setSelectedCustomerIds((prev) => prev.filter((id) => !pageIds.includes(id)));
                       }
                     }}
                   />
@@ -1446,16 +1864,25 @@ export const Cariler: React.FC = () => {
                       <div className="flex items-center gap-2 text-sm text-gray-600">
                         <Phone size={14} className="text-emerald-500" /> {customer.phone}
                         {customer.phone && (
-                          <a 
-                            href={`https://wa.me/${customer.phone.replace(/[^0-9]/g, '')}`} 
-                            target="_blank" 
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setWaCariModal({
+                                customer,
+                                initialMessage: buildCariWhatsAppMessage({
+                                  customerName: customer.companyName || customer.name,
+                                  balance: Number(customer.balance) || 0,
+                                  companyName: store.settings?.companyName || 'Esila Ticari',
+                                  mode: 'bakiye'
+                                })
+                              });
+                            }}
                             className="bg-green-100 hover:bg-green-200 text-green-700 p-1 rounded-full transition-colors ml-1"
-                            title="WhatsApp'tan Mesaj Gönder"
-                            onClick={(e) => e.stopPropagation()}
+                            title="WhatsApp Business ile Mesaj Gönder"
                           >
                             <MessageCircle size={12} />
-                          </a>
+                          </button>
                         )}
                       </div>
                     </td>
@@ -1508,6 +1935,13 @@ export const Cariler: React.FC = () => {
                           className="p-2 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-emerald-600 transition-colors"
                         >
                           <CreditCard size={18} />
+                        </button>
+                        <button 
+                          title="PayTR Ödeme Linki Gönder / Sanal POS"
+                          onClick={() => setPaytrCustomerModal(customer)}
+                          className="p-2 bg-indigo-50 hover:bg-indigo-100 rounded-lg text-indigo-600 transition-colors"
+                        >
+                          <Link2 size={18} />
                         </button>
                         <button 
                           title="Manuel Borçlandır"
@@ -2044,8 +2478,15 @@ export const Cariler: React.FC = () => {
                     <div className="absolute right-0 mt-1 w-56 bg-white border border-gray-100 rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10 flex flex-col overflow-hidden">
                       <button 
                         onClick={() => {
-                          const text = `Sayın ${selectedCustomerForHistory.companyName || selectedCustomerForHistory.name}, güncel bakiye durumunuz: *${(selectedCustomerForHistory.balance || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL* (${selectedCustomerForHistory.balance > 0 ? 'Borçlu' : 'Alacaklı'}). Detaylı bilgi için bizimle iletişime geçebilirsiniz. İyi çalışmalar dileriz. - ${store.settings?.companyName || 'Şirket'}`;
-                          window.open(`https://wa.me/${selectedCustomerForHistory.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+                          setWaCariModal({
+                            customer: selectedCustomerForHistory,
+                            initialMessage: buildCariWhatsAppMessage({
+                              customerName: selectedCustomerForHistory.companyName || selectedCustomerForHistory.name,
+                              balance: Number(selectedCustomerForHistory.balance) || 0,
+                              companyName: store.settings?.companyName || 'Esila Ticari',
+                              mode: 'hatirlatma'
+                            })
+                          });
                         }}
                         className="px-4 py-3 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-b"
                       >
@@ -2054,8 +2495,11 @@ export const Cariler: React.FC = () => {
                       </button>
                       <button 
                         onClick={() => {
-                          const text = `Sayın ${selectedCustomerForHistory.companyName || selectedCustomerForHistory.name} yetkilisi, güncel kayıtlarımıza göre ${new Date().toLocaleDateString('tr-TR')} tarihi itibariyle bakiyemiz *${(selectedCustomerForHistory.balance || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL* tutarında mutabıktır. Teyit etmenizi rica ederiz. Saygılarımızla, ${store.settings?.companyName || 'Şirket'}`;
-                          window.open(`https://wa.me/${selectedCustomerForHistory.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+                          const text = `Sayın ${selectedCustomerForHistory.companyName || selectedCustomerForHistory.name} yetkilisi, güncel kayıtlarımıza göre ${new Date().toLocaleDateString('tr-TR')} tarihi itibarıyla bakiyemiz *${Math.abs(Number(selectedCustomerForHistory.balance) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL* (${(selectedCustomerForHistory.balance || 0) >= 0 ? 'Borç' : 'Alacak'}) tutarında mutabıktır. Teyit etmenizi rica ederiz. Saygılarımızla, ${store.settings?.companyName || 'Esila Ticari'}`;
+                          setWaCariModal({
+                            customer: selectedCustomerForHistory,
+                            initialMessage: text
+                          });
                         }}
                         className="px-4 py-3 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-b"
                       >
@@ -2064,10 +2508,13 @@ export const Cariler: React.FC = () => {
                       </button>
                       <button 
                         onClick={() => {
-                          const bankNameStr = store.settings?.bankName ? store.settings.bankName : 'xxxx Bankası';
-                          const ibanStr = store.settings?.iban ? store.settings.iban : 'TRxx xxxx xxxx xxxx xxxx xxxx xx';
-                          const text = `Merhaba, ${store.settings?.companyName || 'Şirket'} ödeme hesap bilgilerimiz aşağıdaki gibidir:\nBanka: ${bankNameStr}\nIBAN: ${ibanStr}\nAlıcı: ${store.settings?.companyName || 'Şirket'}`;
-                          window.open(`https://wa.me/${selectedCustomerForHistory.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+                          const bankNameStr = store.settings?.bankName ? store.settings.bankName : 'Belirtilmemiş';
+                          const ibanStr = store.settings?.iban ? store.settings.iban : 'Belirtilmemiş';
+                          const text = `Merhaba ${selectedCustomerForHistory.companyName || selectedCustomerForHistory.name},\n${store.settings?.companyName || 'Esila Ticari'} ödeme hesap bilgilerimiz aşağıdaki gibidir:\nBanka: ${bankNameStr}\nIBAN: ${ibanStr}\nAlıcı: ${store.settings?.companyName || 'Esila Ticari'}`;
+                          setWaCariModal({
+                            customer: selectedCustomerForHistory,
+                            initialMessage: text
+                          });
                         }}
                         className="px-4 py-3 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
                       >
@@ -2138,6 +2585,14 @@ export const Cariler: React.FC = () => {
                     </div>
                   </div>
                 )}
+                <button
+                  onClick={() => setPaytrCustomerModal(selectedCustomerForHistory)}
+                  className="h-10 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors shadow-sm"
+                  title="PayTR Ödeme Linki Oluştur ve Gönder"
+                >
+                  <Link2 size={16} />
+                  <span className="hidden sm:inline">PayTR Ödeme Linki</span>
+                </button>
                 <button onClick={() => setIsHistoryModalOpen(false)} className="h-10 w-10 flex items-center justify-center text-gray-500 hover:bg-gray-200 rounded-lg hover:text-red-500 transition-colors ml-2">
                   <X size={24} />
                 </button>
@@ -2799,15 +3254,23 @@ export const Cariler: React.FC = () => {
                 <FileText className="text-gray-400" />
                 <h3 className="text-lg font-bold text-gray-800">Cari Ekstre Yazdır (A4)</h3>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 <button 
-                  onClick={() => {
-                    setTimeout(() => window.print(), 100);
-                  }}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors font-medium flex items-center gap-2"
+                  type="button"
+                  onClick={handlePrintEkstre}
+                  className="px-4 py-2 bg-gray-800 hover:bg-gray-900 text-white rounded-lg transition-colors font-medium flex items-center gap-2"
                 >
                   <Printer size={18} />
-                  Yazdır / PDF İndir
+                  Yazdır
+                </button>
+                <button 
+                  type="button"
+                  onClick={downloadEkstrePDF}
+                  disabled={isExportingPdf}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-400 text-white rounded-lg transition-colors font-medium flex items-center gap-2"
+                >
+                  <Download size={18} />
+                  {isExportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
                 </button>
                 <button onClick={() => setPrintEkstreModalOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors p-2">
                   <X size={24} />
@@ -2990,6 +3453,139 @@ export const Cariler: React.FC = () => {
         </div>
       )}
 
+      {/* Cari Hesaplar Listesi Yazdır / PDF Önizleme Modalı */}
+      {printListModalOpen && (() => {
+        const printableList = getPrintableCustomerList();
+        const totalRec = printableList.reduce((s, c) => s + (Number(c.balance) > 0 ? Number(c.balance) : 0), 0);
+        const totalPay = printableList.reduce((s, c) => s + (Number(c.balance) < 0 ? Math.abs(Number(c.balance)) : 0), 0);
+        const netBal = printableList.reduce((s, c) => s + (Number(c.balance) || 0), 0);
+        return (
+          <div className="fixed inset-0 bg-gray-900/60 z-50 flex items-start justify-center p-4 sm:p-6 backdrop-blur-sm overflow-y-auto animate-fade-in">
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-6xl my-4 overflow-hidden">
+              <div className="p-4 border-b flex flex-wrap justify-between items-center gap-3 bg-gray-50">
+                <div className="flex items-center gap-3">
+                  <Printer className="text-emerald-600" size={22} />
+                  <div>
+                    <h3 className="text-lg font-bold text-gray-800">Cari Hesaplar Listesi — Yazdır / PDF</h3>
+                    <p className="text-xs text-gray-500">
+                      {activeTab === 'Satıcı' ? 'Tedarikçiler (Satıcı)' : 'Müşteriler (Alıcı)'} • {printableList.length} kayıt
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedCustomerIds.length > 0 && (
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-medium text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={printListOnlySelected}
+                        onChange={(e) => setPrintListOnlySelected(e.target.checked)}
+                        className="rounded text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Sadece Seçililer ({selectedCustomerIds.length})</span>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handlePrintCariList}
+                    disabled={printableList.length === 0}
+                    className="px-4 py-2 bg-gray-800 hover:bg-gray-900 disabled:bg-gray-400 text-white rounded-lg transition-colors font-medium text-sm flex items-center gap-2"
+                  >
+                    <Printer size={16} />
+                    Yazdır
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadCariListPDF}
+                    disabled={isExportingPdf || printableList.length === 0}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-400 text-white rounded-lg transition-colors font-medium text-sm flex items-center gap-2"
+                  >
+                    <Download size={16} />
+                    {isExportingPdf ? 'PDF Hazırlanıyor...' : 'PDF İndir'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintListModalOpen(false)}
+                    className="text-gray-500 hover:text-gray-700 transition-colors p-2"
+                  >
+                    <X size={22} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 max-h-[75vh] overflow-y-auto space-y-5 bg-white">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-lg border border-gray-200 bg-gray-50">
+                    <div className="text-[11px] font-semibold uppercase text-gray-500">Toplam Cari</div>
+                    <div className="text-xl font-bold text-gray-900 mt-0.5">{printableList.length}</div>
+                  </div>
+                  <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50">
+                    <div className="text-[11px] font-semibold uppercase text-emerald-700">Toplam Alacak</div>
+                    <div className="text-xl font-bold text-emerald-700 mt-0.5">{totalRec.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</div>
+                  </div>
+                  <div className="p-3 rounded-lg border border-red-200 bg-red-50">
+                    <div className="text-[11px] font-semibold uppercase text-red-700">Toplam Borç</div>
+                    <div className="text-xl font-bold text-red-700 mt-0.5">{totalPay.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</div>
+                  </div>
+                  <div className="p-3 rounded-lg border border-blue-200 bg-blue-50">
+                    <div className="text-[11px] font-semibold uppercase text-blue-700">Net Bakiye</div>
+                    <div className={`text-xl font-bold mt-0.5 ${netBal >= 0 ? 'text-blue-700' : 'text-red-700'}`}>
+                      {netBal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
+                    </div>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto border border-gray-200 rounded-lg">
+                  <table className="w-full text-sm text-left border-collapse">
+                    <thead className="bg-emerald-800 text-white text-xs uppercase">
+                      <tr>
+                        <th className="p-2.5 text-center w-10">#</th>
+                        <th className="p-2.5">Tür</th>
+                        <th className="p-2.5">Cari Adı / Ünvan</th>
+                        <th className="p-2.5">VKN / TCKN</th>
+                        <th className="p-2.5">İletişim</th>
+                        <th className="p-2.5">İl / İlçe</th>
+                        <th className="p-2.5 text-right">Bakiye</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                      {printableList.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-8 text-center text-gray-500">
+                            Yazdırılacak cari hesap bulunamadı.
+                          </td>
+                        </tr>
+                      ) : (
+                        printableList.map((c, idx) => (
+                          <tr key={c.id} className={idx % 2 === 1 ? 'bg-gray-50/70' : 'bg-white'}>
+                            <td className="p-2.5 text-center text-gray-500">{idx + 1}</td>
+                            <td className="p-2.5 text-xs text-gray-700">{c.customerType}</td>
+                            <td className="p-2.5">
+                              <div className="font-semibold text-gray-900">{c.companyName || c.name}</div>
+                              {c.companyName && c.name && <div className="text-xs text-gray-500">{c.name}</div>}
+                            </td>
+                            <td className="p-2.5 font-mono text-xs text-gray-700">{c.taxNumber || '-'}</td>
+                            <td className="p-2.5 text-xs text-gray-600">
+                              <div>{c.phone || '-'}</div>
+                              {c.email && <div className="text-gray-400">{c.email}</div>}
+                            </td>
+                            <td className="p-2.5 text-xs text-gray-600">
+                              {c.city ? `${c.city}${c.district ? ` / ${c.district}` : ''}` : c.address || '-'}
+                            </td>
+                            <td className={`p-2.5 text-right font-bold whitespace-nowrap ${Number(c.balance) > 0 ? 'text-emerald-700' : Number(c.balance) < 0 ? 'text-red-700' : 'text-gray-600'}`}>
+                              {(Number(c.balance) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Edit Transaction Modal */}
       {editingTransaction && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 animate-fade-in" style={{ zIndex: 60 }}>
@@ -3075,132 +3671,87 @@ export const Cariler: React.FC = () => {
         </div>
       )}
 
-      {/* Bulk WhatsApp Modal */}
+      {/* Bulk WhatsApp Business Modal (Cari Ekstresi / Borç Hatırlatması / Bakiye Özeti) */}
       {isBulkWhatsAppOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col">
-            <div className="p-4 border-b bg-gray-50 flex justify-between items-center rounded-t-xl">
-              <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
-                <MessageCircle className="text-green-600" />
-                Toplu WhatsApp Mesajı
-              </h3>
-              <button onClick={() => setIsBulkWhatsAppOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors">
-                <X size={24} />
-              </button>
-            </div>
-            
-            <div className="p-4 sm:p-6 space-y-4 max-h-[70vh] overflow-y-auto">
-              <p className="text-sm text-gray-600">
-                Seçilen <strong>{selectedCustomerIds.length}</strong> cariye sırayla WhatsApp mesajı gönderebilirsiniz. 
-                WhatsApp'ın spamı önleme politikaları gereği tüm kullanıcılara tek tıkla toplu mesaj gönderilemez; her biri için gönderim penceresini manuel başlatmanız gerekir.
-              </p>
-              
-              <div className="space-y-3">
-                {selectedCustomerIds.map(id => {
-                  const c = customers.find(x => x.id === id);
-                  if (!c) return null;
-                  return (
-                    <div key={id} className="flex justify-between items-center p-3 border rounded-lg hover:bg-gray-50">
-                      <div>
-                        <div className="font-medium text-gray-800">{c.companyName || c.name}</div>
-                        <div className="text-sm text-gray-500">{c.phone || 'Telefon Kayıtlı Değil'}</div>
-                        {c.balance > 0 && (
-                          <div className="text-xs text-red-600 font-semibold mt-1">
-                            Bakiye: {(c.balance || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL
-                          </div>
-                        )}
-                      </div>
-                      <button 
-                        disabled={!c.phone}
-                        onClick={() => {
-                          const text = `Sayın ${c.companyName || c.name}, güncel kayıtlarımıza göre ödenmemiş *${(c.balance || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL* bakiyeniz bulunmaktadır. Ödemelerinizi aşağıdaki hesap numaralarımıza yapabilirsiniz:\n${store.settings?.bankName ? `Banka: ${store.settings.bankName}\n` : ''}${store.settings?.iban ? `IBAN: ${store.settings.iban}` : ''}\n\nİyi çalışmalar, ${store.settings?.companyName || 'Şirket Adı'}`;
-                          window.open(`https://wa.me/${(c.phone || '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
-                        }}
-                        className={`px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-2 ${c.phone ? 'bg-green-100 text-green-700 hover:bg-green-200' : 'bg-gray-100 text-gray-400 cursor-not-allowed'}`}
-                      >
-                        <MessageCircle size={16} />
-                        Gönder
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            
-            <div className="p-4 border-t bg-gray-50 flex justify-end">
-              <button 
-                onClick={() => setIsBulkWhatsAppOpen(false)}
-                className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg transition-colors font-medium"
-              >
-                Kapat
-              </button>
-            </div>
-          </div>
-        </div>
+        <WhatsAppSendModal
+          isOpen={isBulkWhatsAppOpen}
+          onClose={() => setIsBulkWhatsAppOpen(false)}
+          module="cari"
+          title={
+            bulkWhatsAppMode === 'ekstre'
+              ? 'Toplu WhatsApp Cari Ekstresi Gönderimi'
+              : bulkWhatsAppMode === 'hatirlatma'
+              ? 'Toplu WhatsApp Borç Hatırlatması'
+              : 'Toplu WhatsApp Bakiye Bilgilendirmesi'
+          }
+          bulkModeOptions={[
+            { id: 'ekstre', label: 'Cari Ekstresi' },
+            { id: 'hatirlatma', label: 'Borç Hatırlatması' },
+            { id: 'bakiye', label: 'Bakiye Özeti' }
+          ]}
+          activeBulkMode={bulkWhatsAppMode}
+          onBulkModeChange={(modeId) =>
+            setBulkWhatsAppMode(modeId as 'ekstre' | 'hatirlatma' | 'bakiye')
+          }
+          bulkRecipients={selectedCustomerIds
+            .map((id) => customers.find((x) => x.id === id))
+            .filter((c): c is Customer => Boolean(c))
+            .map((c) => {
+              const customerTxs = (transactions || []).filter(
+                (t) => String(t.customerId) === String(c.id)
+              );
+              const stmt = buildCariStatementSummary(customerTxs, 5);
+              const absBal = Math.abs(Number(c.balance) || 0).toLocaleString('tr-TR', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+              });
+              const balLabel =
+                (c.balance || 0) > 0 ? 'Borç' : (c.balance || 0) < 0 ? 'Alacak' : 'Sıfır';
+              return {
+                entityId: c.id,
+                recipientName: c.companyName || c.name,
+                phone: c.phone || '',
+                subtitle: `Bakiye: ₺${absBal} (${balLabel}) · ${stmt.transactionCount} hareket`,
+                message: buildCariWhatsAppMessage({
+                  customerName: c.companyName || c.name,
+                  balance: Number(c.balance) || 0,
+                  companyName: store.settings?.companyName || 'Esila Ticari',
+                  mode: bulkWhatsAppMode,
+                  recentSummary: stmt.recentSummary,
+                  totalDebit: stmt.totalDebit,
+                  totalCredit: stmt.totalCredit,
+                  transactionCount: stmt.transactionCount,
+                  bankName: store.settings?.bankName,
+                  iban: store.settings?.iban
+                })
+              };
+            })}
+          onSentSuccess={() => {
+            setSelectedCustomerIds([]);
+          }}
+        />
       )}
-      
-      {/* WhatsApp Modal for Reminders */}
+
+      {/* WhatsApp Business Modal for Installment Reminders */}
       {isReminderWhatsAppOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col">
-            <div className="p-4 border-b bg-gray-50 flex justify-between items-center rounded-t-xl">
-              <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
-                <MessageCircle className="text-green-600" />
-                Toplu WhatsApp Hatırlatması
-              </h3>
-              <button onClick={() => setIsReminderWhatsAppOpen(false)} className="text-gray-500 hover:text-gray-700 transition-colors">
-                <X size={24} />
-              </button>
-            </div>
-            
-            <div className="p-4 sm:p-6 space-y-4 max-h-[70vh] overflow-y-auto">
-              <p className="text-sm text-gray-600">
-                Seçilen <strong>{selectedReminderIds.length}</strong> cariye sırayla WhatsApp mesajı gönderebilirsiniz. 
-                Mesaj içeriği otomatik olarak (Geciken/Yaklaşan taksit tutarına göre) oluşturulacaktır.
-              </p>
-              
-              <div className="space-y-3">
-                {selectedReminderIds.map((id, index) => {
-                  const customer = reminderCustomers.find((c: any) => c.id === id);
-                  if (!customer || !customer.phone) return null;
-                  
-                  const phone = customer.phone.replace(/\D/g, '');
-                  const formattedPhone = phone.startsWith('90') ? phone : (phone.startsWith('0') ? '9' + phone : '90' + phone);
-                  
-                  const msgText = `Sayın ${customer.name || customer.companyName}, sistemimizde ${customer.isOverdue ? 'vadesi geçmiş' : 'vadesi yaklaşan'} ${customer.totalRelevantAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL tutarında taksit ödemeniz bulunmaktadır. Bilginize sunarız.`;
-                  
-                  const waUrl = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(msgText)}`;
-                  
-                  return (
-                    <div key={id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg border">
-                      <div>
-                        <p className="font-medium text-gray-800 text-sm">{customer.name || customer.companyName}</p>
-                        <p className="text-xs text-gray-500">{customer.phone}</p>
-                      </div>
-                      <a 
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-green-100 text-green-700 hover:bg-green-200 rounded-md text-sm font-medium transition-colors"
-                      >
-                        Gönder ({index + 1})
-                      </a>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            
-            <div className="p-4 border-t bg-gray-50 flex justify-end">
-              <button 
-                onClick={() => setIsReminderWhatsAppOpen(false)}
-                className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg transition-colors font-medium"
-              >
-                Kapat
-              </button>
-            </div>
-          </div>
-        </div>
+        <WhatsAppSendModal
+          isOpen={isReminderWhatsAppOpen}
+          onClose={() => setIsReminderWhatsAppOpen(false)}
+          module="cari"
+          title="Taksit Hatırlatma Toplu WhatsApp Gönderimi"
+          bulkRecipients={selectedReminderIds
+            .map((id) => reminderCustomers.find((c: any) => c.id === id))
+            .filter((c: any) => Boolean(c && c.phone))
+            .map((customer: any) => ({
+              entityId: customer.id,
+              recipientName: customer.companyName || customer.name,
+              phone: customer.phone,
+              message: `Sayın ${customer.companyName || customer.name},\n${store.settings?.companyName || 'Esila Ticari'} kayıtlarımızda ${customer.isOverdue ? 'vadesi geçmiş' : 'vadesi yaklaşan'} ₺${Number(customer.totalRelevantAmount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} tutarında taksit ödemeniz bulunmaktadır.\nBilginize sunar, iyi çalışmalar dileriz.`
+            }))}
+          onSentSuccess={() => {
+            setSelectedReminderIds([]);
+          }}
+        />
       )}
 
       {/* SMS Modal for Reminders */}
@@ -3361,6 +3912,120 @@ export const Cariler: React.FC = () => {
         onClose={() => setIsReportModalOpen(false)} 
         customer={selectedCustomerForReport} 
       />
+
+      {/* Single Customer WhatsApp Business Modal */}
+      {waCariModal && (() => {
+        const singleTxs = (transactions || []).filter(
+          (t) => String(t.customerId) === String(waCariModal.customer.id)
+        );
+        const singleStmt = buildCariStatementSummary(singleTxs, 5);
+        return (
+        <WhatsAppSendModal
+          isOpen={Boolean(waCariModal)}
+          onClose={() => setWaCariModal(null)}
+          module="cari"
+          title={`Cari WhatsApp Gönderimi — ${waCariModal.customer.companyName || waCariModal.customer.name}`}
+          recipientName={waCariModal.customer.companyName || waCariModal.customer.name}
+          phone={waCariModal.customer.phone || ''}
+          entityId={waCariModal.customer.id}
+          initialMessage={waCariModal.initialMessage}
+          presetTemplates={[
+            {
+              label: 'Cari Ekstresi',
+              body: buildCariWhatsAppMessage({
+                customerName: waCariModal.customer.companyName || waCariModal.customer.name,
+                balance: Number(waCariModal.customer.balance) || 0,
+                companyName: store.settings?.companyName || 'Esila Ticari',
+                mode: 'ekstre',
+                recentSummary: singleStmt.recentSummary,
+                totalDebit: singleStmt.totalDebit,
+                totalCredit: singleStmt.totalCredit,
+                transactionCount: singleStmt.transactionCount,
+                bankName: store.settings?.bankName,
+                iban: store.settings?.iban
+              })
+            },
+            {
+              label: 'Borç Hatırlatma',
+              body: buildCariWhatsAppMessage({
+                customerName: waCariModal.customer.companyName || waCariModal.customer.name,
+                balance: Number(waCariModal.customer.balance) || 0,
+                companyName: store.settings?.companyName || 'Esila Ticari',
+                mode: 'hatirlatma',
+                bankName: store.settings?.bankName,
+                iban: store.settings?.iban
+              })
+            },
+            {
+              label: 'Bakiye Özeti',
+              body: buildCariWhatsAppMessage({
+                customerName: waCariModal.customer.companyName || waCariModal.customer.name,
+                balance: Number(waCariModal.customer.balance) || 0,
+                companyName: store.settings?.companyName || 'Esila Ticari',
+                mode: 'bakiye'
+              })
+            },
+            {
+              label: 'Tahsilat Teşekkürü',
+              body: buildCariWhatsAppMessage({
+                customerName: waCariModal.customer.companyName || waCariModal.customer.name,
+                balance: Number(waCariModal.customer.balance) || 0,
+                companyName: store.settings?.companyName || 'Esila Ticari',
+                mode: 'tesekkur'
+              })
+            },
+            {
+              label: 'IBAN Bilgisi',
+              body: `Merhaba ${waCariModal.customer.companyName || waCariModal.customer.name},\n${store.settings?.companyName || 'Esila Ticari'} ödeme hesap bilgilerimiz:\nBanka: ${store.settings?.bankName || 'Belirtilmemiş'}\nIBAN: ${store.settings?.iban || 'Belirtilmemiş'}\nAlıcı: ${store.settings?.companyName || 'Esila Ticari'}`
+            }
+          ]}
+        />
+        );
+      })()}
+
+      {paytrCustomerModal && (
+        <PaytrPaymentModal
+          isOpen={true}
+          onClose={() => setPaytrCustomerModal(null)}
+          module="cari"
+          defaultTab="link"
+          entityId={paytrCustomerModal.id}
+          customerId={paytrCustomerModal.id}
+          customerName={paytrCustomerModal.companyName || paytrCustomerModal.name}
+          customerEmail={paytrCustomerModal.email || ''}
+          customerPhone={paytrCustomerModal.phone || ''}
+          customerAddress={[paytrCustomerModal.address, paytrCustomerModal.district, paytrCustomerModal.city].filter(Boolean).join(', ')}
+          title={`Cari Ödeme Linki - ${paytrCustomerModal.companyName || paytrCustomerModal.name}`}
+          description={`${paytrCustomerModal.companyName || paytrCustomerModal.name} cari bakiye tahsilatı`}
+          amount={Math.max(0, Number(paytrCustomerModal.balance || 0))}
+          allowEditAmount={true}
+          onPaymentSuccess={(info) => {
+            const txId = `PAYTR-CTX-${info.merchantOid}`.slice(0, 64);
+            setTransactions((prev: any) => {
+              const list = prev || [];
+              if (list.some((t: any) => t.id === txId)) return list;
+              return [
+                ...list,
+                {
+                  id: txId,
+                  customerId: paytrCustomerModal.id,
+                  date: new Date().toISOString().split('T')[0],
+                  type: 'Alacak' as const,
+                  amount: info.amount,
+                  description: `PayTR Online Tahsilat [${info.merchantOid}]`,
+                },
+              ];
+            });
+            setCustomers((prev: any) =>
+              (prev || []).map((c: any) =>
+                c.id === paytrCustomerModal.id
+                  ? { ...c, balance: Number((Number(c.balance || 0) - info.amount).toFixed(2)) }
+                  : c
+              )
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

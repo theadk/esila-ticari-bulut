@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import toast from 'react-hot-toast';
 import { Customer, CustomerTransaction, CashTransaction, Personnel, Order, OrderStatus, Proposal, ProposalStatus, Settings, Product, User, ServiceTicket, JobApplication, ReminderNote, BOM, WorkOrder, AppNotification, AttendanceRecord, SalaryAdjustment, PersonnelKPI, PersonnelTask, MeetingNote, Campaign, BankAccount, PayrollApproval, PerformanceScore } from '../types';
 import { primeApiCache, invalidateApiCache } from './api';
 import { sanitizeClientPayload } from './securityGuard';
@@ -9,6 +10,29 @@ const safeJSONParse = (val: any, defaultVal: any = []) => {
   }
   return val || defaultVal;
 };
+
+function normalizeCustomerRecord(d: any): Customer {
+  const rawType = String(d?.type || '').trim();
+  let normalizedType: 'Alıcı' | 'Satıcı' = 'Alıcı';
+  if (rawType === 'Satıcı' || rawType.toLowerCase() === 'tedarikçi' || rawType.toLowerCase() === 'satici') {
+    normalizedType = 'Satıcı';
+  } else if (rawType === 'Alıcı' || rawType.toLowerCase() === 'müşteri' || rawType.toLowerCase() === 'alici') {
+    normalizedType = 'Alıcı';
+  } else {
+    const nameHint = `${d?.name || ''} ${d?.companyName || ''}`.toLowerCase();
+    if (nameHint.includes('satıcı') || nameHint.includes('tedarik')) {
+      normalizedType = 'Satıcı';
+    }
+  }
+  return {
+    ...d,
+    type: normalizedType,
+    customerType: d?.customerType === 'Tüzel' ? 'Tüzel' : 'Şahıs',
+    status: d?.status === 'Pasif' ? 'Pasif' : 'Aktif',
+    balance: Number(d?.balance) || 0,
+    installments: safeJSONParse(d?.installments, []),
+  };
+}
 
 let globalSettings: Settings = {
   companyName: 'Esila Örnek Şirket Ltd. Şti.',
@@ -37,6 +61,23 @@ let globalSettings: Settings = {
   next_product_id: 1001,
   prefix_personnel: 'PER',
   next_personnel_id: 1001,
+  sales_document_mode: 'bilgi_fisi',
+  earsiv80_title: 'E-ARŞİV FATURA',
+  earsiv80_subtitle: 'GİB ELEKTRONİK ARŞİV FATURA BİLGİ FİŞİ',
+  earsiv80_show_qr: true,
+  earsiv80_show_ettn: true,
+  earsiv80_show_kdv_breakdown: true,
+  earsiv80_show_words_total: true,
+  earsiv80_show_waybill_note: true,
+  earsiv80_legal_note: "509 Sıra No'lu VUK Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.",
+  printer_connection_type: 'browser',
+  printer_network_port: 9100,
+  printer_char_width: 48,
+  printer_codepage: 'CP857',
+  printer_auto_cut: true,
+  printer_open_drawer: false,
+  printer_copies: 1,
+  printer_auto_print_pos: true,
   plumbingChecklistTemplate: ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği'],
 };
 
@@ -144,6 +185,21 @@ function emit() {
 const etagCache = new Map<string, { etag: string; bodyText: string }>();
 const objectSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+// Track in-flight customer mutations so concurrent /api/bootstrap responses cannot overwrite newly added/edited customers
+const pendingCustomerUpserts = new Map<string, Customer>();
+const pendingCustomerDeletes = new Set<string>();
+
+function invalidateEtagEntries(table?: string) {
+  for (const key of Array.from(etagCache.keys())) {
+    if (
+      key.includes('/api/bootstrap') ||
+      (table && key.includes(`/api/${table}`))
+    ) {
+      etagCache.delete(key);
+    }
+  }
+}
+
 // Use this for all API requests to pass the tenant context
 async function apiFetch(input: RequestInfo, init?: RequestInit) {
   const tenantId = localStorage.getItem('esila_tenant_id') || '1111111111';
@@ -189,38 +245,124 @@ async function apiFetch(input: RequestInfo, init?: RequestInit) {
   return response;
 }
 
+async function fetchWithSingleRetry(url: string, init: RequestInit): Promise<Response> {
+  try {
+    const res = await apiFetch(url, init);
+    if (res.ok || (res.status >= 400 && res.status < 500)) {
+      return res;
+    }
+  } catch {
+    // network error -> retry once below
+  }
+  await new Promise((r) => setTimeout(r, 500));
+  return apiFetch(url, init);
+}
+
 async function syncArray(table: string, oldArray: any[], newArray: any[]) {
   try {
-    const oldIds = new Set(oldArray.map(x => x.id));
-    const newIds = new Set(newArray.map(x => x.id));
+    const oldIds = new Set(oldArray.map(x => String(x.id)));
+    const newIds = new Set(newArray.map(x => String(x.id)));
+    let mutated = false;
     
     // Deletes
     for (const item of oldArray) {
-      if (!newIds.has(item.id)) {
-        apiFetch(`/api/${table}/${item.id}`, { method: 'DELETE' }).catch(console.error);
+      const itemId = String(item.id);
+      if (!newIds.has(itemId)) {
+        mutated = true;
+        if (table === 'customers') {
+          pendingCustomerUpserts.delete(itemId);
+          pendingCustomerDeletes.add(itemId);
+        }
+        fetchWithSingleRetry(`/api/${table}/${encodeURIComponent(itemId)}`, { method: 'DELETE' })
+          .then((res) => {
+            if (!res.ok) {
+              console.error(`DELETE /api/${table}/${itemId} failed (${res.status})`);
+            }
+          })
+          .catch(console.error)
+          .finally(() => {
+            if (table === 'customers') {
+              pendingCustomerDeletes.delete(itemId);
+            }
+            invalidateEtagEntries(table);
+          });
       }
     }
     
     // Inserts and Updates
     for (const item of newArray) {
-      if (!oldIds.has(item.id)) {
+      const itemId = String(item.id);
+      if (!oldIds.has(itemId)) {
+        mutated = true;
         const cleanItem = sanitizeClientPayload(item);
-        apiFetch(`/api/${table}`, { 
+        if (table === 'customers') {
+          pendingCustomerDeletes.delete(itemId);
+          pendingCustomerUpserts.set(itemId, normalizeCustomerRecord(cleanItem));
+        }
+        fetchWithSingleRetry(`/api/${table}`, { 
           method: 'POST', 
           headers: { 'Content-Type': 'application/json' }, 
           body: JSON.stringify(cleanItem) 
-        }).catch(console.error);
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              const errText = await res.text().catch(() => '');
+              console.error(`POST /api/${table} failed (${res.status}):`, errText);
+              if (table === 'customers') {
+                toast.error('Cari kaydı sunucuya yazılamadı. Lütfen bağlantınızı kontrol edip tekrar deneyin.');
+              }
+            }
+          })
+          .catch((err) => {
+            console.error(`POST /api/${table} network error:`, err);
+            if (table === 'customers') {
+              toast.error('Cari kaydedilirken bağlantı hatası oluştu.');
+            }
+          })
+          .finally(() => {
+            if (table === 'customers') {
+              pendingCustomerUpserts.delete(itemId);
+            }
+            invalidateEtagEntries(table);
+          });
       } else {
-        const oldItem = oldArray.find(x => x.id === item.id);
+        const oldItem = oldArray.find(x => String(x.id) === itemId);
         if (JSON.stringify(oldItem) !== JSON.stringify(item)) {
+          mutated = true;
           const cleanItem = sanitizeClientPayload(item);
-          apiFetch(`/api/${table}/${item.id}`, { 
+          if (table === 'customers') {
+            pendingCustomerDeletes.delete(itemId);
+            pendingCustomerUpserts.set(itemId, normalizeCustomerRecord(cleanItem));
+          }
+          fetchWithSingleRetry(`/api/${table}/${encodeURIComponent(itemId)}`, { 
             method: 'PUT', 
             headers: { 'Content-Type': 'application/json' }, 
             body: JSON.stringify(cleanItem) 
-          }).catch(console.error);
+          })
+            .then(async (res) => {
+              if (!res.ok) {
+                const errText = await res.text().catch(() => '');
+                console.error(`PUT /api/${table}/${itemId} failed (${res.status}):`, errText);
+                if (table === 'customers') {
+                  toast.error('Cari güncellemesi sunucuya kaydedilemedi.');
+                }
+              }
+            })
+            .catch((err) => {
+              console.error(`PUT /api/${table}/${itemId} network error:`, err);
+            })
+            .finally(() => {
+              if (table === 'customers') {
+                pendingCustomerUpserts.delete(itemId);
+              }
+              invalidateEtagEntries(table);
+            });
         }
       }
+    }
+
+    if (mutated) {
+      invalidateEtagEntries(table);
     }
 
     if (table === 'products' || table === 'warehouses' || table === 'categories' || table === 'brands') {
@@ -239,11 +381,14 @@ async function syncObject(table: string, oldObj: any, newObj: any) {
       const timer = setTimeout(() => {
         objectSyncTimers.delete(table);
         const cleanObj = sanitizeClientPayload(newObj);
+        invalidateEtagEntries(table);
         apiFetch(`/api/${table}/1`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(cleanObj)
-        }).catch(console.error);
+        })
+          .catch(console.error)
+          .finally(() => invalidateEtagEntries(table));
       }, 250);
       objectSyncTimers.set(table, timer);
     }
@@ -370,7 +515,20 @@ export async function initializeStore(force = false): Promise<any> {
             };
           } 
         } },
-        { name: 'customers', ref: (data: any) => { globalCustomers = data.map((d: any) => ({ ...d, balance: Number(d.balance) || 0, installments: safeJSONParse(d.installments, []) })); } },
+        { name: 'customers', ref: (data: any) => {
+          const serverNormalized = (data || [])
+            .map((d: any) => normalizeCustomerRecord(d))
+            .filter((c: Customer) => !pendingCustomerDeletes.has(String(c.id)));
+          const byId = new Map<string, Customer>();
+          for (const c of serverNormalized) {
+            byId.set(String(c.id), c);
+          }
+          // Preserve any locally created/edited customers whose POST/PUT is still in flight
+          for (const [id, pendingCust] of pendingCustomerUpserts.entries()) {
+            byId.set(id, pendingCust);
+          }
+          globalCustomers = Array.from(byId.values());
+        } },
         { name: 'products', ref: (data: any) => {
           const mapped = data.map((d: any) => ({
             ...d,
@@ -603,12 +761,16 @@ export const useAppStore = () => {
     get customers() { return globalCustomers; },
     setCustomers(updater: any) {
       const old = [...globalCustomers];
-      globalCustomers = typeof updater === 'function' ? updater(globalCustomers) : updater;
+      const nextRaw = typeof updater === 'function' ? updater(globalCustomers) : updater;
+      globalCustomers = Array.isArray(nextRaw) ? nextRaw.map((c: any) => normalizeCustomerRecord(c)) : [];
       syncArray('customers', old, globalCustomers);
       emit();
     },
     hydrateCustomers(customersList: Customer[]) {
-      globalCustomers = Array.isArray(customersList) ? customersList : [];
+      globalCustomers = Array.isArray(customersList)
+        ? customersList.map((c: any) => normalizeCustomerRecord(c))
+        : [];
+      invalidateEtagEntries('customers');
       emit();
     },
     get products() { return globalProducts; },

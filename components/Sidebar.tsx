@@ -21,7 +21,8 @@ import {
   ScanLine,
   CreditCard,
   Folder,
-  ShoppingBasket
+  ShoppingBasket,
+  MessageCircle
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
@@ -53,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
     { id: 'ceksenet', label: 'Çek & Senet', icon: CreditCard },
     { id: 'personel', label: 'Personel', icon: UserCheck },
     { id: 'crm', label: 'CRM & Kampanya', icon: Users },
+    { id: 'whatsapp', label: 'WhatsApp Business', icon: MessageCircle },
     { id: 'mutabakat', label: 'Mutabakat', icon: Handshake },
     { id: 'ariza', label: 'Arıza Formları', icon: Wrench },
     { id: 'ajanda', label: 'Ajanda & Notlar', icon: CalendarDays },
