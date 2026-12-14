@@ -365,6 +365,28 @@ export async function initDb() {
     const migrations = [
 
       {
+        name: '018_add_iletimerkezi_sms_columns',
+        up: async () => {
+          const alterStatements = [
+            "ALTER TABLE settings ADD COLUMN sms_api_key VARCHAR(255);",
+            "ALTER TABLE settings ADD COLUMN sms_api_hash VARCHAR(255);",
+            "ALTER TABLE settings ADD COLUMN sms_sender_id VARCHAR(50);",
+            "ALTER TABLE settings ADD COLUMN sms_iys VARCHAR(10) DEFAULT '0';",
+            "ALTER TABLE settings ADD COLUMN sms_iys_list VARCHAR(20) DEFAULT 'BIREYSEL';"
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('018_add_iletimerkezi_sms_columns skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
         name: '017_ensure_customers_columns',
         up: async () => {
           const alterStatements = [
@@ -1364,6 +1386,36 @@ export async function initDb() {
           INDEX idx_paytr_vkn (vkn),
           INDEX idx_paytr_oid (merchantOid),
           INDEX idx_paytr_link (linkId)
+        )
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS license_packages (
+          id VARCHAR(120) PRIMARY KEY,
+          code VARCHAR(64),
+          name VARCHAR(120) NOT NULL,
+          description TEXT,
+          price DECIMAL(15,2) DEFAULT 0,
+          currency VARCHAR(10) DEFAULT 'TRY',
+          billingPeriod VARCHAR(32) DEFAULT 'monthly',
+          durationMonths INT DEFAULT 1,
+          modules LONGTEXT,
+          smsLimit INT DEFAULT 0,
+          emailLimit INT DEFAULT 0,
+          maxUsers INT DEFAULT 0,
+          badgeText VARCHAR(64) DEFAULT '',
+          isFeatured TINYINT(1) DEFAULT 0,
+          isActive TINYINT(1) DEFAULT 1,
+          sortOrder INT DEFAULT 0,
+          createdAt VARCHAR(50),
+          updatedAt VARCHAR(50)
+        )
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS superadmin_auth (
+          id VARCHAR(64) PRIMARY KEY,
+          username VARCHAR(120) NOT NULL,
+          passwordHash VARCHAR(255) NOT NULL,
+          updatedAt VARCHAR(50)
         )
       `);
     } catch (e: any) {

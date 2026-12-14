@@ -25,7 +25,7 @@ export const SortableItem: React.FC<SortableItemProps> = ({ id, children, classN
   };
 
   return (
-    <div ref={setNodeRef} style={style} className={`${className} relative group bg-white rounded-xl shadow-sm border border-gray-100 hover:shadow-md transition-shadow`}>
+    <div ref={setNodeRef} style={style} className={`${className || ''} relative group bg-white rounded-xl border border-slate-200 transition-colors`}>
       {isEditMode && (
         <div 
           {...attributes} 

@@ -281,9 +281,9 @@ export async function savePaytrConfig(
   // Always mirror into fallbackDb so config survives MySQL blips
   const existingFallback = getFallbackTable('paytr_configs', vkn);
   if (existingFallback.length > 0) {
-    updateFallbackRow('paytr_configs', existingFallback[0].id || vkn, { ...updated, id: vkn }, vkn);
+    updateFallbackRow('paytr_configs', existingFallback[0].id || vkn, vkn, { ...updated, id: vkn });
   } else {
-    insertFallbackRow('paytr_configs', { ...updated, id: vkn }, vkn);
+    insertFallbackRow('paytr_configs', { ...updated, id: vkn, vkn });
   }
 
   return updated;
@@ -420,9 +420,9 @@ export async function savePaytrPayment(record: PaytrPaymentRecord): Promise<Payt
     (r: any) => String(r.id) === String(record.id)
   );
   if (existing) {
-    updateFallbackRow('paytr_payments', record.id, fbRow, record.vkn);
+    updateFallbackRow('paytr_payments', record.id, record.vkn, fbRow);
   } else {
-    insertFallbackRow('paytr_payments', fbRow, record.vkn);
+    insertFallbackRow('paytr_payments', fbRow);
   }
 
   return record;
@@ -871,7 +871,7 @@ export async function applyVerifiedPaytrPaymentEffects(
     (r: any) => String(r.id) === cashTxId
   );
   if (!existingCashFb) {
-    insertFallbackRow('cash_transactions', cashTxRow, vkn);
+    insertFallbackRow('cash_transactions', cashTxRow);
   }
 
   // 2. Customer ledger transaction + balance update (if linked to a Cari)
@@ -918,7 +918,7 @@ export async function applyVerifiedPaytrPaymentEffects(
       (r: any) => String(r.id) === custTxId
     );
     if (!existingCtxFb) {
-      insertFallbackRow('customer_transactions', custTxRow, vkn);
+      insertFallbackRow('customer_transactions', custTxRow);
       const custFb = getFallbackTable('customers', vkn).find(
         (c: any) => String(c.id) === String(payment.customerId)
       );
@@ -926,8 +926,8 @@ export async function applyVerifiedPaytrPaymentEffects(
         updateFallbackRow(
           'customers',
           custFb.id,
-          { ...custFb, balance: Number(((Number(custFb.balance) || 0) - amount).toFixed(2)) },
-          vkn
+          vkn,
+          { ...custFb, balance: Number(((Number(custFb.balance) || 0) - amount).toFixed(2)) }
         );
       }
     }
@@ -950,7 +950,7 @@ export async function applyVerifiedPaytrPaymentEffects(
       (p: any) => String(p.id) === String(payment.entityId)
     );
     if (propFb && propFb.status === 'Bekliyor') {
-      updateFallbackRow('proposals', propFb.id, { ...propFb, status: 'Onaylandı', updatedAt: nowIso }, vkn);
+      updateFallbackRow('proposals', propFb.id, vkn, { ...propFb, status: 'Onaylandı', updatedAt: nowIso });
     }
   }
 
@@ -982,7 +982,7 @@ export async function applyVerifiedPaytrPaymentEffects(
     );
     if (tktFb && !String(tktFb.resolutionNotes || '').includes(payment.merchantOid)) {
       const nextNotes = tktFb.resolutionNotes ? `${tktFb.resolutionNotes}\n${payNote}` : payNote;
-      updateFallbackRow('service_tickets', tktFb.id, { ...tktFb, resolutionNotes: nextNotes }, vkn);
+      updateFallbackRow('service_tickets', tktFb.id, vkn, { ...tktFb, resolutionNotes: nextNotes });
     }
   }
 }

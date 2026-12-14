@@ -15,7 +15,9 @@
     
     <title>Esila Ticari - Ticaretin Bulut Hali</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Great+Vibes&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600;700&family=Great+Vibes&subset=latin-ext&display=swap" rel="stylesheet">
     <script>
       tailwind.config = {
         theme: {
@@ -32,11 +34,13 @@
                 700: '#047857',
                 800: '#065f46',
                 900: '#064e3b',
+                950: '#022c22',
               }
             },
             fontFamily: {
-              sans: ['Inter', 'sans-serif'],
-              logo: ['"Great Vibes"', 'cursive'], // Approximating the aesthetic script style
+              sans: ['"Manrope"', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
+              mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+              logo: ['"Great Vibes"', 'cursive'],
             }
           }
         }
@@ -44,7 +48,15 @@
     </script>
     <style>
       html {
-        font-size: 11px;
+        font-size: 14px;
+        font-family: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        text-rendering: optimizeLegibility;
+      }
+
+      body, button, input, select, textarea {
+        font-family: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       }
       
       @media print {
@@ -114,7 +126,7 @@
     </style>
   <link rel="stylesheet" href="/index.css">
 </head>
-  <body class="bg-gray-50 text-gray-800 antialiased">
+  <body class="bg-slate-50 text-slate-900 font-sans antialiased">
     <div id="root"></div>
   <script type="module" src="/index.tsx"></script>
   <script>

@@ -386,6 +386,8 @@ export interface Settings {
   sms_api_key?: string;
   sms_api_hash?: string;
   sms_sender_id?: string;
+  sms_iys?: '0' | '1';
+  sms_iys_list?: 'BIREYSEL' | 'TACIR';
   printer_header_text: string;
   printer_footer_text: string;
   email_template_service_ticket?: string;

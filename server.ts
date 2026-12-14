@@ -41,6 +41,20 @@ import { sendMail, notifyAdminDbDisconnect, getDbAlertStatus, getAdminNotificati
 import { startMailScheduler } from "./server/mailScheduler.js";
 import { startBackupScheduler } from "./server/backupScheduler.js";
 import {
+  getSuperAdminAuthStatus,
+  setupInitialSuperAdmin,
+  authenticateSuperAdmin,
+  revokeSuperAdminToken,
+  requireSuperAdminAuth,
+  hasValidSuperAdminAuth,
+  listLicensePackages,
+  findPackageByNameOrCode,
+  validatePackageInput,
+  createLicensePackage,
+  updateLicensePackage,
+  deleteLicensePackage,
+} from "./server/packages.js";
+import {
   buildUblTrInvoiceXml,
   testKolayConnection,
   checkTaxpayerOnKolay,
@@ -573,13 +587,145 @@ async function startServer() {
         process.env.PAYTR_MERCHANT_SALT
       );
 
+      const activePackages = await listLicensePackages({ includeInactive: false });
+      const periodLabels: Record<string, string> = {
+        monthly: "Aylık",
+        quarterly: "3 Aylık",
+        semiannual: "6 Aylık",
+        yearly: "Yıllık",
+        unlimited: "Sınırsız",
+        custom: "Özel",
+      };
+
       res.json({
         ibanAccounts: ibanList,
         paytrConfigured: hasLivePaytr,
-        packages: [
-          { id: "aylik", name: "Aylık Bulut Lisans Paketi", price: 1250, period: "Aylık" }
-        ]
+        packages: activePackages.map((pkg) => ({
+          id: pkg.id,
+          code: pkg.code,
+          name: pkg.name,
+          description: pkg.description,
+          price: pkg.price,
+          currency: pkg.currency,
+          durationMonths: pkg.durationMonths,
+          period:
+            pkg.billingPeriod === "custom"
+              ? `${pkg.durationMonths} Aylık`
+              : periodLabels[pkg.billingPeriod] || "Aylık",
+        })),
       });
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  // ============================================================
+  // SUPER ADMIN AUTH & LICENSE PACKAGES API
+  // ============================================================
+  app.get("/api/superadmin/auth-status", async (_req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const status = await getSuperAdminAuthStatus();
+      res.json(status);
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/superadmin/setup", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const { username, password } = req.body || {};
+      const result = await setupInitialSuperAdmin(username, password);
+      if ("error" in result) {
+        return res.status(result.status).json({ error: result.error });
+      }
+      res.status(201).json({ success: true, token: result.token, username: result.username });
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/superadmin/login", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const { username, password } = req.body || {};
+      const result = await authenticateSuperAdmin(req, username, password);
+      if ("error" in result) {
+        return res.status(result.status).json({
+          error: result.error,
+          remainingAttempts: result.remainingAttempts,
+        });
+      }
+      res.json({ success: true, token: result.token, username: result.username });
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/superadmin/logout", (req, res) => {
+    revokeSuperAdminToken(req);
+    res.json({ success: true });
+  });
+
+  app.get("/api/packages", async (req, res) => {
+    try {
+      const wantsAll = req.query.includeInactive === "true";
+      const isSuperAdmin = hasValidSuperAdminAuth(req);
+      const packages = await listLicensePackages({
+        includeInactive: wantsAll && isSuperAdmin,
+        includeTenantCounts: isSuperAdmin,
+      });
+      res.json(packages);
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/packages", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const validated = validatePackageInput(req.body);
+      if ("error" in validated) {
+        return res.status(400).json({ error: validated.error });
+      }
+      const created = await createLicensePackage(validated.data);
+      res.status(201).json(created);
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  app.put("/api/packages/:id", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const id = sanitizeRecordId(req.params.id);
+      if (!id) {
+        return res.status(400).json({ error: "Geçersiz paket kimliği." });
+      }
+      const validated = validatePackageInput(req.body);
+      if ("error" in validated) {
+        return res.status(400).json({ error: validated.error });
+      }
+      const updated = await updateLicensePackage(id, validated.data);
+      if (!updated) {
+        return res.status(404).json({ error: "Paket bulunamadı." });
+      }
+      res.json(updated);
+    } catch (error: any) {
+      res.status(500).json({ error: String(error?.message || error) });
+    }
+  });
+
+  app.delete("/api/packages/:id", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const id = sanitizeRecordId(req.params.id);
+      if (!id) {
+        return res.status(400).json({ error: "Geçersiz paket kimliği." });
+      }
+      const deleted = await deleteLicensePackage(id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Paket bulunamadı." });
+      }
+      res.json({ success: true });
     } catch (error: any) {
       res.status(500).json({ error: String(error?.message || error) });
     }
@@ -2462,7 +2608,7 @@ async function startServer() {
               const waRes: any = await sendWhatsAppBusinessMessage(vkn, {
                 phone: targetPhone,
                 recipientName: payment.customerName || "Müşteri",
-                body: defaultMsg,
+                message: defaultMsg,
                 module: payment.module === "teklif" ? "teklif" : payment.module === "ariza" ? "ariza" : "cari",
                 entityId: payment.entityId || payment.merchantOid,
               });
@@ -3120,79 +3266,338 @@ async function startServer() {
     }
   });
 
-  app.post("/api/send-sms", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+  const normalizeIletiMerkeziPhone = (raw: string): string | null => {
+    const digits = String(raw || "").replace(/\D/g, "");
+    if (!digits) return null;
+    if (digits.length === 10 && digits.startsWith("5")) return `90${digits}`;
+    if (digits.length === 11 && digits.startsWith("05")) return `9${digits}`;
+    if (digits.length === 12 && digits.startsWith("905")) return digits;
+    if (digits.length === 14 && digits.startsWith("00905")) return digits.slice(2);
+    if (digits.length >= 10 && digits.length <= 15) return digits;
+    return null;
+  };
+
+  const formatIletiMerkeziError = (code: number | string | undefined, rawMsg?: string): string => {
+    const num = Number(code);
+    const map: Record<number, string> = {
+      400: "İstek formatı geçersiz (400). Parametreleri kontrol edin.",
+      401: "İleti Merkezi kimlik doğrulaması başarısız (401). API Key/Hash değerlerini kontrol edin ve İleti Merkezi Paneli > Ayarlar > Güvenlik > Erişim İzinleri bölümünden 'API kullanımına izin ver' seçeneğini aktif edin.",
+      402: "Hesabınız aktif değil veya kısıtlanmış (402).",
+      404: "İleti Merkezi API servisi bulunamadı (404).",
+      450: "Gönderici başlığı (Originator) hatalı veya İleti Merkezi hesabınızda onaylı değil (450).",
+      451: "Aynı SMS isteği art arda tekrarlandı (451). Lütfen kısa süre sonra tekrar deneyin.",
+      452: "Alıcı telefon numarası geçersiz (452).",
+      453: "Sipariş boyutu veya alıcı sayısı limiti aşıldı (453).",
+      454: "SMS metni boş veya geçersiz karakter içeriyor (454).",
+      455: "SMS gönderim isteği reddedildi (455).",
+      456: "İleti Merkezi SMS bakiyeniz yetersiz (456).",
+      457: "Geçersiz gönderim tarihi/saati formatı (457).",
+      458: "İYS kontrol hatası: Gönderici başlığınız veya İYS ayarınız doğrulanamadı (458).",
+      459: "İYS alıcı izni bulunamadı (459).",
+      460: "Gönderim zaman aralığı kısıtlaması (460).",
+      500: "İleti Merkezi sunucusunda geçici bir hata oluştu (500).",
+      503: "İleti Merkezi servisi geçici olarak yanıt vermiyor (503).",
+    };
+    if (map[num]) return map[num];
+    return rawMsg ? `İleti Merkezi Hatası (${code ?? "?"}): ${rawMsg}` : `İleti Merkezi SMS hatası (Kod: ${code ?? "?"})`;
+  };
+
+  const loadTenantSmsSettings = async (vkn: string) => {
+    try {
+      if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql")) {
+        const pool = getPool();
+        const [rows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ? LIMIT 1", [vkn]);
+        if (Array.isArray(rows) && rows.length > 0) return rows[0];
+      }
+    } catch {
+      // Fallback below
+    }
+    const fb = getFallbackTable("settings", vkn);
+    return Array.isArray(fb) && fb.length > 0 ? fb[0] : {};
+  };
+
+  app.post("/api/sms/balance", async (req, res) => {
     try {
       const vkn =
-        typeof req.headers["x-tenant-id"] === "string"
-          ? req.headers["x-tenant-id"]
+        typeof req.headers["x-tenant-id"] === "string" && req.headers["x-tenant-id"].trim()
+          ? req.headers["x-tenant-id"].trim()
           : "1111111111";
 
-      // Limit Check
-      if (
-        process.env.DATABASE_URL &&
-        process.env.DATABASE_URL.startsWith("mysql")
-      ) {
+      const savedSettings = await loadTenantSmsSettings(vkn);
+      const apiKey = String(req.body?.apiKey || savedSettings?.sms_api_key || "").trim();
+      const apiHash = String(req.body?.apiHash || savedSettings?.sms_api_hash || "").trim();
+
+      if (!apiKey || !apiHash) {
+        return res.status(400).json({
+          success: false,
+          error: "İleti Merkezi API Key ve API Hash bilgileri girilmemiş.",
+        });
+      }
+
+      const response = await fetch("https://api.iletimerkezi.com/v1/get-balance/json", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          request: {
+            authentication: {
+              key: apiKey,
+              hash: apiHash,
+            },
+          },
+        }),
+      });
+
+      const rawText = await response.text();
+      let parsed: any;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return res.status(502).json({
+          success: false,
+          error: "İleti Merkezi API'den geçersiz yanıt alındı.",
+        });
+      }
+
+      const statusCode = parsed?.response?.status?.code;
+      const statusMessage = parsed?.response?.status?.message;
+      if (Number(statusCode) !== 200) {
+        return res.status(400).json({
+          success: false,
+          statusCode,
+          error: formatIletiMerkeziError(statusCode, statusMessage),
+        });
+      }
+
+      const balance = parsed?.response?.balance || {};
+      return res.json({
+        success: true,
+        amount: Number(balance.amount ?? 0),
+        sms: Number(balance.sms ?? 0),
+        message: statusMessage || "Bağlantı başarılı.",
+      });
+    } catch (e: any) {
+      return res.status(500).json({
+        success: false,
+        error: `İleti Merkezi bağlantı hatası: ${e?.message || String(e)}`,
+      });
+    }
+  });
+
+  app.post("/api/send-sms", async (req, res) => {
+    try {
+      const vkn =
+        typeof req.headers["x-tenant-id"] === "string" && req.headers["x-tenant-id"].trim()
+          ? req.headers["x-tenant-id"].trim()
+          : "1111111111";
+
+      const body = req.body || {};
+      const savedSettings = await loadTenantSmsSettings(vkn);
+
+      // Extract credentials & message fields supporting both clean JSON and legacy nested request format
+      const legacyAuth = body?.request?.authentication;
+      const legacyOrder = body?.request?.order;
+      const legacyMsg = legacyOrder?.message;
+
+      const apiKey = String(
+        body?.apiKey || legacyAuth?.key || savedSettings?.sms_api_key || ""
+      ).trim();
+      const apiHash = String(
+        body?.apiHash || legacyAuth?.hash || savedSettings?.sms_api_hash || ""
+      ).trim();
+      const sender = String(
+        body?.sender || legacyOrder?.sender || savedSettings?.sms_sender_id || ""
+      ).trim();
+
+      if (!apiKey || !apiHash || !sender) {
+        return res.status(400).json({
+          success: false,
+          error:
+            "İleti Merkezi SMS ayarları eksik (API Key, API Hash veya Gönderici Başlığı). Lütfen Ayarlar > SMS Ayarları bölümünden tamamlayın.",
+        });
+      }
+
+      const rawMessage = String(body?.message ?? body?.text ?? legacyMsg?.text ?? "").trim();
+      if (!rawMessage) {
+        return res.status(400).json({
+          success: false,
+          error: "Gönderilecek SMS metni boş olamaz.",
+        });
+      }
+
+      const rawReceiversInput: any[] = Array.isArray(body?.receivers)
+        ? body.receivers
+        : Array.isArray(body?.phones)
+          ? body.phones
+          : Array.isArray(legacyMsg?.receipents?.number)
+            ? legacyMsg.receipents.number
+            : Array.isArray(legacyMsg?.receivers?.receiver)
+              ? legacyMsg.receivers.receiver
+              : [];
+
+      const cleanReceivers = Array.from(
+        new Set(
+          rawReceiversInput
+            .map((r) => normalizeIletiMerkeziPhone(String(r)))
+            .filter((r): r is string => Boolean(r))
+        )
+      );
+
+      if (cleanReceivers.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Geçerli bir cep telefonu numarası bulunamadı.",
+        });
+      }
+
+      if (cleanReceivers.length > 50000) {
+        return res.status(400).json({
+          success: false,
+          error: "Tek seferde en fazla 50.000 alıcıya SMS gönderilebilir.",
+        });
+      }
+
+      // Check Tenant SMS Quota BEFORE calling İleti Merkezi (increment only AFTER success)
+      const isMysql = Boolean(
+        process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql")
+      );
+      let currentSmsCount = 0;
+      let tenantSmsLimit = 0;
+      let hasTenantRecord = false;
+
+      if (isMysql) {
         const pool = getPool();
-        const [tenantRows] = (await pool.query(
+        const [tenantRows]: any = await pool.query(
           "SELECT smsLimit, smsCount FROM tenants WHERE vkn = ?",
-          [vkn],
-        )) as any;
-        if (tenantRows && (tenantRows as any[]).length > 0) {
-          const limit = tenantRows[0].smsLimit || 0;
-          const count = tenantRows[0].smsCount || 0;
-          if (limit > 0 && count >= limit) {
-            return res.status(403).json({
-              success: false,
-              error:
-                "SMS gönderim limitine ulaştınız. Lütfen paketinizi yükseltin.",
-            });
-          }
-          await pool.query(
-            "UPDATE tenants SET smsCount = smsCount + 1 WHERE vkn = ?",
-            [vkn],
-          );
+          [vkn]
+        );
+        if (Array.isArray(tenantRows) && tenantRows.length > 0) {
+          hasTenantRecord = true;
+          tenantSmsLimit = Number(tenantRows[0].smsLimit || 0);
+          currentSmsCount = Number(tenantRows[0].smsCount || 0);
         }
       } else {
         const tTable = getFallbackTable("tenants");
-        const t = tTable.find((x: any) => x.vkn === vkn);
+        const t = tTable.find((x: any) => String(x.vkn) === String(vkn));
         if (t) {
-          const limit = t.smsLimit || 0;
-          const count = t.smsCount || 0;
-          if (limit > 0 && count >= limit) {
-            return res.status(403).json({
-              success: false,
-              error:
-                "SMS gönderim limitine ulaştınız. Lütfen paketinizi yükseltin.",
-            });
-          }
-          updateFallbackRow("tenants", vkn, vkn, { smsCount: count + 1 });
+          hasTenantRecord = true;
+          tenantSmsLimit = Number(t.smsLimit || 0);
+          currentSmsCount = Number(t.smsCount || 0);
         }
       }
 
-      const payload = req.body;
-      const response = await fetch(
-        "https://api.iletimerkezi.com/v1/send-sms/json",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
+      if (hasTenantRecord && tenantSmsLimit > 0 && currentSmsCount + cleanReceivers.length > tenantSmsLimit) {
+        return res.status(403).json({
+          success: false,
+          error: `SMS gönderim limitinize ulaştınız (${currentSmsCount}/${tenantSmsLimit}). Lütfen paketinizi yükseltin.`,
+        });
+      }
+
+      const iysRaw = String(body?.iys ?? legacyOrder?.iys ?? savedSettings?.sms_iys ?? "0").trim();
+      const iys: "0" | "1" = iysRaw === "1" ? "1" : "0";
+      const iysListRaw = String(
+        body?.iysList ?? legacyOrder?.iysList ?? savedSettings?.sms_iys_list ?? "BIREYSEL"
+      )
+        .trim()
+        .toUpperCase();
+      const iysList: "BIREYSEL" | "TACIR" = iysListRaw === "TACIR" ? "TACIR" : "BIREYSEL";
+
+      // Official İleti Merkezi REST JSON v1 payload (note: API requires "receipents.number")
+      const orderPayload: Record<string, any> = {
+        sender,
+        iys,
+        message: {
+          text: rawMessage,
+          receipents: {
+            number: cleanReceivers,
           },
-          body: JSON.stringify(payload),
         },
-      );
+      };
+
+      if (iys === "1") {
+        orderPayload.iysList = iysList;
+      }
+
+      const sendDateTimeStr =
+        typeof body?.sendDateTime === "string" && body.sendDateTime.trim()
+          ? body.sendDateTime.trim()
+          : typeof legacyOrder?.sendDateTime === "string" && legacyOrder.sendDateTime.trim()
+            ? legacyOrder.sendDateTime.trim()
+            : "";
+      if (sendDateTimeStr) {
+        orderPayload.sendDateTime = sendDateTimeStr;
+      }
+
+      const iletiPayload = {
+        request: {
+          authentication: {
+            key: apiKey,
+            hash: apiHash,
+          },
+          order: orderPayload,
+        },
+      };
+
+      const response = await fetch("https://api.iletimerkezi.com/v1/send-sms/json", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(iletiPayload),
+      });
+
       const text = await response.text();
-      let result;
+      let result: any;
       try {
         result = JSON.parse(text);
-      } catch (e) {
-        return res
-          .status(500)
-          .json({ error: "API Hatası: Geçersiz JSON yanıtı alındı." });
+      } catch {
+        return res.status(502).json({
+          success: false,
+          error: "İleti Merkezi API Hatası: Geçersiz JSON yanıtı alındı.",
+        });
       }
-      res.json(result);
-    } catch (e) {
-      res.status(500).json({ error: String(e) });
+
+      const statusCode = result?.response?.status?.code;
+      const statusMessage = result?.response?.status?.message;
+
+      if (Number(statusCode) !== 200) {
+        return res.status(400).json({
+          success: false,
+          statusCode,
+          error: formatIletiMerkeziError(statusCode, statusMessage),
+          response: result?.response,
+        });
+      }
+
+      // Increment quota ONLY after İleti Merkezi accepts the SMS order
+      if (hasTenantRecord) {
+        try {
+          if (isMysql) {
+            const pool = getPool();
+            await pool.query("UPDATE tenants SET smsCount = COALESCE(smsCount, 0) + ? WHERE vkn = ?", [
+              cleanReceivers.length,
+              vkn,
+            ]);
+          } else {
+            updateFallbackRow("tenants", vkn, vkn, {
+              smsCount: currentSmsCount + cleanReceivers.length,
+            });
+          }
+        } catch (quotaErr) {
+          console.error("SMS quota increment warning:", quotaErr);
+        }
+      }
+
+      return res.json({
+        success: true,
+        orderId: result?.response?.order?.id || null,
+        sentCount: cleanReceivers.length,
+        response: result?.response,
+      });
+    } catch (e: any) {
+      return res.status(500).json({
+        success: false,
+        error: `SMS gönderim hatası: ${e?.message || String(e)}`,
+      });
     }
   });
 
@@ -4718,9 +5123,25 @@ async function startServer() {
       data.email = String(data.email).trim().slice(0, 150);
 
       const newAdminPass = generateSecurePassword();
-      let expInterval = "1 YEAR";
-      if (data.package === "Aylık") expInterval = "1 MONTH";
-      if (data.package === "Sınırsız") expInterval = "100 YEAR";
+      const matchedPackage = await findPackageByNameOrCode(String(data.package || ""));
+      let durationMonths = 12;
+      if (matchedPackage) {
+        durationMonths = Math.max(1, Math.min(1200, matchedPackage.durationMonths));
+      } else if (data.package === "Aylık") {
+        durationMonths = 1;
+      } else if (data.package === "Sınırsız") {
+        durationMonths = 1200;
+      }
+
+      if ((!Array.isArray(data.modules) || data.modules.length === 0) && matchedPackage?.modules?.length) {
+        data.modules = matchedPackage.modules;
+      }
+      if ((data.smsLimit === undefined || data.smsLimit === null) && matchedPackage) {
+        data.smsLimit = matchedPackage.smsLimit;
+      }
+      if ((data.emailLimit === undefined || data.emailLimit === null) && matchedPackage) {
+        data.emailLimit = matchedPackage.emailLimit;
+      }
 
       const sendRegistrationMail = async (
         tenantEmail: string,
@@ -4766,15 +5187,7 @@ async function startServer() {
         !process.env.DATABASE_URL.startsWith("mysql")
       ) {
         const dDate = new Date();
-        dDate.setFullYear(
-          dDate.getFullYear() +
-            (data.package === "Aylık"
-              ? 0
-              : data.package === "Sınırsız"
-                ? 100
-                : 1),
-        );
-        if (data.package === "Aylık") dDate.setMonth(dDate.getMonth() + 1);
+        dDate.setMonth(dDate.getMonth() + durationMonths);
 
         insertFallbackRow("tenants", {
           ...data,
@@ -4808,13 +5221,14 @@ async function startServer() {
       }
 
       const pool = getPool();
-      const q = `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, createdAt) VALUES (?, ?, ?, ?, 'Bekliyor', ?, DATE_ADD(NOW(), INTERVAL ${expInterval}), ?, ?, ?, ?, 0, 0, NOW())`;
+      const q = `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, createdAt) VALUES (?, ?, ?, ?, 'Bekliyor', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, NOW())`;
       await pool.query(q, [
         data.vkn,
         data.name,
         data.email,
-        JSON.stringify(data.modules),
+        JSON.stringify(data.modules || []),
         data.package || "Yıllık",
+        durationMonths,
         data.sector || "",
         data.isEsilaCustomer ? true : false,
         data.smsLimit || 0,

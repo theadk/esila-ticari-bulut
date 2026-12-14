@@ -10,6 +10,7 @@ import { SystemStatus } from '../components/SystemStatus';
 import { WhatsAppSettingsPanel } from './WhatsAppBusiness';
 import { PaytrSettingsPanel } from '../components/PaytrSettingsPanel';
 import { sanitizeClientRichHtml } from '../lib/securityGuard';
+import { sendSMS, checkSmsBalance } from '../src/utils/smsRequest';
 import toast from 'react-hot-toast';
 
 export const Ayarlar: React.FC = () => {
@@ -32,6 +33,59 @@ export const Ayarlar: React.FC = () => {
   } | null>(null);
   const [pendingDocumentMode, setPendingDocumentMode] = useState<'bilgi_fisi' | 'earsiv' | null>(null);
   const [confirmEArsivChecked, setConfirmEArsivChecked] = useState(false);
+
+  // İleti Merkezi SMS Test & Balance states
+  const [isTestingSmsBalance, setIsTestingSmsBalance] = useState(false);
+  const [smsBalanceInfo, setSmsBalanceInfo] = useState<{
+    success: boolean;
+    amount?: number;
+    sms?: number;
+    message?: string;
+    error?: string;
+  } | null>(null);
+  const [smsTestPhone, setSmsTestPhone] = useState('');
+  const [smsTestMessage, setSmsTestMessage] = useState('Esila Ticari İleti Merkezi SMS test mesajıdır.');
+  const [isSendingTestSms, setIsSendingTestSms] = useState(false);
+
+  const handleCheckSmsBalance = async () => {
+    if (!settings.sms_api_key?.trim() || !settings.sms_api_hash?.trim()) {
+      toast.error('Lütfen önce İleti Merkezi API Key ve API Hash değerlerini girin.');
+      return;
+    }
+    setIsTestingSmsBalance(true);
+    setSmsBalanceInfo(null);
+    try {
+      const res = await checkSmsBalance(settings);
+      setSmsBalanceInfo(res);
+      if (res.success) {
+        toast.success(`İleti Merkezi bağlantısı başarılı! Kalan SMS: ${res.sms ?? 0}`);
+      } else {
+        toast.error(res.error || 'İleti Merkezi bağlantısı kurulamadı.');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Bakiye sorgulanamadı.';
+      setSmsBalanceInfo({ success: false, error: msg });
+      toast.error(msg);
+    } finally {
+      setIsTestingSmsBalance(false);
+    }
+  };
+
+  const handleSendTestSms = async () => {
+    if (!smsTestPhone.trim()) {
+      toast.error('Lütfen test SMS gönderilecek cep telefonu numarasını girin.');
+      return;
+    }
+    setIsSendingTestSms(true);
+    try {
+      const res = await sendSMS(settings, [smsTestPhone.trim()], smsTestMessage.trim() || 'Esila Ticari test SMS mesajıdır.');
+      toast.success(`Test SMS gönderildi!${res?.orderId ? ` (Sipariş No: ${res.orderId})` : ''}`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Test SMS gönderilemedi.');
+    } finally {
+      setIsSendingTestSms(false);
+    }
+  };
 
   const currentSalesDocMode: 'bilgi_fisi' | 'earsiv' =
     settings.sales_document_mode === 'earsiv' ? 'earsiv' : 'bilgi_fisi';
@@ -902,49 +956,194 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
 
           {activeTab === 'sms' && (
             <div className="space-y-6 animate-fade-in">
-              <h3 className="text-xl font-semibold text-gray-800 border-b pb-2 mb-4">SMS Ayarları (TopluSMSAPI / iletiMerkezi)</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:p-6 bg-gray-50 rounded-xl border border-gray-100">
-                <div className="md:col-span-2 mb-2">
-                  <p className="text-sm text-gray-600">
-                    <a href="https://www.toplusmsapi.com/" target="_blank" rel="noopener noreferrer" className="text-emerald-600 hover:underline font-medium">toplusmsapi.com</a> alt yapısını kullanarak SMS gönderimi yapabilirsiniz. API erişim bilgilerinizi panelden alarak aşağıya girin.
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                <div>
+                  <h3 className="text-xl font-semibold text-slate-900">İleti Merkezi SMS Entegrasyonu</h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Cari bakiye bildirimi, mutabakat, taksit hatırlatma ve personel duyuruları için resmi İleti Merkezi JSON API v1 bağlantısı.
                   </p>
                 </div>
-                
+                <button
+                  type="button"
+                  onClick={handleCheckSmsBalance}
+                  disabled={isTestingSmsBalance}
+                  className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
+                >
+                  <ShieldCheck size={15} />
+                  {isTestingSmsBalance ? 'Sorgulanıyor...' : 'Bağlantıyı Test Et & Bakiye Sorgula'}
+                </button>
+              </div>
+
+              {smsBalanceInfo && (
+                <div
+                  className={`p-4 rounded-xl border text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    smsBalanceInfo.success
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    {smsBalanceInfo.success ? (
+                      <CheckCircle2 size={18} className="text-emerald-700 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle size={18} className="text-red-600 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <div className="font-semibold">
+                        {smsBalanceInfo.success
+                          ? 'İleti Merkezi API bağlantısı doğrulandı'
+                          : 'İleti Merkezi bağlantı hatası'}
+                      </div>
+                      <div className="text-xs mt-0.5 opacity-90">
+                        {smsBalanceInfo.success
+                          ? smsBalanceInfo.message || 'Kimlik bilgileri geçerli ve API erişimi aktif.'
+                          : smsBalanceInfo.error}
+                      </div>
+                    </div>
+                  </div>
+                  {smsBalanceInfo.success && (
+                    <div className="flex items-center gap-5 font-mono tabular-nums shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-emerald-200">
+                      <div>
+                        <div className="text-[11px] text-emerald-700">Kalan SMS</div>
+                        <div className="text-base font-bold text-emerald-950">
+                          {(smsBalanceInfo.sms ?? 0).toLocaleString('tr-TR')} Adet
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-emerald-700">TL Bakiye</div>
+                        <div className="text-base font-bold text-emerald-950">
+                          {(smsBalanceInfo.amount ?? 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-5 bg-slate-50 rounded-xl border border-slate-200">
+                <div className="md:col-span-2 text-xs text-slate-600 leading-relaxed">
+                  API erişim bilgilerinizi{' '}
+                  <a
+                    href="https://panel.iletimerkezi.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-emerald-700 hover:underline font-semibold"
+                  >
+                    panel.iletimerkezi.com
+                  </a>{' '}
+                  &rarr; <strong>Ayarlar &gt; Güvenlik &gt; API Erişimi</strong> ekranından alın ve{' '}
+                  <strong>API kullanımına izin ver</strong> seçeneğinin açık olduğundan emin olun.
+                </div>
+
                 <div className="md:col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Gönderici Başlığı (Originator)</label>
-                  <input 
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Gönderici Başlığı (Originator)
+                  </label>
+                  <input
                     type="text"
                     maxLength={11}
                     value={settings.sms_sender_id || ''}
                     onChange={(e) => handleChange('sms_sender_id', e.target.value)}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                    placeholder="Gönderici başlığı"
+                    className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-emerald-600 focus:border-emerald-600 bg-white font-mono"
+                    placeholder="Örn: ESILATICARI"
                   />
-                  <p className="text-xs text-gray-500 mt-1">Onaylanmış SMS gönderici başlığınız (Maks. 11 karakter).</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    İleti Merkezi hesabınızda operatör onaylı başlık adını birebir (büyük/küçük harf uyumlu, maks. 11 karakter) girin.
+                  </p>
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">API Public Key (API Anahtarı)</label>
-                  <input 
-                    type="text" 
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    API Key (Public Key)
+                  </label>
+                  <input
+                    type="text"
                     value={settings.sms_api_key || ''}
                     onChange={(e) => handleChange('sms_api_key', e.target.value)}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                    placeholder="API anahtarınızı girin"
+                    className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-emerald-600 focus:border-emerald-600 bg-white font-mono text-sm"
+                    placeholder="İleti Merkezi API Key"
                   />
-                  <p className="text-xs text-gray-500 mt-1">toplusmsapi.com panelinden alacağınız Public Key</p>
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">API Private Key (API Hash)</label>
-                  <input 
-                    type="password" 
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    API Hash (Secret / Private Hash)
+                  </label>
+                  <input
+                    type="password"
                     value={settings.sms_api_hash || ''}
                     onChange={(e) => handleChange('sms_api_hash', e.target.value)}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                    placeholder="API gizli anahtarınızı girin"
+                    className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-emerald-600 focus:border-emerald-600 bg-white font-mono text-sm"
+                    placeholder="İleti Merkezi API Hash"
                   />
-                  <p className="text-xs text-gray-500 mt-1">toplusmsapi.com panelinden alacağınız Private Key / Hash</p>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    İYS Gönderim Modu
+                  </label>
+                  <select
+                    value={settings.sms_iys || '0'}
+                    onChange={(e) => handleChange('sms_iys', e.target.value)}
+                    className="w-full px-3.5 py-2 border border-slate-300 rounded-lg focus:ring-emerald-600 focus:border-emerald-600 bg-white text-sm"
+                  >
+                    <option value="0">0 — Bilgilendirme / İYS Muaf (Fatura, Bakiye, Mutabakat)</option>
+                    <option value="1">1 — Ticari / İYS Kontrollü (Kampanya, Pazarlama)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    İYS Alıcı Listesi (Ticari Mod İçin)
+                  </label>
+                  <select
+                    value={settings.sms_iys_list || 'BIREYSEL'}
+                    onChange={(e) => handleChange('sms_iys_list', e.target.value)}
+                    disabled={(settings.sms_iys || '0') !== '1'}
+                    className="w-full px-3.5 py-2 border border-slate-300 rounded-lg focus:ring-emerald-600 focus:border-emerald-600 bg-white text-sm disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="BIREYSEL">BIREYSEL (Son Tüketici)</option>
+                    <option value="TACIR">TACIR (Şirket / Kurumsal)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Test SMS Box */}
+              <div className="p-5 bg-white rounded-xl border border-slate-200 space-y-3">
+                <div className="text-sm font-semibold text-slate-900">Hızlı Test SMS Gönderimi</div>
+                <p className="text-xs text-slate-500">
+                  Ayarlarınızı kaydetmeden önce veya kaydettikten sonra kendi telefonunuza test SMS göndererek başlık ve iletimi doğrulayabilirsiniz.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-4">
+                    <input
+                      type="text"
+                      value={smsTestPhone}
+                      onChange={(e) => setSmsTestPhone(e.target.value)}
+                      placeholder="05XX XXX XX XX"
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono focus:ring-emerald-600 focus:border-emerald-600"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <input
+                      type="text"
+                      value={smsTestMessage}
+                      onChange={(e) => setSmsTestMessage(e.target.value)}
+                      placeholder="Test mesaj metni..."
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:ring-emerald-600 focus:border-emerald-600"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <button
+                      type="button"
+                      onClick={handleSendTestSms}
+                      disabled={isSendingTestSms}
+                      className="w-full px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-2"
+                    >
+                      <MessageSquare size={14} />
+                      {isSendingTestSms ? 'Gönderiliyor...' : 'Test SMS Gönder'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

@@ -74,10 +74,12 @@ export function reloadFallbackDb() {
   }
 }
 
+const GLOBAL_TABLES = new Set(['tenants', 'license_packages', 'superadmin_auth']);
+
 export function getFallbackTable(table: string, vkn?: string) {
   if (!dbData[table]) dbData[table] = [];
   if (vkn) {
-     if (table === 'tenants') return dbData[table];
+     if (GLOBAL_TABLES.has(table)) return dbData[table];
      return dbData[table].filter(r => String(r.vkn) === String(vkn));
   }
   return dbData[table];
@@ -88,7 +90,9 @@ export function insertFallbackRow(table: string, row: any) {
   
   // Prevent duplicates
   if (row.id) {
-    const existingIndex = dbData[table].findIndex(r => String(r.id) === String(row.id) && String(r.vkn) === String(row.vkn));
+    const existingIndex = GLOBAL_TABLES.has(table)
+      ? dbData[table].findIndex(r => String(r.id) === String(row.id))
+      : dbData[table].findIndex(r => String(r.id) === String(row.id) && String(r.vkn) === String(row.vkn));
     if (existingIndex !== -1) {
       dbData[table][existingIndex] = { ...dbData[table][existingIndex], ...row };
       save();
@@ -114,6 +118,19 @@ export function updateFallbackRow(table: string, id: string, vkn: string, update
      return null;
   }
 
+  if (GLOBAL_TABLES.has(table)) {
+     const index = dbData[table].findIndex(r => String(r.id) === String(id));
+     if (index !== -1) {
+       dbData[table][index] = { ...dbData[table][index], ...updates, id };
+       save();
+       return dbData[table][index];
+     }
+     const newRow = { ...updates, id };
+     dbData[table].push(newRow);
+     save();
+     return newRow;
+  }
+
   const index = dbData[table].findIndex(r => String(r.id) === String(id) && String(r.vkn) === String(vkn));
   if (index !== -1) {
     dbData[table][index] = { ...dbData[table][index], ...updates, id, vkn };
@@ -133,6 +150,16 @@ export function deleteFallbackRow(table: string, id: string, vkn: string) {
   
   if (table === 'tenants') {
      const index = dbData[table].findIndex(r => String(r.vkn) === String(id));
+     if (index !== -1) {
+       dbData[table].splice(index, 1);
+       save();
+       return true;
+     }
+     return false;
+  }
+
+  if (GLOBAL_TABLES.has(table)) {
+     const index = dbData[table].findIndex(r => String(r.id) === String(id));
      if (index !== -1) {
        dbData[table].splice(index, 1);
        save();

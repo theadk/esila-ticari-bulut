@@ -47,9 +47,25 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
     district: '',
     address: '',
     sector: '',
-    package: 'Aylık' as 'Aylık' | 'Yıllık',
+    package: 'Aylık',
     isEsilaCustomer: false
   });
+  const [availablePackages, setAvailablePackages] = useState<
+    Array<{
+      id: string;
+      code?: string;
+      name: string;
+      description?: string;
+      price: number;
+      currency?: string;
+      billingPeriod?: string;
+      durationMonths?: number;
+      modules?: string[];
+      smsLimit?: number;
+      emailLimit?: number;
+      badgeText?: string;
+    }>
+  >([]);
   const [isRegistering, setIsRegistering] = useState(false);
 
   // IBAN / EFT Payment State
@@ -88,6 +104,22 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
         if (data?.ibanAccounts?.length) {
           setIbanAccounts(data.ibanAccounts);
           setPaymentForm(prev => ({ ...prev, selectedBank: data.ibanAccounts[0].bankName }));
+        }
+      })
+      .catch(() => {});
+  }, [view]);
+
+  useEffect(() => {
+    if (view !== 'register') return;
+    fetch('/api/packages')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (Array.isArray(data) && data.length > 0) {
+          setAvailablePackages(data);
+          setRegisterForm(prev => {
+            if (data.some((p: any) => p.name === prev.package)) return prev;
+            return { ...prev, package: data[0].name };
+          });
         }
       })
       .catch(() => {});
@@ -166,6 +198,7 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
 
     setIsRegistering(true);
     try {
+      const selectedPkg = availablePackages.find(p => p.name === registerForm.package);
       const promise = fetch('/api/tenants', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -180,7 +213,12 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
           sector: registerForm.sector,
           isEsilaCustomer: registerForm.isEsilaCustomer,
           package: registerForm.package || 'Aylık',
-          modules: ['dashboard', 'cariler', 'urunler', 'depo', 'siparisler', 'kasa', 'personel', 'teklifler', 'mutabakat', 'raporlar', 'ariza']
+          modules:
+            selectedPkg?.modules && selectedPkg.modules.length > 0
+              ? selectedPkg.modules
+              : ['dashboard', 'cariler', 'urunler', 'depo', 'siparisler', 'kasa', 'personel', 'teklif', 'mutabakat', 'raporlar', 'ariza'],
+          smsLimit: selectedPkg?.smsLimit,
+          emailLimit: selectedPkg?.emailLimit,
         })
       }).then(async res => {
         if (!res.ok) throw new Error();
@@ -754,61 +792,78 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
                   <CheckCircle2 size={15} className="text-emerald-600" />
                   1. Lisans Paketi Tercihiniz
                 </h3>
-                <span className="text-[11px] text-emerald-700 font-medium">Tüm Modüller Dahil</span>
+                <span className="text-[11px] text-emerald-700 font-medium">
+                  {availablePackages.length > 0 ? `${availablePackages.length} Aktif Paket` : 'Tüm Modüller Dahil'}
+                </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setRegisterForm({ ...registerForm, package: 'Aylık' })}
-                  className={`p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer ${
-                    registerForm.package === 'Aylık'
-                      ? 'bg-white border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs'
-                      : 'bg-white/70 border-gray-200 hover:border-emerald-300'
-                  }`}
-                >
-                  <div>
-                    <div className="text-sm font-bold text-gray-800">Aylık Paket (1 Ay)</div>
-                    <div className="text-xs text-gray-500 mt-0.5">Aylık yenilenen standart bulut ERP lisansı</div>
-                  </div>
-                  <div
-                    className={`w-5 h-5 rounded-full border flex items-center justify-center ${
-                      registerForm.package === 'Aylık'
-                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                        : 'border-gray-300 bg-white'
-                    }`}
-                  >
-                    {registerForm.package === 'Aylık' && <Check size={12} />}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setRegisterForm({ ...registerForm, package: 'Yıllık' })}
-                  className={`p-3 rounded-xl border text-left transition-all flex items-center justify-between cursor-pointer ${
-                    registerForm.package === 'Yıllık'
-                      ? 'bg-white border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs'
-                      : 'bg-white/70 border-gray-200 hover:border-emerald-300'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-bold text-gray-800">Yıllık Paket (12 Ay)</span>
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                        Avantajlı
-                      </span>
-                    </div>
-                    <div className="text-xs text-gray-500 mt-0.5">1 yıl boyunca kesintisiz tam paket kullanım</div>
-                  </div>
-                  <div
-                    className={`w-5 h-5 rounded-full border flex items-center justify-center ${
-                      registerForm.package === 'Yıllık'
-                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                        : 'border-gray-300 bg-white'
-                    }`}
-                  >
-                    {registerForm.package === 'Yıllık' && <Check size={12} />}
-                  </div>
-                </button>
+                {(availablePackages.length > 0
+                  ? availablePackages
+                  : [
+                      {
+                        id: 'default-aylik',
+                        name: 'Aylık',
+                        description: 'Aylık yenilenen standart bulut ERP lisansı',
+                        price: 1250,
+                        currency: 'TRY',
+                        durationMonths: 1,
+                        badgeText: '',
+                      },
+                      {
+                        id: 'default-yillik',
+                        name: 'Yıllık',
+                        description: '1 yıl boyunca kesintisiz tam paket kullanım',
+                        price: 12000,
+                        currency: 'TRY',
+                        durationMonths: 12,
+                        badgeText: 'Avantajlı',
+                      },
+                    ]
+                ).map(pkg => {
+                  const selected = registerForm.package === pkg.name;
+                  const sym = pkg.currency === 'USD' ? '$' : pkg.currency === 'EUR' ? '€' : '₺';
+                  const formattedPrice = Number(pkg.price || 0).toLocaleString('tr-TR');
+                  const priceLabel = pkg.currency === 'TRY' || !pkg.currency ? `${formattedPrice} ${sym}` : `${sym}${formattedPrice}`;
+                  return (
+                    <button
+                      key={pkg.id}
+                      type="button"
+                      onClick={() => setRegisterForm({ ...registerForm, package: pkg.name })}
+                      className={`p-3 rounded-xl border text-left transition-all flex items-start justify-between gap-2 cursor-pointer ${
+                        selected
+                          ? 'bg-white border-emerald-600 ring-2 ring-emerald-500/20 shadow-xs'
+                          : 'bg-white/70 border-gray-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-sm font-bold text-gray-800">{pkg.name}</span>
+                          {pkg.badgeText && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                              {pkg.badgeText}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono font-bold text-emerald-700 mt-0.5">
+                          {priceLabel}
+                          {pkg.durationMonths && pkg.durationMonths < 1200 ? ` / ${pkg.durationMonths} Ay` : ''}
+                        </div>
+                        {pkg.description && (
+                          <div className="text-xs text-gray-500 mt-0.5 line-clamp-2">{pkg.description}</div>
+                        )}
+                      </div>
+                      <div
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                          selected
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-gray-300 bg-white'
+                        }`}
+                      >
+                        {selected && <Check size={12} />}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

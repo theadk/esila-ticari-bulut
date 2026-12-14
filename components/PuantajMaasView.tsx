@@ -8,6 +8,7 @@ import { Check, Mail } from "lucide-react";
 import toast from "react-hot-toast";
 
 export const PuantajMaasView: React.FC = () => {
+  const store = useAppStore() as any;
   const {
     personnel,
     setPersonnel,
@@ -19,9 +20,26 @@ export const PuantajMaasView: React.FC = () => {
     setSalaryAdjustments,
     cashTransactions,
     setCashTransactions,
-    performanceScores,
-    setPerformanceScores,
-  } = useAppStore();
+  } = store;
+  const [localPerformanceScores, setLocalPerformanceScores] = useState<PerformanceScore[]>(() => {
+    try {
+      const saved = localStorage.getItem('esila_performance_scores');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const performanceScores: PerformanceScore[] = store.performanceScores ?? localPerformanceScores;
+  const setPerformanceScores = (next: PerformanceScore[]) => {
+    if (typeof store.setPerformanceScores === 'function') {
+      store.setPerformanceScores(next);
+    } else {
+      setLocalPerformanceScores(next);
+      try {
+        localStorage.setItem('esila_performance_scores', JSON.stringify(next));
+      } catch {}
+    }
+  };
   const [selectedMonth, setSelectedMonth] = useState(() =>
     new Date().toISOString().substring(0, 7),
   );

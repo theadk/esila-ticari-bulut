@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Plus, ChevronDown, MoreHorizontal, Search, Edit2, Trash2, Mail, Phone, MapPin, X, Save, Building, User, FileText, History, Download, CreditCard, Send, Upload, Printer, MessageCircle, MessageSquare, CheckCircle, Landmark, Mic, MicOff, Calendar, Link2 } from 'lucide-react';
+import { Plus, ChevronDown, MoreHorizontal, Search, Edit2, Trash2, Mail, Phone, MapPin, X, Save, Building, User, FileText, History, Download, CreditCard, Send, Upload, Printer, MessageCircle, MessageSquare, CheckCircle, Landmark, Mic, MicOff, Calendar, Link2, AlertCircle } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Customer, CustomerTransaction, CashTransaction } from '../types';
 import { useAppStore } from '../lib/store';
@@ -14,6 +14,7 @@ import { CariRaporModal } from '../components/CariRaporModal';
 import { escapeHtml, printHtmlDocument, downloadHtmlAsPdf, wrapPrintableHtml } from '../lib/printUtils';
 import { WhatsAppSendModal } from '../components/WhatsAppSendModal';
 import { PaytrPaymentModal } from '../components/PaytrPaymentModal';
+import { CariFormModal } from '../components/CariFormModal';
 import { buildCariWhatsAppMessage, buildCariStatementSummary, normalizePhoneClient } from '../lib/whatsapp';
 
 const INITIAL_FORM: Customer = {
@@ -2078,345 +2079,16 @@ export const Cariler: React.FC = () => {
       </div>
       )}
 
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-full sm:max-w-3xl max-h-[90vh] flex flex-col">
-            <div className="p-4 sm:p-6 border-b bg-gray-50 flex justify-between items-center rounded-t-xl shrink-0">
-              <div>
-                <h3 className="font-bold text-xl text-gray-800">{isEditing ? 'Cari Düzenle' : 'Yeni Cari Ekle'}</h3>
-                <p className="text-sm text-gray-500 mt-1">Müşteri veya tedarikçi bilgilerini eksiksiz doldurun.</p>
-              </div>
-              <button type="button" onClick={() => setIsModalOpen(false)} className="p-2 text-gray-500 hover:bg-gray-200 rounded-lg hover:text-red-500 transition-colors">
-                <X size={24} />
-              </button>
-            </div>
-            
-            <form onSubmit={handleSave} className="flex flex-col overflow-hidden">
-              <div className="p-4 sm:p-6 space-y-6 overflow-y-auto">
-              
-                {isEditing && formData.riskLimit && formData.balance > formData.riskLimit && (
-                  <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-lg mb-2">
-                    <div className="flex items-center gap-2">
-                      <Landmark className="text-red-500" size={20} />
-                      <p className="text-red-700 font-medium">Uyarı: Bu carinin bakiyesi ({(formData.balance || 0).toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}), belirlenen risk limitini ({(formData.riskLimit || 0).toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}) aşmaktadır!</p>
-                    </div>
-                  </div>
-                )}
-
-                   <div className="flex gap-4 sm:p-6 pb-4 border-b">
-                <div className="flex-1">
-                   <label className="block text-sm font-semibold text-gray-700 mb-2">Cari Türü</label>
-                   <div className="flex flex-wrap gap-4">
-                     <label className="flex items-center gap-2 cursor-pointer">
-                        <input 
-                          type="radio" 
-                          name="customerType" 
-                          value="Şahıs" 
-                          checked={formData.customerType === 'Şahıs'}
-                          onChange={(e) => setFormData({...formData, customerType: e.target.value as 'Şahıs'|'Tüzel', taxNumber: ''})}
-                          className="text-emerald-600 focus:ring-emerald-500 w-4 h-4"
-                        />
-                        <span>Şahıs</span>
-                     </label>
-                     <label className="flex items-center gap-2 cursor-pointer">
-                        <input 
-                          type="radio" 
-                          name="customerType" 
-                          value="Tüzel" 
-                          checked={formData.customerType === 'Tüzel'}
-                          onChange={(e) => setFormData({...formData, customerType: e.target.value as 'Şahıs'|'Tüzel', taxNumber: ''})}
-                          className="text-emerald-600 focus:ring-emerald-500 w-4 h-4"
-                        />
-                        <span>Tüzel</span>
-                     </label>
-                   </div>
-                </div>
-                <div className="flex-1">
-                   <label className="block text-sm font-semibold text-gray-700 mb-2">Bağlantı Tipi</label>
-                   <div className="flex flex-wrap gap-4">
-                     <label className="flex items-center gap-2 cursor-pointer">
-                        <input 
-                          type="radio" 
-                          name="connectionType" 
-                          value="Alıcı" 
-                          checked={formData.type === 'Alıcı'}
-                          onChange={(e) => setFormData({...formData, type: e.target.value as 'Alıcı'|'Satıcı'})}
-                          className="text-emerald-600 focus:ring-emerald-500 w-4 h-4"
-                        />
-                        <span>Alıcı (Müşteri)</span>
-                     </label>
-                     <label className="flex items-center gap-2 cursor-pointer">
-                        <input 
-                          type="radio" 
-                          name="connectionType" 
-                          value="Satıcı" 
-                          checked={formData.type === 'Satıcı'}
-                          onChange={(e) => setFormData({...formData, type: e.target.value as 'Alıcı'|'Satıcı'})}
-                          className="text-emerald-600 focus:ring-emerald-500 w-4 h-4"
-                        />
-                        <span>Satıcı (Tedarikçi)</span>
-                     </label>
-                   </div>
-                </div>
-              </div>
-
-              {/* Temel Bilgiler */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:p-6">
-                <div className="md:col-span-2">
-                  <h4 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-4">Temel Bilgiler</h4>
-                </div>
-
-                <div className="md:col-span-1">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    {formData.customerType === 'Şahıs' ? 'Ad Soyad' : 'Yetkili Adı Soyadı'}
-                  </label>
-                  <input 
-                    required={formData.customerType === 'Şahıs'}
-                    type="text" 
-                    value={formData.name || ''}
-                    onChange={(e) => setFormData({...formData, name: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="Örn: Ahmet Yılmaz"
-                  />
-                </div>
-
-                <div className="md:col-span-1">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    {formData.customerType === 'Şahıs' ? 'Firma Adı (İsteğe Bağlı)' : 'Firma Ünvanı'}
-                  </label>
-                  <input 
-                    required={formData.customerType === 'Tüzel'}
-                    type="text" 
-                    value={formData.companyName || ''}
-                    onChange={(e) => setFormData({...formData, companyName: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="Örn: Yılmaz Ticaret"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Telefon</label>
-                  <input 
-                    type="text" 
-                    value={formData.phone || ''}
-                    onChange={(e) => setFormData({...formData, phone: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="05XX XXX XX XX"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">E-Posta</label>
-                  <input 
-                    type="email" 
-                    value={formData.email || ''}
-                    onChange={(e) => setFormData({...formData, email: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="ornek@firma.com"
-                  />
-                </div>
-              </div>
-
-              {/* Ticari Bilgiler */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:p-6 pt-4 border-t">
-                 <div className="md:col-span-2">
-                  <h4 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-4">Ticari Bilgiler</h4>
-                 </div>
-                 
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Vergi Dairesi</label>
-                    <input 
-                      type="text" 
-                      value={formData.taxOffice || ''}
-                      onChange={(e) => setFormData({...formData, taxOffice: e.target.value})}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                      placeholder="Örn: Kadıköy V.D."
-                    />
-                 </div>
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      {formData.customerType === 'Şahıs' ? 'TC Kimlik Numarası' : 'Vergi Numarası'}
-                    </label>
-                    <input 
-                      type="text" 
-                      maxLength={formData.customerType === 'Şahıs' ? 11 : 10}
-                      value={formData.taxNumber || ''}
-                      onChange={(e) => {
-                         const val = e.target.value.replace(/\D/g, ''); // Sadece sayılar
-                         setFormData({...formData, taxNumber: val})
-                      }}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                      placeholder={formData.customerType === 'Şahıs' ? '11 Haneli TC Kimlik No' : '10 Haneli Vergi No'}
-                    />
-                 </div>
-
-                 <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-1">IBAN Numarası</label>
-                    <input 
-                      type="text" 
-                      value={formData.iban || ''}
-                      onChange={(e) => setFormData({...formData, iban: e.target.value.toUpperCase()})}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                      placeholder="TR00 0000 0000 0000 0000 0000 00"
-                    />
-                 </div>
-              </div>
-
-              {/* Adres Bilgileri */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:p-6 pt-4 border-t">
-                 <div className="md:col-span-2">
-                  <h4 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-4">Adres Bilgileri</h4>
-                 </div>
-                 
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">İl (Şehir)</label>
-                    <select
-                      value={formData.city || ''}
-                      onChange={(e) => setFormData({...formData, city: e.target.value, district: ''})}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                    >
-                      <option value="">İl Seçin</option>
-                      {provinces.map(p => (
-                        <option key={p.id} value={p.name}>{p.name}</option>
-                      ))}
-                    </select>
-                 </div>
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">İlçe</label>
-                    <select
-                      value={formData.district || ''}
-                      onChange={(e) => setFormData({...formData, district: e.target.value})}
-                      disabled={!formData.city || districts.length === 0}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white disabled:bg-gray-100"
-                    >
-                      <option value="">İlçe Seçin</option>
-                      {districts.map(d => (
-                        <option key={d.id} value={d.name}>{d.name}</option>
-                      ))}
-                    </select>
-                 </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Açık Adres</label>
-                  <textarea 
-                    rows={2}
-                    value={formData.address || ''}
-                    onChange={(e) => setFormData({...formData, address: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    placeholder="Mahalle, Sokak, No, Daire vb."
-                  />
-                </div>
-              </div>
-
-              {/* E-Fatura Varsayılanları */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:p-6 pt-4 border-t">
-                 <div className="md:col-span-3">
-                  <h4 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-2">E-Fatura Ayarları (Varsayılan)</h4>
-                  <p className="text-xs text-gray-500 mb-4">Bu cari için işlem yapıldığında seçili e-fatura ayarları otomatik olarak tanımlanır.</p>
-                 </div>
-
-                 <div>
-                   <label className="block text-sm font-medium text-gray-700 mb-1">Fatura Formatı</label>
-                   <select 
-                     value={formData.efaturaType || ''} 
-                     onChange={(e) => setFormData({...formData, efaturaType: e.target.value})}
-                     className="w-full p-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 text-sm bg-white"
-                   >
-                     <option value="">Seçiniz</option>
-                     <option value="E-Fatura">E-Fatura (Mükellef)</option>
-                     <option value="E-Arşiv">E-Arşiv (Son Tüketici)</option>
-                   </select>
-                 </div>
-
-                 <div>
-                   <label className="block text-sm font-medium text-gray-700 mb-1">Fatura Türü (GİB)</label>
-                   <select 
-                     value={formData.efaturaInvoiceType || ''} 
-                     onChange={(e) => setFormData({...formData, efaturaInvoiceType: e.target.value})}
-                     className="w-full p-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 text-sm bg-white"
-                   >
-                     <option value="">Seçiniz</option>
-                     <option value="SATIS">Satış</option>
-                     <option value="IADE">İade</option>
-                     <option value="TEVKIFAT">Tevkifat</option>
-                     <option value="ISTISNA">İstisna</option>
-                     <option value="OZELMATRAH">Özel Matrah</option>
-                     <option value="IHRACKAYITLI">İhraç Kayıtlı</option>
-                     <option value="SGK">SGK</option>
-                   </select>
-                 </div>
-
-                 <div>
-                   <label className="block text-sm font-medium text-gray-700 mb-1">Senaryo Türü</label>
-                   <select 
-                     value={formData.efaturaScenario || ''} 
-                     onChange={(e) => setFormData({...formData, efaturaScenario: e.target.value})}
-                     className="w-full p-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 text-sm bg-white"
-                   >
-                     <option value="">Seçiniz</option>
-                     <option value="TICARIFATURA">Ticari Fatura</option>
-                     <option value="TEMELFATURA">Temel Fatura</option>
-                     <option value="EARSIVFATURA">E-Arşiv Fatura</option>
-                     <option value="KAMUFATURA">Kamu Faturası</option>
-                     <option value="YOLCUBERABERFATURA">Yolcu Beraberi Fatura</option>
-                     <option value="IHRACAT">İhracat Faturası</option>
-                   </select>
-                 </div>
-              </div>
-
-              {/* Finansal */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:p-6 pt-4 border-t">
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Cari Durumu</label>
-                    <select
-                      value={formData.status}
-                      onChange={(e) => setFormData({...formData, status: e.target.value as 'Aktif'|'Pasif'})}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                    >
-                      <option value="Aktif">Aktif</option>
-                      <option value="Pasif">Pasif</option>
-                    </select>
-                 </div>
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Açılış Bakiyesi (₺)</label>
-                    <input 
-                      type="number" 
-                      value={formData.balance}
-                      onChange={(e) => setFormData({...formData, balance: Number(e.target.value)})}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                    />
-                 </div>
-                 <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Risk Limiti (₺)</label>
-                    <input 
-                      type="number" 
-                      value={formData.riskLimit || ''}
-                      onChange={(e) => setFormData({...formData, riskLimit: Number(e.target.value) || undefined})}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                      placeholder="Örn: 50000"
-                    />
-                 </div>
-              </div>
-              </div>
-              <div className="p-4 sm:p-6 bg-gray-50 border-t flex justify-end gap-3 rounded-b-xl shrink-0">
-                <button 
-                  type="button"
-                  onClick={() => setIsModalOpen(false)} 
-                  className="px-6 py-2.5 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors font-medium border border-gray-200"
-                >
-                  İptal
-                </button>
-                <button 
-                  type="submit" 
-                  className="px-8 py-2.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors flex items-center gap-2 font-medium shadow-sm"
-                >
-                  <Save size={18} />
-                  Kaydet
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <CariFormModal
+        isOpen={isModalOpen}
+        isEditing={isEditing}
+        formData={formData}
+        setFormData={setFormData}
+        provinces={provinces}
+        districts={districts}
+        onClose={() => setIsModalOpen(false)}
+        onSubmit={handleSave}
+      />
 
       {/* History / Ekstre Modal */}
       {isHistoryModalOpen && selectedCustomerForHistory && (
@@ -3803,22 +3475,8 @@ export const Cariler: React.FC = () => {
                   const textToSend = reminderSMSText || "Sayın müşterimiz, sistemimizde vadesi yaklaşan veya geçmiş taksit ödemeniz bulunmaktadır. Detaylı bilgi için lütfen iletişime geçiniz.";
                   
                   try {
-                    const tenantId = localStorage.getItem('esila_tenant_id') || '1111111111';
-                    const res = await fetch('/api/send-sms', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
-                      body: JSON.stringify({
-                        phones: phones.map(p => {
-                           const phone = p.replace(/\D/g, '');
-                           return phone.startsWith('90') ? phone : (phone.startsWith('0') ? '9' + phone : '90' + phone);
-                        }),
-                        message: textToSend
-                      })
-                    });
-                    const data = await res.json();
-                    if (!data.success) throw new Error(data.error || "Bilinmeyen hata");
-                    
-                    toast.success(phones.length + " adet SMS başarıyla gönderildi.");
+                    await sendSMS(store.settings, phones, textToSend);
+                    toast.success(`${phones.length} adet SMS başarıyla gönderildi.`);
                     setReminderSMSText('');
                     setIsReminderSMSOpen(false);
                     setSelectedReminderIds([]);

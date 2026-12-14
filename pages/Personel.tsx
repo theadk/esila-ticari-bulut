@@ -3432,6 +3432,92 @@ export const Personel: React.FC = () => {
       {activeTab === "Maaş Bordrosu" && <MaasBordrosuView />}
 
       {activeTab === "KPI & Performans" && <KPIView />}
+
+      {/* Single Personnel WhatsApp Business Modal */}
+      {waPersonnelModal && (
+        <WhatsAppSendModal
+          isOpen={Boolean(waPersonnelModal)}
+          onClose={() => setWaPersonnelModal(null)}
+          module="personel"
+          title={`Personel WhatsApp Gönderimi — ${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`}
+          recipientName={`${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim()}
+          phone={waPersonnelModal.phone || ""}
+          entityId={waPersonnelModal.id}
+          initialMessage={buildPersonelWhatsAppMessage({
+            personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+            role: waPersonnelModal.position,
+            salary: Number(waPersonnelModal.salary) || 0,
+            companyName: store.settings?.companyName || "Esila Ticari",
+            mode: "genel",
+          })}
+          presetTemplates={[
+            {
+              label: "Genel Duyuru",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "genel",
+              }),
+            },
+            {
+              label: "Maaş / Bordro",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "maas",
+              }),
+            },
+            {
+              label: "İzin Bildirimi",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "izin",
+              }),
+            },
+            {
+              label: "Görev / Vardiya",
+              body: buildPersonelWhatsAppMessage({
+                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
+                role: waPersonnelModal.position,
+                salary: Number(waPersonnelModal.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "gorev",
+              }),
+            },
+          ]}
+        />
+      )}
+
+      {/* Bulk Personnel WhatsApp Business Modal */}
+      {waBulkPersonnelOpen && (
+        <WhatsAppSendModal
+          isOpen={waBulkPersonnelOpen}
+          onClose={() => setWaBulkPersonnelOpen(false)}
+          module="personel"
+          title="Personellere Toplu WhatsApp Duyurusu"
+          bulkRecipients={filteredPersonnel
+            .filter((p) => Boolean(p.phone))
+            .map((p) => ({
+              entityId: p.id,
+              recipientName: `${p.firstName} ${p.lastName}`.trim(),
+              phone: p.phone,
+              message: buildPersonelWhatsAppMessage({
+                personnelName: `${p.firstName} ${p.lastName}`.trim(),
+                role: p.position,
+                salary: Number(p.salary) || 0,
+                companyName: store.settings?.companyName || "Esila Ticari",
+                mode: "genel",
+              }),
+            }))}
+        />
+      )}
     </div>
   );
 };
@@ -4794,92 +4880,6 @@ const RecruitmentView: React.FC = () => {
             </form>
           </div>
         </div>
-      )}
-
-      {/* Single Personnel WhatsApp Business Modal */}
-      {waPersonnelModal && (
-        <WhatsAppSendModal
-          isOpen={Boolean(waPersonnelModal)}
-          onClose={() => setWaPersonnelModal(null)}
-          module="personel"
-          title={`Personel WhatsApp Gönderimi — ${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`}
-          recipientName={`${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim()}
-          phone={waPersonnelModal.phone || ""}
-          entityId={waPersonnelModal.id}
-          initialMessage={buildPersonelWhatsAppMessage({
-            personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
-            role: waPersonnelModal.position,
-            salary: Number(waPersonnelModal.salary) || 0,
-            companyName: store.settings?.companyName || "Esila Ticari",
-            mode: "genel",
-          })}
-          presetTemplates={[
-            {
-              label: "Genel Duyuru",
-              body: buildPersonelWhatsAppMessage({
-                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
-                role: waPersonnelModal.position,
-                salary: Number(waPersonnelModal.salary) || 0,
-                companyName: store.settings?.companyName || "Esila Ticari",
-                mode: "genel",
-              }),
-            },
-            {
-              label: "Maaş / Bordro",
-              body: buildPersonelWhatsAppMessage({
-                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
-                role: waPersonnelModal.position,
-                salary: Number(waPersonnelModal.salary) || 0,
-                companyName: store.settings?.companyName || "Esila Ticari",
-                mode: "maas",
-              }),
-            },
-            {
-              label: "İzin Bildirimi",
-              body: buildPersonelWhatsAppMessage({
-                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
-                role: waPersonnelModal.position,
-                salary: Number(waPersonnelModal.salary) || 0,
-                companyName: store.settings?.companyName || "Esila Ticari",
-                mode: "izin",
-              }),
-            },
-            {
-              label: "Görev / Vardiya",
-              body: buildPersonelWhatsAppMessage({
-                personnelName: `${waPersonnelModal.firstName} ${waPersonnelModal.lastName}`.trim(),
-                role: waPersonnelModal.position,
-                salary: Number(waPersonnelModal.salary) || 0,
-                companyName: store.settings?.companyName || "Esila Ticari",
-                mode: "gorev",
-              }),
-            },
-          ]}
-        />
-      )}
-
-      {/* Bulk Personnel WhatsApp Business Modal */}
-      {waBulkPersonnelOpen && (
-        <WhatsAppSendModal
-          isOpen={waBulkPersonnelOpen}
-          onClose={() => setWaBulkPersonnelOpen(false)}
-          module="personel"
-          title="Personellere Toplu WhatsApp Duyurusu"
-          bulkRecipients={filteredPersonnel
-            .filter((p) => Boolean(p.phone))
-            .map((p) => ({
-              entityId: p.id,
-              recipientName: `${p.firstName} ${p.lastName}`.trim(),
-              phone: p.phone,
-              message: buildPersonelWhatsAppMessage({
-                personnelName: `${p.firstName} ${p.lastName}`.trim(),
-                role: p.position,
-                salary: Number(p.salary) || 0,
-                companyName: store.settings?.companyName || "Esila Ticari",
-                mode: "genel",
-              }),
-            }))}
-        />
       )}
     </div>
   );

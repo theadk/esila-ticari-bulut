@@ -70,7 +70,7 @@ const App: React.FC = () => {
   const publicTenantId = searchParams.get('t');
   const publicFormToken = searchParams.get('token');
   
-  const [isSuperAdminAuthenticated, setIsSuperAdminAuthenticated] = useState(false);
+  const [superAdminToken, setSuperAdminToken] = useState<string | null>(null);
 
   const handleLogout = async () => {
     try {
@@ -198,10 +198,29 @@ const App: React.FC = () => {
   }
 
   if (isSuperAdminRoute) {
-    if (!isSuperAdminAuthenticated) {
-      return <SuperAdminLogin onLogin={() => setIsSuperAdminAuthenticated(true)} />;
+    if (!superAdminToken) {
+      return (
+        <>
+          <Toaster position="top-right" />
+          <SuperAdminLogin onLogin={(token) => setSuperAdminToken(token)} />
+        </>
+      );
     }
-    return <SuperAdminDashboard onLogout={() => setIsSuperAdminAuthenticated(false)} />;
+    return (
+      <>
+        <Toaster position="top-right" />
+        <SuperAdminDashboard
+          authToken={superAdminToken}
+          onLogout={() => {
+            fetch('/api/superadmin/logout', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${superAdminToken}` },
+            }).catch(() => {});
+            setSuperAdminToken(null);
+          }}
+        />
+      </>
+    );
   }
 
   if (!isAuthenticated) {
@@ -261,9 +280,11 @@ const App: React.FC = () => {
         
         {/* Header - Hidden on print */}
         <Header 
+          activePage={activePage}
           setActivePage={setActivePage} 
           onLogout={handleLogout} 
-          toggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)} 
+          toggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
 
         {/* Dynamic Page Content */}

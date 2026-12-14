@@ -1,15 +1,50 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Bell, Search, User, LogOut, Settings as SettingsIcon, Package, FileText, ShoppingCart, Users, Menu, LifeBuoy, X, Maximize, Minimize } from 'lucide-react';
+import { Bell, Search, User, LogOut, Settings as SettingsIcon, Package, ShoppingCart, Users, Menu, LifeBuoy, X, Maximize, Minimize, Command, ChevronRight } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { toast } from 'react-hot-toast';
 
+const PAGE_TITLES: Record<string, string> = {
+  dashboard: 'Yönetim Paneli',
+  hizlisatis: 'Hızlı Satış',
+  cariler: 'Cariler',
+  urunler: 'Ürünler',
+  satislar: 'Satışlar',
+  siparisler: 'Siparişler',
+  satinalma: 'Satın Alma',
+  uretim: 'Üretim',
+  efatura: 'E-Fatura',
+  depo: 'Depo',
+  sayim: 'Stok Sayım',
+  kasa: 'Kasa & Banka',
+  ceksenet: 'Çek & Senet',
+  personel: 'Personel',
+  crm: 'CRM & Kampanya',
+  whatsapp: 'WhatsApp Business',
+  mutabakat: 'Mutabakat',
+  ariza: 'Arıza Formları',
+  ajanda: 'Ajanda & Notlar',
+  dokumanlar: 'Dökümanlar',
+  raporlar: 'Raporlar',
+  teklif: 'Teklifler',
+  ayarlar: 'Ayarlar',
+  tanitim: 'Tanıtım',
+};
+
 interface HeaderProps {
+  activePage?: string;
   setActivePage: (page: string) => void;
   onLogout: () => void;
   toggleMobileMenu: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ setActivePage, onLogout, toggleMobileMenu }) => {
+export const Header: React.FC<HeaderProps> = ({
+  activePage = 'dashboard',
+  setActivePage,
+  onLogout,
+  toggleMobileMenu,
+  onOpenCommandPalette,
+}) => {
   const store = useAppStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [showResults, setShowResults] = useState(false);
@@ -213,20 +248,41 @@ export const Header: React.FC<HeaderProps> = ({ setActivePage, onLogout, toggleM
 
   const hasSearchResults = searchResults.products.length > 0 || searchResults.customers.length > 0 || searchResults.orders.length > 0;
 
+  const currentPageTitle = PAGE_TITLES[activePage] || 'Yönetim Paneli';
+  const displayUserName = currentUser?.name || store.settings?.companyName || 'Yönetici';
+  const displayUserEmail = currentUser?.email || store.settings?.email || '';
+
   return (
-    <header className="h-16 bg-white shadow-sm border-b border-gray-100 flex items-center justify-between px-4 md:px-8 print:hidden relative z-30">
-      <div className="flex items-center gap-4">
+    <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-4 md:px-8 print:hidden relative z-30 gap-4">
+      <div className="flex items-center gap-4 min-w-0">
         {/* Mobile Menu Toggle */}
         <button 
+          type="button"
           onClick={toggleMobileMenu}
-          className="md:hidden p-2 -ml-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+          className="md:hidden p-2 -ml-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+          aria-label="Menüyü aç"
         >
-          <Menu size={24} />
+          <Menu size={22} />
         </button>
 
+        {/* Contextual Breadcrumb */}
+        <div className="hidden lg:flex items-center gap-2 text-sm text-slate-500 whitespace-nowrap shrink-0">
+          <button
+            type="button"
+            onClick={() => setActivePage('dashboard')}
+            className="hover:text-slate-900 transition-colors"
+          >
+            Esila Ticari
+          </button>
+          <ChevronRight size={14} className="text-slate-400" />
+          <span className="font-semibold text-slate-900">{currentPageTitle}</span>
+        </div>
+
+        <div className="hidden lg:block h-5 w-px bg-slate-200 shrink-0"></div>
+
         {/* Search */}
-        <div className="flex items-center text-gray-400 gap-2 relative" ref={searchRef}>
-           <Search size={20} className="hidden sm:block" />
+        <div className="flex items-center text-slate-400 gap-2 relative bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 focus-within:border-emerald-500 focus-within:bg-white transition-colors" ref={searchRef}>
+           <Search size={16} className="text-slate-400 shrink-0" />
            <input 
              type="text" 
              value={searchTerm}
@@ -235,9 +291,19 @@ export const Header: React.FC<HeaderProps> = ({ setActivePage, onLogout, toggleM
                setShowResults(true);
              }}
              onFocus={() => setShowResults(true)}
-             placeholder="Genel arama..." 
-             className="bg-transparent border-none focus:outline-none text-gray-600 placeholder-gray-400 w-32 sm:w-64" 
+             placeholder="Cari, ürün veya sipariş ara..." 
+             className="bg-transparent border-none focus:outline-none text-sm text-slate-700 placeholder-slate-400 w-36 sm:w-56 md:w-64" 
            />
+           {onOpenCommandPalette && (
+             <button
+               type="button"
+               onClick={onOpenCommandPalette}
+               title="Hızlı Komut Paleti (Ctrl+K)"
+               className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-slate-700 border border-slate-200 bg-white rounded px-1.5 py-0.5 shrink-0"
+             >
+               <Command size={10} />K
+             </button>
+           )}
          
           {/* Search Dropdown */}
           {showResults && searchTerm && (
@@ -363,23 +429,27 @@ export const Header: React.FC<HeaderProps> = ({ setActivePage, onLogout, toggleM
              onClick={() => setShowUserMenu(!showUserMenu)}
            >
              <div className="text-right hidden md:block">
-               <p className="text-sm font-semibold text-gray-700 group-hover:text-emerald-700 transition-colors">{store.settings.companyName.substring(0, 20)}</p>
-               <p className="text-xs text-gray-500">admin@esila.com</p>
+               <p className="text-sm font-semibold text-slate-800 group-hover:text-emerald-700 transition-colors whitespace-nowrap">
+                 {displayUserName.substring(0, 24)}
+               </p>
+               <p className="text-xs text-slate-500 whitespace-nowrap">
+                 {currentUser?.role || 'Yönetici'}{displayUserEmail ? ` · ${displayUserEmail}` : ''}
+               </p>
              </div>
-             <div className="h-10 w-10 bg-emerald-100 rounded-full flex items-center justify-center text-emerald-700 border-2 border-emerald-200 group-hover:border-emerald-300 transition-colors overflow-hidden">
+             <div className="h-9 w-9 bg-emerald-50 rounded-lg flex items-center justify-center text-emerald-700 border border-emerald-200 group-hover:border-emerald-300 transition-colors overflow-hidden shrink-0">
                 {store.settings.companyLogo ? (
                   <img src={store.settings.companyLogo} alt="Logo" className="w-full h-full object-cover" />
                 ) : (
-                  <User size={20} />
+                  <User size={18} />
                 )}
              </div>
            </div>
 
            {showUserMenu && (
-             <div className="absolute top-14 right-0 w-56 bg-white border border-gray-200 shadow-xl rounded-xl py-2 overflow-hidden">
-               <div className="px-4 py-3 border-b border-gray-100 mb-1">
-                 <p className="text-sm font-semibold text-gray-800">Yönetici Hesabı</p>
-                 <p className="text-xs text-gray-500 truncate">admin@esila.com</p>
+             <div className="absolute top-12 right-0 w-60 bg-white border border-slate-200 shadow-lg rounded-xl py-2 overflow-hidden">
+               <div className="px-4 py-3 border-b border-slate-100 mb-1">
+                 <p className="text-sm font-semibold text-slate-900 truncate">{displayUserName}</p>
+                 <p className="text-xs text-slate-500 truncate">{displayUserEmail || store.settings.companyName}</p>
                </div>
                
                <button 
