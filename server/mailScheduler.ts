@@ -110,8 +110,8 @@ export function startMailScheduler() {
             } else {
                 const pool = getPool();
                 try {
-                    const [rows] = await pool.query("SELECT c.*, s.reminder_3_days_before, s.reminder_1_day_before, s.reminder_overdue FROM customers c LEFT JOIN settings s ON c.vkn = s.vkn WHERE c.email IS NOT NULL AND c.email != ''");
-                    for (const row of rows) {
+                    const [rows]: any = await pool.query("SELECT c.*, s.reminder_3_days_before, s.reminder_1_day_before, s.reminder_overdue FROM customers c LEFT JOIN settings s ON c.vkn = s.vkn WHERE c.email IS NOT NULL AND c.email != ''");
+                    for (const row of (Array.isArray(rows) ? rows : [])) {
                         const c = row;
                         if (c.installments) {
                             let inst = [];

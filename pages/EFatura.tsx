@@ -37,6 +37,7 @@ import { XMLParser } from "fast-xml-parser";
 import { useAppStore } from "../lib/store";
 import { api, apiFetch, invalidateApiCache } from "../lib/api";
 import { InvoiceTemplateEditor } from "../components/InvoiceTemplateEditor";
+import { EFaturaDocument, resolveInvoiceTemplate } from "../components/EFaturaDocument";
 import { Pagination } from "../components/Pagination";
 import { hasPermission } from '../lib/permissions';
 import * as XLSX from "xlsx";
@@ -3414,614 +3415,90 @@ const handleBulkPrint = () => {
                       title="XML Preview"
                   />
               ) : printType === 'A4' ? (
-                <div
-                  className="bg-white p-8 border border-gray-200 shadow-sm mx-auto max-w-[210mm] w-[210mm] min-h-[297mm] text-[11px] font-sans text-black print:border-none print:shadow-none print:m-0 print-target"
-                  id="invoice-preview"
-                >
-                {/* Header Row */}
-                <div className="flex justify-between items-start mb-4 gap-2">
-                  {(
-                    store.settings?.invoiceTemplate_layoutOrder || [
-                      "info",
-                      "gib",
-                      "logo",
-                    ]
-                  ).map((blockKey, idx) => {
-                    const alignmentClass =
-                      idx === 0
-                        ? "items-start text-left"
-                        : idx === 1
-                          ? "items-center text-center justify-center"
-                          : "items-end text-right";
+                <div className="print-target">
+                  {(() => {
+                    const resolvedTemplate = resolveInvoiceTemplate(store.settings);
+                    const rawItems =
+                      (previewInvoice as any).items && (previewInvoice as any).items.length > 0
+                        ? (previewInvoice as any).items
+                        : invoiceOrder && invoiceOrder.items && invoiceOrder.items.length > 0
+                        ? invoiceOrder.items
+                        : [];
 
-                    if (blockKey === "info") {
-                      return (
-                        <div
-                          key="info"
-                          className={`w-[33%] flex flex-col ${alignmentClass}`}
-                        >
-                          <div
-                            className="font-bold mb-1"
-                            style={{
-                              color:
-                                store.settings?.invoiceTemplate_color ||
-                                "#059669",
-                            }}
-                          >
-                            {store.settings?.companyName ||
-                              "ESİLA YAZILIM TEKNOLOJİLERİ LİMİTED ŞİRKETİ"}
-                          </div>
-                          <div className="mb-1">
-                            {store.settings?.address ||
-                              "YENİŞEHİR MAHALLESİ KARDEŞLER CADDE DIŞ KAPI NO: TEKNO KENT ARGE 7 /2 İÇ KAPI NO: B06 MERKEZ / SİVAS"}
-                          </div>
-                          <div className="mb-1">58100 Sivas Merkez/ Sivas</div>
-                          <div className="mb-1">
-                            Tel: {store.settings?.phone || "+908506060724"}
-                          </div>
-                          <div className="mb-1">
-                            Web Sitesi: www.esilateknoloji.com.tr
-                          </div>
-                          <div className="mb-1">
-                            E-Posta:{" "}
-                            {store.settings?.email || "bilgi@e-esila.com"}
-                          </div>
-                          <div className="mb-1">
-                            Vergi Dairesi: SİTE VERGİ DAİRESİ MÜDÜRLÜĞÜ
-                          </div>
-                          <div>VKN: 3790894905</div>
-                        </div>
-                      );
-                    }
-                    if (blockKey === "gib") {
-                      return (
-                        <div
-                          key="gib"
-                          className={`w-[33%] flex flex-col ${alignmentClass} items-center`}
-                        >
-                          <img 
-                            src="https://upload.wikimedia.org/wikipedia/tr/b/bf/Gelir_%C4%B0daresi_Ba%C5%9Fkanl%C4%B1%C4%9F%C4%B1_Amblemi.png" 
-                            alt="GİB Logo" 
-                            className="w-24 object-contain mix-blend-multiply flex-shrink-0" 
-                          />
-                          <div className="font-bold text-base mt-2 flex justify-center w-full uppercase">
-                            {previewInvoice?.scenario === 'TEMELFATURA' || previewInvoice?.scenario === 'TICARIFATURA' ? 'e-Fatura' : 'e-Arşiv Fatura'}
-                          </div>
-                        </div>
-                      );
-                    }
-                    if (blockKey === "logo") {
-                      return (
-                        <div
-                          key="logo"
-                          className={`w-[33%] flex flex-col ${alignmentClass}`}
-                        >
-                          {store.settings?.invoiceTemplate_showQR !== false && (
-                            <div className="mb-2">
-                              {(() => {
-                                let qrDate = "2026-01-03";
-                                try {
-                                  qrDate = new Date(previewInvoice.date).toISOString().split('T')[0];
-                                } catch(e) {}
-                                
-                                const subAmount = (previewInvoice as any).subTotal || (invoiceOrder?.subTotal || (previewInvoice.amount / 1.2));
-                                const taxAmount = (previewInvoice as any).taxTotal || (invoiceOrder?.taxTotal || (previewInvoice.amount - previewInvoice.amount / 1.2));
-                                const totalAmount = (previewInvoice as any).total || (invoiceOrder?.total || previewInvoice.amount);
-
-                                const qrDataObj = {
-                                  vkntckn: store.settings?.taxNumber || "3790894905",
-                                  avkntckn: invoiceCustomer?.taxNumber || "0100359315",
-                                  senaryo: previewInvoice.scenario || "EARSIVFATURA",
-                                  tip: previewInvoice.invoiceType || "SATIS",
-                                  tarih: qrDate,
-                                  no: previewInvoice.id || "ESI2026000002001",
-                                  ettn: previewInvoice.id ? `${previewInvoice.id.toLowerCase()}-e-fatura-ettn` : "e9baec5d-f923-4f06-894b-e3de911a16c2",
-                                  parabirimi: invoiceOrder?.currency || "TRY",
-                                  "malhizmettoplam": Number(subAmount).toFixed(2),
-                                  "kdvmatrah(20)": Number(subAmount).toFixed(2),
-                                  "hesaplanankdv(20)": Number(taxAmount).toFixed(2),
-                                  vergidahil: Number(totalAmount).toFixed(2),
-                                  odenecek: Number(totalAmount).toFixed(2)
-                                };
-                                return <QRCodeSVG value={JSON.stringify(qrDataObj)} size={96} />;
-                              })()}
-                            </div>
-                          )}
-                          {store.settings?.invoiceTemplate_showLogo !==
-                            false && (
-                            <div
-                              className={`w-full ${idx === 0 ? "border-t pt-2 mt-2 text-left" : idx === 1 ? "border-t pt-2 mt-2 text-center" : "border-t pt-2 mt-2 text-right"}`}
-                              style={{
-                                borderColor:
-                                  (store.settings?.invoiceTemplate_color ||
-                                    "#059669") + "40",
-                              }}
-                            >
-                              {store.settings?.invoiceTemplate_logoUrl ? (
-                                <img
-                                  src={store.settings?.invoiceTemplate_logoUrl}
-                                  alt="Logo"
-                                  className={`h-10 mb-1 ${idx === 0 ? "mr-auto" : idx === 1 ? "mx-auto" : "ml-auto"}`}
-                                />
-                              ) : store.settings?.companyLogo ? (
-                                <img
-                                  src={store.settings?.companyLogo}
-                                  alt="Logo"
-                                  className={`h-10 mb-1 ${idx === 0 ? "mr-auto" : idx === 1 ? "mx-auto" : "ml-auto"}`}
-                                />
-                              ) : (
-                                <div
-                                  className={`font-serif italic text-2xl font-bold mb-1 ${idx === 0 ? "text-left" : idx === 1 ? "text-center" : "text-right"}`}
-                                  style={{
-                                    color:
-                                      store.settings?.invoiceTemplate_color ||
-                                      "#059669",
-                                  }}
-                                >
-                                  esila
-                                </div>
-                              )}
-                              <div
-                                className="mb-1"
-                                style={{
-                                  color:
-                                    store.settings?.invoiceTemplate_color ||
-                                    "#059669",
-                                }}
-                              >
-                                &quot;Ticaretin Bulut Hali&quot;
-                              </div>
-                              <div
-                                className="font-bold"
-                                style={{
-                                  color:
-                                    store.settings?.invoiceTemplate_color ||
-                                    "#059669",
-                                }}
-                              >
-                                www.esila.tr
-                              </div>
-                              <div
-                                style={{
-                                  color:
-                                    store.settings?.invoiceTemplate_color ||
-                                    "#059669",
-                                }}
-                              >
-                                +90 850 606 0724
-                              </div>
-                              <div
-                                className="font-bold text-[9px]"
-                                style={{
-                                  color:
-                                    store.settings?.invoiceTemplate_color ||
-                                    "#059669",
-                                }}
-                              >
-                                WhatsApp Destek Hattı : +90 542 66 37452
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    }
-                    return null;
-                  })}
-                </div>
-                {/* Customer & Invoice Details Row */}
-                <div className="flex justify-between items-start mb-2">
-                  {/* Customer Info Box */}
-                  <div className="w-[48%] border border-black p-2">
-                    <div className="font-bold border-b border-black pb-1 mb-1">
-                      SAYIN
-                    </div>
-                    <div className="font-bold mb-2">
-                      {previewInvoice.customerName}
-                    </div>
-                    <div className="mb-1">
-                      {invoiceCustomer?.city
-                        ? `${invoiceCustomer.district || ""} / ${invoiceCustomer.city}`
-                        : "Merkez / Yozgat"}
-                    </div>
-                    <div className="mb-1">Türkiye</div>
-                    <div className="mb-1">
-                      Vergi Dairesi:{" "}
-                      {invoiceCustomer?.taxOffice ||
-                        "YOZGAT VERGİ DAİRESİ MÜD."}
-                    </div>
-                    <div>
-                      TCKN/VKN:{" "}
-                      {invoiceCustomer?.taxNumber ||
-                        invoiceCustomer?.taxNumber ||
-                        "11111111111"}
-                    </div>
-                  </div>
-
-                  {/* Invoice Details Box */}
-                  <div className="w-[48%] border border-black p-0">
-                    <table className="w-full text-left">
-                      <tbody>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold w-1/3 border-r border-black">
-                            Özelleştirme No:
-                          </td>
-                          <td className="p-1">TR1.2</td>
-                        </tr>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Senaryo:
-                          </td>
-                          <td className="p-1">
-                            {previewInvoice.scenario || "TICARIFATURA"}
-                          </td>
-                        </tr>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Fatura Tipi:
-                          </td>
-                          <td className="p-1">
-                            {previewInvoice.invoiceType || "SATIS"}
-                          </td>
-                        </tr>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Fatura No:
-                          </td>
-                          <td className="p-1">{previewInvoice.id}</td>
-                        </tr>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Fatura Tarihi:
-                          </td>
-                          <td className="p-1">
-                            {new Date(previewInvoice.date).toLocaleDateString(
-                              "tr-TR",
-                            )}{" "}
-                            {new Date(previewInvoice.date).toLocaleTimeString(
-                              "tr-TR",
-                              { hour: "2-digit", minute: "2-digit" },
-                            )}
-                          </td>
-                        </tr>
-                        {(previewInvoice.orderId || invoiceOrder?.id) && (
-                          <tr className="border-b border-black">
-                            <td className="p-1 font-bold border-r border-black">
-                              Sipariş No:
-                            </td>
-                            <td className="p-1">{previewInvoice.orderId || invoiceOrder?.id}</td>
-                          </tr>
-                        )}
-                        {(previewInvoice.proposalId || invoiceOrder?.proposalId) && (
-                          <tr>
-                            <td className="p-1 font-bold border-r border-black">
-                              Teklif No:
-                            </td>
-                            <td className="p-1">{previewInvoice.proposalId || invoiceOrder?.proposalId}</td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-                {/* ETTN Row */}
-                <div className="font-bold mb-2">
-                  ETTN:{" "}
-                  <span className="font-normal text-gray-700">
-                    {previewInvoice.id.toLowerCase()}-e-fatura-ettn
-                  </span>
-                </div>
-                {/* Items Table */}
-                <table className="w-full text-left border-collapse border border-black mb-4">
-                  <thead>
-                    <tr className="border-b border-black">
-                      <th className="p-1 border-r border-black w-8">
-                        Sıra
-                        <br />
-                        No
-                      </th>
-                      <th className="p-1 border-r border-black w-12">
-                        Ürün
-                        <br />
-                        Kodu
-                      </th>
-                      <th className="p-1 border-r border-black">Mal Hizmet</th>
-                      <th className="p-1 border-r border-black text-right w-16">
-                        Miktar
-                      </th>
-                      <th className="p-1 border-r border-black text-right w-24">
-                        Birim Fiyat
-                      </th>
-                      <th className="p-1 border-r border-black text-right w-16">
-                        KDV Oranı
-                      </th>
-                      <th className="p-1 border-r border-black text-right w-20">
-                        KDV Tutarı
-                      </th>
-                      <th className="p-1 border-r border-black text-right w-20">
-                        Diğer Vergiler
-                      </th>
-                      <th className="p-1 text-right w-24">
-                        Mal Hizmet
-                        <br />
-                        Tutarı
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {((previewInvoice as any).items && (previewInvoice as any).items.length > 0) ? (
-                      (previewInvoice as any).items.map((item: any, idx: number) => {
-                        const taxRate = item.taxRate || 0;
-                        const priceWithoutTax = item.price / (1 + taxRate / 100);
-                        const taxAmount = item.price - priceWithoutTax;
-                        const totalItemWithoutTax = priceWithoutTax * item.quantity;
-
-                        return (
-                          <tr
-                            key={idx}
-                            className="border-b border-black last:border-b-0"
-                          >
-                            <td className="p-1 border-r border-black text-center">
-                              {idx + 1}
-                            </td>
-                            <td className="p-1 border-r border-black">
-                              {store.products?.find(p => p.id === item.productId)?.code || ""}
-                            </td>
-                            <td className="p-1 border-r border-black">
-                              {item.productName}
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              {item.quantity} {item.unit || "Adet"}
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              {Number(priceWithoutTax || 0).toLocaleString("tr-TR", {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 4,
-                              })}{" "}
-                              TL
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              %{taxRate}
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              {Number((taxAmount * item.quantity) || 0).toLocaleString(
-                                "tr-TR",
-                                { minimumFractionDigits: 2 },
-                              )}{" "}
-                              TL
-                            </td>
-                            <td className="p-1 border-r border-black text-right"></td>
-                            <td className="p-1 text-right">
-                              {Number(totalItemWithoutTax || 0).toLocaleString("tr-TR", {
-                                minimumFractionDigits: 2,
-                              })}{" "}
-                              TL
-                            </td>
-                          </tr>
-                        );
-                      })
-                    ) : invoiceOrder &&
-                    invoiceOrder.items &&
-                    invoiceOrder.items.length > 0 ? (
-                      invoiceOrder.items.map((item: any, idx: number) => {
-                        const taxRate = item.taxRate || 20;
-                        const priceWithoutTax =
-                          item.price / (1 + taxRate / 100);
-                        const taxAmount = item.price - priceWithoutTax;
-                        const totalItemWithoutTax =
-                          priceWithoutTax * item.quantity;
-
-                        return (
-                          <tr
-                            key={idx}
-                            className="border-b border-black last:border-b-0"
-                          >
-                            <td className="p-1 border-r border-black text-center">
-                              {idx + 1}
-                            </td>
-                            <td className="p-1 border-r border-black">
-                              {store.products?.find(p => p.id === item.productId)?.code || ""}
-                            </td>
-                            <td className="p-1 border-r border-black">
-                              {item.productName}
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              {item.quantity} {item.unit || "Adet"}
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              {Number(priceWithoutTax || 0).toLocaleString("tr-TR", {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 4,
-                              })}{" "}
-                              TL
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              %{taxRate}
-                            </td>
-                            <td className="p-1 border-r border-black text-right">
-                              {Number((taxAmount * item.quantity) || 0).toLocaleString(
-                                "tr-TR",
-                                { minimumFractionDigits: 2 },
-                              )}{" "}
-                              TL
-                            </td>
-                            <td className="p-1 border-r border-black text-right"></td>
-                            <td className="p-1 text-right">
-                              {Number(totalItemWithoutTax || 0).toLocaleString("tr-TR", {
-                                minimumFractionDigits: 2,
-                              })}{" "}
-                              TL
-                            </td>
-                          </tr>
-                        );
-                      })
-                    ) : (
-                      <tr className="border-b border-black">
-                        <td className="p-1 border-r border-black text-center">
-                          1
-                        </td>
-                        <td className="p-1 border-r border-black">1K</td>
-                        <td className="p-1 border-r border-black">
-                          Muhtelif Ürün / Hizmet Satışı
-                        </td>
-                        <td className="p-1 border-r border-black text-right">
-                          1 Adet
-                        </td>
-                        <td className="p-1 border-r border-black text-right">
-                          {Number((previewInvoice.amount || 0) / 1.2).toLocaleString(
-                            "tr-TR",
+                    const docItems =
+                      rawItems.length > 0
+                        ? rawItems.map((item: any) => {
+                            const taxRate = Number(item.taxRate ?? 20);
+                            const unitPriceExclTax = Number(item.price || 0) / (1 + taxRate / 100);
+                            return {
+                              code:
+                                store.products?.find((p) => p.id === item.productId)?.code ||
+                                item.code ||
+                                '',
+                              name: item.productName || item.name || 'Mal / Hizmet',
+                              quantity: Number(item.quantity || 1),
+                              unit: item.unit || 'Adet',
+                              unitPriceExclTax,
+                              discountRate: Number(item.discountRate || 0),
+                              taxRate,
+                            };
+                          })
+                        : [
                             {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 8,
+                              code: '1K',
+                              name: 'Muhtelif Ürün / Hizmet Satışı',
+                              quantity: 1,
+                              unit: 'Adet',
+                              unitPriceExclTax: Number(previewInvoice.amount || 0) / 1.2,
+                              taxRate: 20,
                             },
-                          )}{" "}
-                          TL
-                        </td>
-                        <td className="p-1 border-r border-black text-right">
-                          %20,00
-                        </td>
-                        <td className="p-1 border-r border-black text-right">
-                          {(
-                            (previewInvoice.amount || 0) -
-                            (previewInvoice.amount || 0) / 1.2
-                          ).toLocaleString("tr-TR", {
-                            minimumFractionDigits: 2,
-                          })}{" "}
-                          TL
-                        </td>
-                        <td className="p-1 border-r border-black text-right"></td>
-                        <td className="p-1 text-right">
-                          {Number((previewInvoice.amount || 0) / 1.2).toLocaleString(
-                            "tr-TR",
-                            { minimumFractionDigits: 2 },
-                          )}{" "}
-                          TL
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-                {/* Totals Box */}
-                <div className="flex justify-end mb-4">
-                  <div className="w-[45%]">
-                    <table className="w-full text-right border-collapse border border-black">
-                      <tbody>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Mal Hizmet Toplam Tutarı
-                          </td>
-                          <td className="p-1 w-32 border-l-2 border-black border-l-gray-300">
-                            {Number(
-                              (previewInvoice as any).subTotal || invoiceOrder?.subTotal ||
-                              (previewInvoice.amount || 0) / 1.2 || 0
-                            ).toLocaleString("tr-TR", {
-                              minimumFractionDigits: 2,
-                            })}{" "}
-                            TL
-                          </td>
-                        </tr>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Toplam İskonto
-                          </td>
-                          <td className="p-1 border-l-2 border-black border-l-gray-300">
-                            {(
-                              (invoiceOrder as any)?.discountTotal || 0
-                            ).toLocaleString("tr-TR", {
-                              minimumFractionDigits: 2,
-                            })}{" "}
-                            TL
-                          </td>
-                        </tr>
-                        <tr className="border-b border-black">
-                          <td className="p-1 font-bold border-r border-black">
-                            Hesaplanan KDV Toplamı
-                          </td>
-                          <td className="p-1 border-l-2 border-black border-l-gray-300">
-                            {Number(
-                              (previewInvoice as any).taxTotal || invoiceOrder?.taxTotal ||
-                              (previewInvoice.amount || 0) -
-                                (previewInvoice.amount || 0) / 1.2 || 0
-                            ).toLocaleString("tr-TR", {
-                              minimumFractionDigits: 2,
-                            })}{" "}
-                            TL
-                          </td>
-                        </tr>
-                        <tr className="border-b border-black bg-gray-50">
-                          <td className="p-1 font-bold border-r border-black">
-                            Vergiler Dahil Toplam Tutar
-                          </td>
-                          <td className="p-1 border-l-2 border-black border-l-gray-300">
-                            {Number(
-                              (previewInvoice as any).total || invoiceOrder?.total || previewInvoice.amount || 0
-                            ).toLocaleString("tr-TR", {
-                              minimumFractionDigits: 2,
-                            })}{" "}
-                            TL
-                          </td>
-                        </tr>
-                        <tr className="border-b border-black font-bold">
-                          <td className="p-1 border-r border-black">
-                            Ödenecek Tutar
-                          </td>
-                          <td className="p-1 border-l-2 border-black border-l-gray-300">
-                            {Number(
-                              (previewInvoice as any).total || invoiceOrder?.total || previewInvoice.amount || 0
-                            ).toLocaleString("tr-TR", {
-                              minimumFractionDigits: 2,
-                            })}{" "}
-                            TL
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                          ];
+
+                    return (
+                      <EFaturaDocument
+                        id="invoice-preview"
+                        template={resolvedTemplate}
+                        seller={{
+                          companyName: store.settings?.companyName,
+                          address: store.settings?.address,
+                          city: (store.settings as any)?.city,
+                          district: (store.settings as any)?.district,
+                          phone: store.settings?.phone,
+                          email: store.settings?.email,
+                          taxOffice: store.settings?.taxOffice,
+                          taxNumber: store.settings?.taxNumber,
+                        }}
+                        invoice={{
+                          invoiceNo: previewInvoice.id,
+                          ettn:
+                            (previewInvoice as any).uuid ||
+                            `${previewInvoice.id.toLowerCase()}-e-fatura-ettn`,
+                          date: previewInvoice.date,
+                          scenario: previewInvoice.scenario || 'TICARIFATURA',
+                          invoiceType: previewInvoice.invoiceType || 'SATIS',
+                          currency: (invoiceOrder as any)?.currency || 'TRY',
+                          orderNo: previewInvoice.orderId || invoiceOrder?.id,
+                          proposalNo:
+                            (previewInvoice as any).proposalId || (invoiceOrder as any)?.proposalId,
+                          extraDiscountTotal: Number((invoiceOrder as any)?.discountTotal || 0),
+                          customer: {
+                            name: previewInvoice.customerName || invoiceCustomer?.name || 'Müşteri',
+                            address: invoiceCustomer?.address || '',
+                            district: invoiceCustomer?.district || '',
+                            city: invoiceCustomer?.city || '',
+                            country: 'Türkiye',
+                            taxOffice: invoiceCustomer?.taxOffice || '',
+                            taxNumber:
+                              invoiceCustomer?.taxNumber || (invoiceCustomer as any)?.tcNo || '',
+                            phone: invoiceCustomer?.phone || '',
+                            email: invoiceCustomer?.email || '',
+                          },
+                          items: docItems,
+                        }}
+                      />
+                    );
+                  })()}
                 </div>
-                {/* Notes */}
-                {(store.settings?.invoiceTemplate_notes || (store.settings?.invoiceTemplate_banks && store.settings.invoiceTemplate_banks.length > 0)) && (
-                  <div className="border border-black p-2 mb-4 text-[10px] whitespace-pre-wrap">
-                    {store.settings?.invoiceTemplate_notes &&
-                      store.settings.invoiceTemplate_notes
-                        .split("\n")
-                        .map((line, i) => (
-                          <div key={i} className="font-bold">
-                            {line ? `Not: ${line}` : ""}
-                          </div>
-                        ))}
-                    {store.settings?.invoiceTemplate_banks &&
-                      store.settings.invoiceTemplate_banks.length > 0 && (
-                        <div className="mt-2 pt-2 border-t border-black border-dashed">
-                          <div className="font-bold mb-1 underline mt-1">
-                            BANKA HESAP BİLGİLERİMİZ
-                          </div>
-                          {store.settings.invoiceTemplate_banks.map((b, i) => (
-                            <div key={i} className="font-bold">
-                              Banka: {b.bankName} | Alıcı: {b.accountName} | IBAN:{" "}
-                              {b.iban}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                  </div>
-                )}
-                \n\n {/* Footer */}
-                <div className="border border-black p-2 flex font-bold text-[10px]">
-                  <div
-                    className="w-1/2 border-r border-black pr-2"
-                    style={{
-                      color: store.settings?.invoiceTemplate_color || "#059669",
-                    }}
-                  >
-                    {store.settings?.companyName ||
-                      "ESİLA YAZILIM TEKNOLOJİLERİ LİMİTED ŞİRKETİ"}
-                  </div>
-                  <div className="w-1/2 pl-2">
-                    {store.settings?.invoiceTemplate_notes?.includes("IBAN")
-                      ? ""
-                      : "IBAN: TR50 0021 0000 0013 4303 2000 01"}
-                  </div>
-                </div>
-              </div>
               ) : (
                 <ThermalEArsiv previewInvoice={previewInvoice} invoiceOrder={invoiceOrder} store={store} invoiceCustomer={invoiceCustomer} />
               )}

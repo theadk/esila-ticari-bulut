@@ -399,11 +399,13 @@ export interface Settings {
   invoiceTemplate_showQR?: boolean;
   invoiceTemplate_showLogo?: boolean;
   invoiceTemplate_logoUrl?: string;
+  invoiceTemplate_stamp?: string;
   invoiceTemplate_notes?: string;
   internalNotes?: { id: string; text: string; date: string; }[];
   invoiceTemplate_bankInfo?: string;
-  invoiceTemplate_banks?: { id: string; bankName: string; iban: string; accountName: string; }[];
+  invoiceTemplate_banks?: { id: string; bankName: string; iban: string; accountName: string; currency?: string; }[];
   invoiceTemplate_layoutOrder?: string[]; // e.g. ['info', 'gib', 'logo']
+  invoiceTemplate_config?: InvoiceTemplateConfig;
   
   // Fiş Şablon Ayarları
   receiptTemplate_logoPosition?: 'left' | 'center' | 'right' | 'hidden';
@@ -701,3 +703,40 @@ export interface PerformanceScore {
   notes?: string;
   createdAt: string;
 }
+
+export type InvoiceTemplateTheme =
+  | 'kurumsal-zumrut'
+  | 'klasik-gib'
+  | 'modern-minimal'
+  | 'finansal-antrasit'
+  | 'kompakt-ticari';
+
+export interface InvoiceTemplateConfig {
+  theme: InvoiceTemplateTheme;
+  fontFamily: 'manrope' | 'serif' | 'system';
+  fontSize: 'compact' | 'normal' | 'large';
+  borderStyle: 'solid' | 'subtle' | 'minimal';
+  zebraRows: boolean;
+  showGibLogo: boolean;
+  showEttn: boolean;
+  showProductCode: boolean;
+  showDiscountColumn: boolean;
+  showOtherTaxesColumn: boolean;
+  showKdvBreakdown: boolean;
+  showAmountInWords: boolean;
+  showWaybillNotice: boolean;
+  showOrderMeta: boolean;
+  showSignatureBoxes: boolean;
+  showStamp: boolean;
+  showBankSection: boolean;
+  showFooter: boolean;
+  logoHeight: number;
+  stampSize: number;
+  sellerWebsite: string;
+  sellerMersis: string;
+  sellerTicaretSicil: string;
+  brandSlogan: string;
+  supportLine: string;
+  footerText: string;
+}
+

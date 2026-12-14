@@ -162,24 +162,32 @@ export async function testMysqlConnection(targetUrl?: string): Promise<{
   }
 }
 
+let isReconnecting = false;
+
 export function ensureAutoReconnect() {
   if (reconnectTimer) return;
   const targetUrl = configuredDatabaseUrl || DEFAULT_MYSQL_URI;
   reconnectTimer = setInterval(async () => {
+    if (isReconnecting) return;
     if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql') && !isDummyPool && !lastDbError) {
       return;
     }
-    const check = await testMysqlConnection(targetUrl);
-    if (check.success) {
-      await resetPool(targetUrl);
-      try {
-        await syncMissingDataToMysql(getPool());
-      } catch {
-        // ignore sync errors
+    isReconnecting = true;
+    try {
+      const check = await testMysqlConnection(targetUrl);
+      if (check.success) {
+        await resetPool(targetUrl);
+        try {
+          await syncMissingDataToMysql(getPool());
+        } catch {
+          // ignore sync errors
+        }
+        console.log('Connected to live MySQL (185.81.155.36:3306 / esilayaz_esilaticari) successfully.');
       }
-      console.log('Connected to live MySQL (185.81.155.36:3306 / esilayaz_esilaticari) successfully.');
+    } finally {
+      isReconnecting = false;
     }
-  }, 5000);
+  }, 60000);
 }
 
 export function getPool() {
@@ -363,6 +371,28 @@ export async function initDb() {
 
     // 3. Define migrations
     const migrations = [
+
+      {
+        name: '019_add_invoice_template_config',
+        up: async () => {
+          const alterStatements = [
+            "ALTER TABLE settings ADD COLUMN invoiceTemplate_config LONGTEXT;",
+            "ALTER TABLE settings ADD COLUMN invoiceTemplate_stamp LONGTEXT;",
+            "ALTER TABLE settings ADD COLUMN invoiceTemplate_logoUrl LONGTEXT;",
+            "ALTER TABLE settings ADD COLUMN invoiceTemplate_banks LONGTEXT;",
+            "ALTER TABLE settings ADD COLUMN invoiceTemplate_layoutOrder VARCHAR(255);"
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('019_add_invoice_template_config skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
 
       {
         name: '018_add_iletimerkezi_sms_columns',

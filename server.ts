@@ -230,13 +230,15 @@ function updateEnvFileDatabaseUrl(newUrl: string) {
 }
 
 async function startServer() {
-  try {
-    await initDb();
-    console.log("Database initialized successfully.");
-  } catch (error) {
-    console.error("Failed to initialize database:", error);
-    notifyAdminDbDisconnect(error, "Sunucu Başlangıcı (startServer)").catch(console.error);
-  }
+  // Run remote MySQL initialization asynchronously so port 3000 binds immediately
+  initDb()
+    .then(() => {
+      console.log("Database initialized successfully.");
+    })
+    .catch((error) => {
+      console.error("Failed to initialize database:", error);
+      notifyAdminDbDisconnect(error, "Sunucu Başlangıcı (startServer)").catch(console.error);
+    });
   startMailScheduler();
   startBackupScheduler();
 
@@ -271,6 +273,10 @@ async function startServer() {
   app.use(cors());
   app.use(securityMiddleware);
   app.use('/resimler', express.static(path.join(process.cwd(), 'resimler'), { maxAge: '1d', etag: true }));
+
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ ok: true, status: 'up', timestamp: new Date().toISOString() });
+  });
 
   
   app.post('/api/upload-image', async (req, res) => {
@@ -4542,7 +4548,7 @@ async function startServer() {
   });
 
   app.put("/api/products/:id", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] || "1111111111");
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
 
 
     if (
@@ -7022,7 +7028,10 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
