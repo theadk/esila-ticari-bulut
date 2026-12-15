@@ -34,8 +34,8 @@ import { MutabakatOnayView } from './pages/MutabakatOnayView';
 import { PublicProposalView } from './pages/PublicProposalView';
 import { PublicPaymentView } from './pages/PublicPaymentView';
 import { TanitimWebsitesi } from './pages/TanitimWebsitesi';
-import { FileText } from 'lucide-react';
-import { initializeStore, clearSessionStore } from './lib/store';
+import { FileText, ArrowLeft, Shield } from 'lucide-react';
+import { initializeStore, clearSessionStore, setLoggedInUser } from './lib/store';
 import { InstallPrompt } from './src/components/InstallPrompt';
 import { VoiceNavigator } from './components/VoiceNavigator';
 import { CommandPalette } from './components/CommandPalette';
@@ -71,8 +71,41 @@ const App: React.FC = () => {
   const publicFormToken = searchParams.get('token');
   
   const [superAdminToken, setSuperAdminToken] = useState<string | null>(null);
+  const [impersonatedTenant, setImpersonatedTenant] = useState<{
+    vkn: string;
+    name: string;
+    package?: string;
+  } | null>(null);
+
+  const handleReturnToSuperAdmin = () => {
+    setImpersonatedTenant(null);
+    setIsAuthenticated(false);
+    setTenantInfo(null);
+    localStorage.removeItem('esila_tenant_id');
+    localStorage.removeItem('esila_user_id');
+    clearSessionStore();
+  };
+
+  const handleImpersonateTenant = (payload: {
+    user: any;
+    tenant: { vkn: string; name: string; package?: string };
+  }) => {
+    clearSessionStore();
+    localStorage.setItem('esila_tenant_id', payload.tenant.vkn);
+    localStorage.setItem('esila_user_id', String(payload.user.id));
+    localStorage.setItem('esila_saved_username', payload.user.username || payload.user.email || payload.tenant.vkn);
+    setLoggedInUser(payload.user);
+    setTenantInfo(null);
+    setActivePage('dashboard');
+    setImpersonatedTenant(payload.tenant);
+    setIsAuthenticated(true);
+  };
 
   const handleLogout = async () => {
+    if (impersonatedTenant) {
+      handleReturnToSuperAdmin();
+      return;
+    }
     try {
        await fetch('/api/logout', { 
          method: 'POST', 
@@ -123,15 +156,17 @@ const App: React.FC = () => {
     };
   }, [isAuthenticated]);
 
+  const activeTenantId = impersonatedTenant?.vkn || (isAuthenticated ? localStorage.getItem('esila_tenant_id') || '' : '');
+
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && activeTenantId) {
       initializeStore(true)
         .then((bootstrappedTenant) => {
           if (bootstrappedTenant) {
             setTenantInfo(bootstrappedTenant);
           } else {
             fetch('/api/tenant-info', {
-              headers: { 'x-tenant-id': localStorage.getItem('esila_tenant_id') || '' }
+              headers: { 'x-tenant-id': activeTenantId }
             })
               .then((res) => res.json())
               .then((data) => setTenantInfo(data))
@@ -140,7 +175,7 @@ const App: React.FC = () => {
         })
         .catch(console.error);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, activeTenantId]);
 
   useKeyboardShortcuts({
     'ctrl+k': () => setIsCommandPaletteOpen(true),
@@ -197,7 +232,7 @@ const App: React.FC = () => {
     );
   }
 
-  if (isSuperAdminRoute) {
+  if (isSuperAdminRoute && !impersonatedTenant) {
     if (!superAdminToken) {
       return (
         <>
@@ -211,6 +246,7 @@ const App: React.FC = () => {
         <Toaster position="top-right" />
         <SuperAdminDashboard
           authToken={superAdminToken}
+          onImpersonateTenant={handleImpersonateTenant}
           onLogout={() => {
             fetch('/api/superadmin/logout', {
               method: 'POST',
@@ -277,6 +313,26 @@ const App: React.FC = () => {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 print:hidden-margin transition-all duration-300 w-full overflow-hidden print:block">
+        {impersonatedTenant && (
+          <div className="bg-emerald-950 text-white px-4 py-2 flex items-center justify-between gap-3 border-b border-emerald-800 print:hidden shrink-0">
+            <div className="flex items-center gap-2 text-xs min-w-0">
+              <Shield size={14} className="text-emerald-400 shrink-0" />
+              <span className="font-semibold text-emerald-200 whitespace-nowrap">Süper Admin Erişimi</span>
+              <span className="text-emerald-600" aria-hidden="true">·</span>
+              <span className="font-semibold text-white truncate">{impersonatedTenant.name}</span>
+              <span className="text-emerald-600 hidden sm:inline" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-emerald-300 hidden sm:inline">VKN: {impersonatedTenant.vkn}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleReturnToSuperAdmin}
+              className="px-3 py-1 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <ArrowLeft size={13} />
+              <span>Süper Admin Paneline Dön</span>
+            </button>
+          </div>
+        )}
         
         {/* Header - Hidden on print */}
         <Header 
@@ -310,7 +366,11 @@ const App: React.FC = () => {
           .overflow-y-auto { overflow: visible !important; }
         }
       `}</style>
-      <VoiceNavigator setActivePage={setActivePage} />
+      <VoiceNavigator
+        setActivePage={setActivePage}
+        activePage={activePage}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+      />
       <InstallPrompt />
     </div>
   );

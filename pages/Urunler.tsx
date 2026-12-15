@@ -5,6 +5,7 @@ import { Product, Warehouse, Category, Brand } from '../types';
 import { api, getCachedApiArray } from '../lib/api';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
+import { isProductActive, PASSIVE_PRODUCT_MESSAGE } from '../lib/statusUtils';
 import { Pagination } from '../components/Pagination';
 import { AdsManager } from '../components/AdsManager';
 import { BarcodeScanner } from '../components/BarcodeScanner';
@@ -31,7 +32,8 @@ const INITIAL_FORM: Product = {
   taxRate: 20,
   variants: [],
   showInQuickSale: false,
-  currency: 'TRY'
+  currency: 'TRY',
+  status: 'Aktif'
 };
 
 
@@ -102,6 +104,7 @@ export const Urunler: React.FC = () => {
   const [filterCategory, setFilterCategory] = useState('');
   const [filterBrand, setFilterBrand] = useState('');
   const [filterStockStatus, setFilterStockStatus] = useState<'all' | 'out_of_stock' | 'low_stock'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'Aktif' | 'Pasif'>('all');
   const [filterMinStock, setFilterMinStock] = useState<number | ''>('');
   const [filterMaxStock, setFilterMaxStock] = useState<number | ''>('');
   const [filterMinPrice, setFilterMinPrice] = useState<number | ''>('');
@@ -302,7 +305,8 @@ export const Urunler: React.FC = () => {
       'Barkod': p.barcode || '',
       'Varyantlar': (p.variants || []).join(', '),
       'Kısa Açıklama': p.description || '',
-      'Hızlı Satışta Göster': p.showInQuickSale ? 'Evet' : 'Hayır'
+      'Hızlı Satışta Göster': p.showInQuickSale ? 'Evet' : 'Hayır',
+      'Durum': isProductActive(p) ? 'Aktif' : 'Pasif'
     }));
 
     const ws = XLSX.utils.json_to_sheet(exportData);
@@ -361,7 +365,8 @@ export const Urunler: React.FC = () => {
           barcode: row['Barkod']?.toString() || '',
           variants: row['Varyantlar'] ? row['Varyantlar'].toString().split(',').map((v: string) => v.trim()).filter(Boolean) : [],
           description: row['Kısa Açıklama']?.toString() || '',
-          showInQuickSale: row['Hızlı Satışta Göster']?.toString().toLowerCase() === 'evet' || row['Hızlı Satışta Göster']?.toString().toLowerCase() === 'true'
+          showInQuickSale: row['Hızlı Satışta Göster']?.toString().toLowerCase() === 'evet' || row['Hızlı Satışta Göster']?.toString().toLowerCase() === 'true',
+          status: (row['Durum']?.toString().trim() === 'Pasif' ? 'Pasif' : 'Aktif') as 'Aktif' | 'Pasif'
         })).filter((p: any) => p.name && p.code);
         
         if (importedData.length > 0) {
@@ -691,9 +696,14 @@ export const Urunler: React.FC = () => {
     
     const matchesMinPrice = (filterMinPrice !== '') ? p.price >= Number(filterMinPrice) : true;
     const matchesMaxPrice = (filterMaxPrice !== '') ? p.price <= Number(filterMaxPrice) : true;
+    const productStatus = isProductActive(p) ? 'Aktif' : 'Pasif';
+    const matchesStatus = filterStatus === 'all' ? true : productStatus === filterStatus;
 
-    return matchesSearch && matchesCategory && matchesBrand && matchesStockStatus && matchesMinStock && matchesMaxStock && matchesMinPrice && matchesMaxPrice;
+    return matchesSearch && matchesCategory && matchesBrand && matchesStockStatus && matchesStatus && matchesMinStock && matchesMaxStock && matchesMinPrice && matchesMaxPrice;
   });
+
+  const activeProductsCount = (products || []).filter((p) => isProductActive(p)).length;
+  const passiveProductsCount = (products || []).filter((p) => !isProductActive(p)).length;
 
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(50);
@@ -704,19 +714,45 @@ export const Urunler: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterCategory, filterBrand, filterStockStatus, filterMinStock, filterMaxStock, filterMinPrice, filterMaxPrice]);
+  }, [searchTerm, filterCategory, filterBrand, filterStockStatus, filterStatus, filterMinStock, filterMaxStock, filterMinPrice, filterMaxPrice]);
 
   const handleAddNew = () => {
     const nextId = `${store.settings.prefix_product || 'URN'}-${store.settings.next_product_id || 1001}`;
-    setFormData({ ...INITIAL_FORM, code: nextId, id: Math.random().toString(36).substr(2, 9), warehouseStocks: [{ warehouseId: '', stock: 0 }] });
+    setFormData({ ...INITIAL_FORM, code: nextId, id: Math.random().toString(36).substr(2, 9), status: 'Aktif', warehouseStocks: [{ warehouseId: '', stock: 0 }] });
     setIsEditing(false);
     setIsModalOpen(true);
   };
 
   const handleEdit = (product: Product) => {
-    setFormData({ ...product, warehouseStocks: product.warehouseStocks?.length ? product.warehouseStocks : [{ warehouseId: product.warehouse || '', stock: product.stock || 0 }] });
+    setFormData({
+      ...product,
+      status: isProductActive(product) ? 'Aktif' : 'Pasif',
+      warehouseStocks: product.warehouseStocks?.length ? product.warehouseStocks : [{ warehouseId: product.warehouse || '', stock: product.stock || 0 }]
+    });
     setIsEditing(true);
     setIsModalOpen(true);
+  };
+
+  const handleToggleProductStatus = async (product: Product) => {
+    const nextStatus: 'Aktif' | 'Pasif' = isProductActive(product) ? 'Pasif' : 'Aktif';
+    const updatedProduct: Product = { ...product, status: nextStatus };
+    try {
+      await api.updateProduct(product.id, updatedProduct);
+      const nextProducts = products.map((p) => (p.id === product.id ? updatedProduct : p));
+      setProducts(nextProducts);
+      store.hydrateProducts(nextProducts);
+      if (selectedProduct && selectedProduct.id === product.id) {
+        setSelectedProduct(updatedProduct);
+      }
+      toast.success(
+        nextStatus === 'Pasif'
+          ? `"${product.name}" pasif yapıldı. Artık işlemlerde kullanılamaz.`
+          : `"${product.name}" tekrar aktif hale getirildi.`
+      );
+    } catch (error) {
+      console.error('Failed to toggle product status:', error);
+      toast.error('Ürün durumu güncellenemedi.');
+    }
   };
 
   const handleDelete = (product: Product) => {
@@ -742,6 +778,10 @@ export const Urunler: React.FC = () => {
 
   const handleQuickStockSave = async () => {
     if (!quickStockProduct || quickStockQuantity === '' || !quickStockWarehouse) return;
+    if (!isProductActive(quickStockProduct)) {
+      toast.error(PASSIVE_PRODUCT_MESSAGE);
+      return;
+    }
     
     try {
       const updatedProduct = { ...quickStockProduct };
@@ -1170,8 +1210,8 @@ const handleSaveBrand = async (e: React.FormEvent) => {
       {activeTab === 'urunler' ? (
         <>
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-x-auto">
-            <div className="p-4 border-b border-gray-100">
-           <div className="relative max-w-full sm:max-w-md flex gap-2 items-center">
+            <div className="p-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+           <div className="relative max-w-full sm:max-w-md flex gap-2 items-center flex-1">
              <div className="relative flex-1">
                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
                <input 
@@ -1189,6 +1229,28 @@ const handleSaveBrand = async (e: React.FormEvent) => {
              >
                <Camera size={20} />
              </button>
+          </div>
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-lg self-start sm:self-auto shrink-0">
+            {([
+              { id: 'all', label: `Tümü (${products.length})` },
+              { id: 'Aktif', label: `Aktif (${activeProductsCount})` },
+              { id: 'Pasif', label: `Pasif (${passiveProductsCount})` }
+            ] as const).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFilterStatus(opt.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                  filterStatus === opt.id
+                    ? opt.id === 'Pasif'
+                      ? 'bg-slate-700 text-white shadow-xs'
+                      : 'bg-white text-emerald-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1273,6 +1335,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                   setFilterCategory('');
                   setFilterBrand('');
                   setFilterStockStatus('all');
+                  setFilterStatus('all');
                   setFilterMinStock('');
                   setFilterMaxStock('');
                   setFilterMinPrice('');
@@ -1311,21 +1374,24 @@ const handleSaveBrand = async (e: React.FormEvent) => {
               <th className="px-6 py-4">Kategori & Depo</th>
               <th className="px-6 py-4">Fiyat</th>
               <th className="px-6 py-4">Stok Durumu</th>
+              <th className="px-6 py-4">Durum</th>
               <th className="px-6 py-4 text-right">İşlemler</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {paginatedProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center text-gray-500">
+                  <td colSpan={8} className="px-6 py-8 text-center text-gray-500">
                     Kayıt bulunamadı.
                   </td>
                 </tr>
             ) : (
-              paginatedProducts.map((product) => (
+              paginatedProducts.map((product) => {
+                const active = isProductActive(product);
+                return (
                 <tr 
                   key={product.id} 
-                  className="hover:bg-emerald-50/30 transition-colors cursor-pointer"
+                  className={`hover:bg-emerald-50/30 transition-colors cursor-pointer ${!active ? 'bg-slate-50/70 opacity-75' : ''}`}
                   onClick={() => { setSelectedProduct(product); setIsDetailsOpen(true); }}
                 >
                   <td className="px-6 py-4 text-center" onClick={(e) => e.stopPropagation()}>
@@ -1411,6 +1477,28 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                       );
                     })()}
                   </td>
+                  <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-2">
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${active ? 'text-emerald-700' : 'text-slate-500'}`}>
+                        <span className={`w-2 h-2 rounded-full ${active ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                        {active ? 'Aktif' : 'Pasif'}
+                      </span>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleProductStatus(product)}
+                          title={active ? 'Ürünü Pasif Yap' : 'Ürünü Aktif Yap'}
+                          className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-slate-200 text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700'
+                              : 'border-emerald-200 text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {active ? 'Pasif Yap' : 'Aktif Yap'}
+                        </button>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-6 py-4 text-right">
                     <div className="flex items-center justify-end gap-2">
                         <button 
@@ -1424,6 +1512,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                           <button 
                             onClick={(e) => { e.stopPropagation(); handleEdit(product); }}
                             className="p-2 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-emerald-600 transition-colors"
+                            title="Düzenle"
                           >
                             <Edit2 size={18} />
                           </button>
@@ -1432,6 +1521,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                           <button 
                             onClick={(e) => { e.stopPropagation(); handleDelete(product); }}
                             className="p-2 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-red-600 transition-colors"
+                            title="Sil"
                           >
                             <Trash2 size={18} />
                           </button>
@@ -1439,7 +1529,8 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

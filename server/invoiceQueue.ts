@@ -3,6 +3,7 @@ import { getPool } from "./db.js";
 import { getFallbackTable } from "./fallbackDb.js";
 import {
   buildUblTrInvoiceXml,
+  extractUblTypeFieldsFromInvoice,
   checkTaxpayerOnKolay,
   generateUuidV4,
   sendDocumentToKolay,
@@ -623,7 +624,7 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
         exchangeRate: Number(invoice.exchangeRate) || 1,
         notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
         orderId: invoice.orderId,
-        exceptionCode: invoice.exceptionCode,
+        ...extractUblTypeFieldsFromInvoice(invoice),
         pricesIncludeTax: true,
         isEArchive,
         supplier: {

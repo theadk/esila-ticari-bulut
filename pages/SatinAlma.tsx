@@ -1,5 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../lib/store';
+import {
+  getActiveProducts,
+  getActiveCustomers,
+  findPassiveCustomer,
+  findPassiveProducts,
+} from '../lib/statusUtils';
 import { hasPermission } from '../lib/permissions';
 import { ShoppingBag, FileCheck, CheckSquare, Plus, CheckCircle, PackageSearch, ListChecks, Download, Trash2, Edit2, X } from 'lucide-react';
 import { PurchaseRequest, PurchaseRequestStatus, PurchaseRequestItem } from '../types';
@@ -58,10 +64,11 @@ export const SatinAlma: React.FC = () => {
   }, []);
 
   const { products, customers } = store;
-  const suppliers = customers.filter(c => c.type === 'Satıcı' || c.customerType === 'Tüzel');
+  const activeProducts = getActiveProducts(products);
+  const suppliers = getActiveCustomers(customers).filter(c => c.type === 'Satıcı' || c.customerType === 'Tüzel');
   
   // Local fallback if API fails
-  const lowStockProducts = recommendations.length > 0 ? recommendations : products.filter(p => p.stock <= (p.minStock || 0));
+  const lowStockProducts = recommendations.length > 0 ? recommendations : activeProducts.filter(p => p.stock <= (p.minStock || 0));
 
   const handleStatusChange = async (id: string, status: PurchaseRequestStatus) => {
      try {
@@ -82,6 +89,10 @@ export const SatinAlma: React.FC = () => {
   const saveRequest = async (e: React.FormEvent) => {
      e.preventDefault();
      if (formData.items.length === 0) return toast.error('Lütfen ürün ekleyin');
+     const passiveReqProducts = findPassiveProducts(formData.items.map((i) => i.productId), products);
+     if (passiveReqProducts.length > 0) {
+        return toast.error(`Pasif ürün (${passiveReqProducts.map((p) => p.name).join(', ')}) için satın alma talebi oluşturulamaz.`);
+     }
      
      try {
         const method = formData.id ? 'PUT' : 'POST';
@@ -98,6 +109,9 @@ export const SatinAlma: React.FC = () => {
            toast.success('Talep kaydedildi');
            setIsModalOpen(false);
            fetchRequests();
+        } else {
+           const err = await res.json().catch(() => ({}));
+           toast.error(err.error || 'Talep kaydedilemedi');
         }
      } catch (e) { toast.error('Hata oluştu'); }
   };
@@ -106,6 +120,14 @@ export const SatinAlma: React.FC = () => {
      e.preventDefault();
      if(malKabulForm.items.some(i => !i.productId || i.quantity <= 0)) {
          return toast.error("Lütfen geçerli ürünler ve miktarlar girin.");
+     }
+     const passiveSup = findPassiveCustomer(malKabulForm.supplierId, customers);
+     if (passiveSup) {
+         return toast.error(`Pasif tedarikçi (${passiveSup.companyName || passiveSup.name}) ile mal kabul işlemi yapılamaz.`);
+     }
+     const passiveProds = findPassiveProducts(malKabulForm.items.map((i) => i.productId), products);
+     if (passiveProds.length > 0) {
+         return toast.error(`Pasif ürün (${passiveProds.map((p) => p.name).join(', ')}) ile mal kabul işlemi yapılamaz.`);
      }
      
      // Update product stocks
@@ -442,7 +464,7 @@ export const SatinAlma: React.FC = () => {
                             setFormData({...formData, items: newItems});
                          }} className="flex-1 border rounded-lg px-3 py-2 text-sm">
                             <option value="">Ürün Seçin...</option>
-                            {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                            {activeProducts.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                          </select>
                          <input type="number" min="1" placeholder="Miktar" required value={item.quantity} onChange={e => {
                             const newItems = [...formData.items];
@@ -516,7 +538,7 @@ export const SatinAlma: React.FC = () => {
                             setMalKabulForm({...malKabulForm, items: newItems});
                          }} className="flex-1 border rounded-lg px-3 py-2 text-sm">
                             <option value="">Ürün Seçin...</option>
-                            {products.map(p => <option key={p.id} value={p.id}>{p.name} (Stok: {p.stock})</option>)}
+                            {activeProducts.map(p => <option key={p.id} value={p.id}>{p.name} (Stok: {p.stock})</option>)}
                          </select>
                          <input type="number" min="1" placeholder="Adet" required value={item.quantity} onChange={e => {
                             const newItems = [...malKabulForm.items];

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../lib/store';
+import { isProductActive, findPassiveProducts, PASSIVE_PRODUCT_MESSAGE } from '../lib/statusUtils';
 import { Product } from '../types';
 import { Html5QrcodeScanner, Html5QrcodeScanType } from 'html5-qrcode';
 import { Camera, CheckCircle, AlertTriangle, X, Play, Square, FileText, Search, Plus, Minus, Mic, MicOff, Volume2 } from 'lucide-react';
@@ -220,6 +221,7 @@ export const StokSayim: React.FC = () => {
     const results: VoiceMatchResult[] = [];
 
     for (const p of products) {
+      if (!isProductActive(p)) continue;
       const matchedFields: string[] = [];
       let score = 0;
 
@@ -392,6 +394,11 @@ export const StokSayim: React.FC = () => {
       }
     }, () => {
       setIsSearchingVoice(false);
+    }, {
+      continuous: false,
+      interimResults: true,
+      emitInterim: true,
+      lang: 'tr-TR',
     });
   };
 
@@ -427,6 +434,11 @@ export const StokSayim: React.FC = () => {
         toast.error('Bu barkod, stok kodu veya ürün adına ait ürün bulunamadı!', { id: 'barcode-error' });
         return;
       }
+    }
+
+    if (!isProductActive(product)) {
+      toast.error(`"${product.name}" pasif durumda. ${PASSIVE_PRODUCT_MESSAGE}`);
+      return;
     }
 
     addProductToCount(product, 1);
@@ -497,6 +509,11 @@ export const StokSayim: React.FC = () => {
   const handleSaveCount = () => {
     if (countedItems.length === 0) {
       toast.error('Kaydedilecek sayım bulunamadı.');
+      return;
+    }
+    const passiveCounted = findPassiveProducts(countedItems.map((i) => i.productId), store.products);
+    if (passiveCounted.length > 0) {
+      toast.error(`Sayım listesinde pasif ürün var (${passiveCounted.map((p) => p.name).join(', ')}). Pasif ürünlerde stok işlemi yapılamaz.`);
       return;
     }
 

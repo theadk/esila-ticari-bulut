@@ -74,7 +74,7 @@ export function reloadFallbackDb() {
   }
 }
 
-const GLOBAL_TABLES = new Set(['tenants', 'license_packages', 'superadmin_auth']);
+const GLOBAL_TABLES = new Set(['tenants', 'license_packages', 'superadmin_auth', 'verification_logs']);
 
 export function getFallbackTable(table: string, vkn?: string) {
   if (!dbData[table]) dbData[table] = [];

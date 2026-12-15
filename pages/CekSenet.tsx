@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../lib/store';
+import { isCustomerActive, getActiveCustomers, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import { CreditCard, Plus, FileText, Wallet, Search, Filter, Trash2, Edit2, CheckCircle, ArrowRightCircle, CheckSquare, XCircle } from 'lucide-react';
 import { ChequeNote, ChequeNoteStatus, Customer } from '../types';
 import toast from 'react-hot-toast';
@@ -87,6 +88,9 @@ export const CekSenet: React.FC = () => {
     
     try {
       const customer = customers.find(c => c.id === formData.customerId);
+      if (customer && !isCustomerActive(customer)) {
+        return toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      }
       const dataToSave = {
         ...formData,
         customerName: customer?.name || customer?.companyName || 'Bilinmiyor',
@@ -106,6 +110,9 @@ export const CekSenet: React.FC = () => {
         toast.success('Kaydedildi');
         setIsModalOpen(false);
         fetchNotes();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.error || 'Kayıt yapılamadı');
       }
     } catch (e) {
       toast.error('Hata oluştu');
@@ -373,7 +380,7 @@ export const CekSenet: React.FC = () => {
                       <label className="block text-sm font-medium text-gray-700 mb-1">Müşteri / Tedarikçi</label>
                       <select required value={formData.customerId} onChange={e => setFormData({...formData, customerId: e.target.value})} className="w-full border rounded-lg px-3 py-2">
                          <option value="">Seçiniz...</option>
-                         {customers.map(c => <option key={c.id} value={c.id}>{c.name || c.companyName}</option>)}
+                         {getActiveCustomers(customers).map(c => <option key={c.id} value={c.id}>{c.name || c.companyName}</option>)}
                       </select>
                    </div>
                 </div>

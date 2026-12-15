@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../lib/store';
+import { isProductActive, getActiveProducts, findPassiveProducts, PASSIVE_PRODUCT_MESSAGE } from '../lib/statusUtils';
+import toast from 'react-hot-toast';
 import { hasPermission } from '../lib/permissions';
 import { Factory, Component, Wrench, Settings, Play, CheckCircle, ClipboardList, AlertTriangle, ShieldCheck, Hammer, BarChart as BarChartIcon } from 'lucide-react';
 import { BOM, WorkOrder, Product } from '../types';
@@ -38,6 +40,18 @@ export const Uretim: React.FC = () => {
 
   const handleCompleteWorkOrder = (wo: WorkOrder) => {
     const targetProd = products.find(p => p.id === wo.targetProductId);
+    if (targetProd && !isProductActive(targetProd)) {
+      toast.error(`Hedef ürün (${targetProd.name}) pasif durumda. ${PASSIVE_PRODUCT_MESSAGE}`);
+      return;
+    }
+    const bomCheck = boms.find(b => b.id === wo.bomId);
+    if (bomCheck) {
+      const passiveMats = findPassiveProducts((bomCheck.items || []).map((i) => i.productId), products);
+      if (passiveMats.length > 0) {
+        toast.error(`Reçetede pasif hammadde bulunuyor (${passiveMats.map((p) => p.name).join(', ')}). Önce aktif hale getirin.`);
+        return;
+      }
+    }
     const prodName = targetProd?.name || 'Bilinmeyen Ürün';
 
     const newWos = workOrders.map(w => w.id === wo.id ? { ...w, status: 'Tamamlandı' as const, producedQuantity: w.plannedQuantity } : w);
@@ -583,6 +597,16 @@ export const Uretim: React.FC = () => {
              </div>
              <form className="p-6 overflow-y-auto" onSubmit={(e) => {
                  e.preventDefault();
+                 const targetP = products.find(p => p.id === bomForm.targetProductId);
+                 if (targetP && !isProductActive(targetP)) {
+                     toast.error(`Hedef ürün (${targetP.name}) pasif durumda. ${PASSIVE_PRODUCT_MESSAGE}`);
+                     return;
+                 }
+                 const passiveComp = findPassiveProducts((bomForm.items || []).map(i => i.productId), products);
+                 if (passiveComp.length > 0) {
+                     toast.error(`Pasif ürün (${passiveComp.map(p => p.name).join(', ')}) reçeteye eklenemez.`);
+                     return;
+                 }
                  if (bomForm.id) {
                      setBoms(boms.map(b => b.id === bomForm.id ? { ...b, ...bomForm } as BOM : b));
                  } else {
@@ -608,7 +632,7 @@ export const Uretim: React.FC = () => {
                         <label className="block text-sm font-medium text-gray-700 mb-1">Hedef Ürün (Çıktı)</label>
                         <select required className="w-full border border-gray-300 rounded-lg p-2" value={bomForm.targetProductId} onChange={e => setBomForm({...bomForm, targetProductId: e.target.value})}>
                             <option value="">Ürün Seçin</option>
-                            {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                            {getActiveProducts(products).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                         </select>
                     </div>
                     <div>
@@ -645,7 +669,7 @@ export const Uretim: React.FC = () => {
                         <div className="flex gap-2">
                             <select id="bomProductSelect" className="flex-1 border border-gray-300 rounded-lg p-2 text-sm">
                                 <option value="">Ürün Seçin</option>
-                                {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                {getActiveProducts(products).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                             </select>
                             <input type="number" id="bomProductQty" className="w-20 border border-gray-300 rounded-lg p-2 text-sm" placeholder="Miktar" defaultValue="1" min="0.01" step="0.01" />
                             <button type="button" className="bg-indigo-100 text-indigo-700 px-3 py-2 rounded-lg text-sm font-medium" onClick={() => {

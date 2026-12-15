@@ -1,6 +1,14 @@
 import crypto from "crypto";
 import zlib from "zlib";
 import { XMLParser } from "fast-xml-parser";
+import {
+  getTevkifatByCode,
+  getExceptionByCode,
+  getSpecialBaseByCode,
+  getExportRegisteredByCode,
+  isValidGibInvoiceType,
+  normalizeGibScenario,
+} from "../lib/gibTaxCodes";
 
 export const KOLAY_ENDPOINTS = {
   invoice: "https://servis.kolayentegrasyon.net/InvoiceService/InvoiceWS",
@@ -44,6 +52,9 @@ export interface UblInvoiceLineInput {
   discountAmount?: number;
   exceptionCode?: string;
   exceptionReason?: string;
+  serialId?: string;
+  pharmaTrackingType?: string;
+  pharmaTrackingCode?: string;
 }
 
 export interface UblInvoiceBuildInput {
@@ -51,8 +62,8 @@ export interface UblInvoiceBuildInput {
   documentId?: string;
   issueDate?: string;
   issueTime?: string;
-  profileId?: string; // TEMELFATURA | TICARIFATURA | EARSIVFATURA
-  invoiceTypeCode?: string; // SATIS | IADE | ISTISNA | TEVKIFAT
+  profileId?: string; // TEMELFATURA | TICARIFATURA | EARSIVFATURA | KAMU | IHRACAT | YOLCUBERABERFATURA | HKS | ENERJI | ILAC_TIBBICIHAZ | YATIRIMTESVIK
+  invoiceTypeCode?: string; // SATIS | IADE | TEVKIFAT | TEVKIFATIADE | ISTISNA | OZELMATRAH | IHRACKAYITLI | KONAKLAMAVERGISI | SGK | KOMISYONCU | SARJ | SARJANLIK | ILAC_TIBBICIHAZ | YATIRIMTESVIK
   currency?: string;
   exchangeRate?: number;
   notes?: string[];
@@ -60,11 +71,71 @@ export interface UblInvoiceBuildInput {
   orderDate?: string;
   exceptionCode?: string;
   exceptionReason?: string;
+  returnInvoiceNumber?: string;
+  returnInvoiceDate?: string;
+  withholdingCode?: string;
+  withholdingReason?: string;
+  specialBaseCode?: string;
+  specialBaseReason?: string;
+  specialBaseAmount?: number;
+  specialBaseTaxRate?: number;
+  exportRegisteredCode?: string;
+  exportRegisteredReason?: string;
+  exportRegisteredDiibNo?: string;
+  accommodationTaxRate?: number;
+  sgkInvoiceType?: string;
+  sgkPartyCode?: string;
+  sgkPartyName?: string;
+  sgkDocumentNo?: string;
+  invoicePeriodStart?: string;
+  invoicePeriodEnd?: string;
+  halKunyeNo?: string;
+  chargingStationId?: string;
+  vehiclePlate?: string;
+  pharmaTrackingType?: string;
+  pharmaTrackingCode?: string;
+  investmentIncentiveNo?: string;
+  investmentIncentiveDate?: string;
+  investmentIncentiveCode?: string;
   pricesIncludeTax?: boolean;
   isEArchive?: boolean;
   supplier: UblPartyInfo;
   customer: UblPartyInfo;
   lines: UblInvoiceLineInput[];
+}
+
+export function extractUblTypeFieldsFromInvoice(invoice: Record<string, any> | null | undefined): Partial<UblInvoiceBuildInput> {
+  if (!invoice || typeof invoice !== "object") return {};
+  return {
+    exceptionCode: invoice.exceptionCode,
+    exceptionReason: invoice.exceptionReason,
+    returnInvoiceNumber: invoice.returnInvoiceNumber,
+    returnInvoiceDate: invoice.returnInvoiceDate,
+    withholdingCode: invoice.withholdingCode,
+    withholdingReason: invoice.withholdingReason,
+    specialBaseCode: invoice.specialBaseCode,
+    specialBaseReason: invoice.specialBaseReason,
+    specialBaseAmount: invoice.specialBaseAmount !== undefined ? Number(invoice.specialBaseAmount) : undefined,
+    specialBaseTaxRate: invoice.specialBaseTaxRate !== undefined ? Number(invoice.specialBaseTaxRate) : undefined,
+    exportRegisteredCode: invoice.exportRegisteredCode,
+    exportRegisteredReason: invoice.exportRegisteredReason,
+    exportRegisteredDiibNo: invoice.exportRegisteredDiibNo,
+    accommodationTaxRate: invoice.accommodationTaxRate !== undefined ? Number(invoice.accommodationTaxRate) : undefined,
+    sgkInvoiceType: invoice.sgkInvoiceType,
+    sgkPartyCode: invoice.sgkPartyCode,
+    sgkPartyName: invoice.sgkPartyName,
+    sgkDocumentNo: invoice.sgkDocumentNo,
+    invoicePeriodStart: invoice.invoicePeriodStart,
+    invoicePeriodEnd: invoice.invoicePeriodEnd,
+    halKunyeNo: invoice.halKunyeNo,
+    chargingStationId: invoice.chargingStationId,
+    vehiclePlate: invoice.vehiclePlate,
+    pharmaTrackingType: invoice.pharmaTrackingType,
+    pharmaTrackingCode: invoice.pharmaTrackingCode,
+    investmentIncentiveNo: invoice.investmentIncentiveNo,
+    investmentIncentiveDate: invoice.investmentIncentiveDate,
+    investmentIncentiveCode: invoice.investmentIncentiveCode,
+  };
 }
 
 export function escapeXml(value: unknown): string {
@@ -190,16 +261,10 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     : now.toTimeString().slice(0, 8);
 
   const isEArchive = Boolean(input.isEArchive || input.profileId === "EARSIVFATURA");
-  const profileId = isEArchive
-    ? "EARSIVFATURA"
-    : input.profileId === "TICARIFATURA" || input.profileId === "Ticari Fatura"
-      ? "TICARIFATURA"
-      : "TEMELFATURA";
+  const profileId = normalizeGibScenario(input.profileId, isEArchive);
 
-  const rawType = String(input.invoiceTypeCode || "SATIS").toUpperCase();
-  const invoiceTypeCode = ["SATIS", "IADE", "ISTISNA", "TEVKIFAT", "OZELMATRAH", "IHRACKAYITLI"].includes(rawType)
-    ? rawType
-    : "SATIS";
+  const rawType = String(input.invoiceTypeCode || "SATIS").trim().toUpperCase();
+  const invoiceTypeCode = isValidGibInvoiceType(rawType) ? rawType : "SATIS";
 
   const currency = (input.currency || "TRY").toUpperCase() === "TL" ? "TRY" : (input.currency || "TRY").toUpperCase();
   const exchangeRate = Number(input.exchangeRate) || 1;
@@ -218,21 +283,59 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
 
   const taxBuckets = new Map<
     string,
-    { percent: number; taxableAmount: number; taxAmount: number; exemptionCode?: string; exemptionReason?: string }
+    {
+      taxTypeCode: string;
+      taxName: string;
+      percent: number;
+      taxableAmount: number;
+      taxAmount: number;
+      exemptionCode?: string;
+      exemptionReason?: string;
+    }
   >();
 
   let lineExtensionTotal = 0;
   let totalDiscount = 0;
-  let totalTaxAmount = 0;
+  let totalKdvAmount = 0;
+  let totalAccommodationTaxAmount = 0;
+  let totalWithholdingAmount = 0;
 
-  const lineXmlParts = rawLines.map((line, index) => {
+  const isReturnType = invoiceTypeCode === "IADE" || invoiceTypeCode === "TEVKIFATIADE";
+  const isWithholdingType = invoiceTypeCode === "TEVKIFAT" || invoiceTypeCode === "TEVKIFATIADE";
+  const isExceptionType = invoiceTypeCode === "ISTISNA";
+  const isSpecialBaseType = invoiceTypeCode === "OZELMATRAH";
+  const isExportRegisteredType = invoiceTypeCode === "IHRACKAYITLI";
+  const isAccommodationType = invoiceTypeCode === "KONAKLAMAVERGISI";
+  const isSgkType = invoiceTypeCode === "SGK";
+  const isKomisyoncuType = invoiceTypeCode === "KOMISYONCU";
+  const isChargingType = invoiceTypeCode === "SARJ" || invoiceTypeCode === "SARJANLIK";
+  const isPharmaType = invoiceTypeCode === "ILAC_TIBBICIHAZ";
+  const isInvestmentIncentiveType = invoiceTypeCode === "YATIRIMTESVIK";
+
+  const activeTevkifat = isWithholdingType ? getTevkifatByCode(input.withholdingCode) : undefined;
+  const activeException = isExceptionType ? getExceptionByCode(input.exceptionCode) : undefined;
+  const activeSpecialBase = isSpecialBaseType ? getSpecialBaseByCode(input.specialBaseCode) : undefined;
+  const activeExportRegistered = isExportRegisteredType
+    ? getExportRegisteredByCode(input.exportRegisteredCode || "701")
+    : undefined;
+  const accommodationRate = isAccommodationType
+    ? Math.max(0, Number(input.accommodationTaxRate ?? 2) || 0)
+    : 0;
+
+  // Pre-compute raw net lines first so special base (OZELMATRAH) can proportionally distribute if specified
+  const preparedLines = rawLines.map((line) => {
     const qty = Number(line.quantity) > 0 ? Number(line.quantity) : 1;
-    const taxRate = Number.isFinite(Number(line.taxRate)) ? Math.max(0, Number(line.taxRate)) : 20;
+    const baseTaxRate = Number.isFinite(Number(line.taxRate)) ? Math.max(0, Number(line.taxRate)) : 20;
+    const effectiveTaxRate =
+      isExceptionType || isInvestmentIncentiveType
+        ? 0
+        : isSpecialBaseType && Number(input.specialBaseAmount || 0) > 0 && Number.isFinite(Number(input.specialBaseTaxRate))
+          ? Math.max(0, Number(input.specialBaseTaxRate))
+          : baseTaxRate;
     const rawUnitPrice = Number(line.unitPrice) || 0;
-    const netUnitPrice = input.pricesIncludeTax
-      ? rawUnitPrice / (1 + taxRate / 100)
+    const netUnitPrice = input.pricesIncludeTax && !isSpecialBaseType
+      ? rawUnitPrice / (1 + effectiveTaxRate / 100)
       : rawUnitPrice;
-
     const grossLine = netUnitPrice * qty;
     const discountRate = Number(line.discountRate) || 0;
     const discountAmt = Number(line.discountAmount) > 0
@@ -241,25 +344,91 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
         ? (grossLine * discountRate) / 100
         : 0;
     const netLine = Math.max(0, grossLine - discountAmt);
-    const lineTax = (netLine * taxRate) / 100;
+    return {
+      line,
+      qty,
+      taxRate: effectiveTaxRate,
+      netUnitPrice,
+      grossLine,
+      discountRate,
+      discountAmt,
+      netLine,
+    };
+  });
+
+  const sumNetLines = preparedLines.reduce((acc, p) => acc + p.netLine, 0);
+  const specialBaseTotal = isSpecialBaseType && Number(input.specialBaseAmount || 0) > 0
+    ? Math.min(sumNetLines > 0 ? sumNetLines : Number(input.specialBaseAmount), Math.max(0, Number(input.specialBaseAmount)))
+    : 0;
+
+  const lineXmlParts = preparedLines.map((p, index) => {
+    const { line, qty, taxRate, netUnitPrice, grossLine, discountRate, discountAmt, netLine } = p;
+
+    const lineTaxableForKdv =
+      isSpecialBaseType && specialBaseTotal > 0 && sumNetLines > 0
+        ? Number(((netLine / sumNetLines) * specialBaseTotal).toFixed(2))
+        : netLine;
+    const lineTax = Number(((lineTaxableForKdv * taxRate) / 100).toFixed(2));
+    const lineAccommodationTax =
+      isAccommodationType && accommodationRate > 0
+        ? Number(((netLine * accommodationRate) / 100).toFixed(2))
+        : 0;
 
     lineExtensionTotal += netLine;
     totalDiscount += discountAmt;
-    totalTaxAmount += lineTax;
+    totalKdvAmount += lineTax;
+    totalAccommodationTaxAmount += lineAccommodationTax;
 
-    const exCode = line.exceptionCode || (taxRate === 0 ? input.exceptionCode : undefined);
-    const exReason = line.exceptionReason || (taxRate === 0 ? input.exceptionReason : undefined);
-    const bucketKey = `${taxRate}|${exCode || ""}`;
-    const bucket = taxBuckets.get(bucketKey) || {
+    // Resolve GİB TaxExemptionReasonCode & TaxExemptionReason per type
+    let exCode: string | undefined;
+    let exReason: string | undefined;
+    if (isExceptionType) {
+      exCode = line.exceptionCode || input.exceptionCode || "351";
+      exReason = line.exceptionReason || input.exceptionReason || activeException?.name || "KDV İstisnası";
+    } else if (isInvestmentIncentiveType) {
+      exCode = input.investmentIncentiveCode || input.exceptionCode || "308";
+      exReason = input.exceptionReason || "13/d Teşvikli Yatırım Mallarının Teslimi";
+    } else if (isSpecialBaseType) {
+      exCode = input.specialBaseCode || "812";
+      exReason = input.specialBaseReason || activeSpecialBase?.name || "Özel Matrah Şekline Tabi İşlem";
+    } else if (isExportRegisteredType) {
+      exCode = input.exportRegisteredCode || "701";
+      exReason =
+        input.exportRegisteredReason ||
+        activeExportRegistered?.name ||
+        "3065 s. KDV Kanununun 11/1-c Maddesi Kapsamındaki İhraç Kayıtlı Satışlar";
+    } else if (taxRate === 0 && (line.exceptionCode || input.exceptionCode)) {
+      exCode = line.exceptionCode || input.exceptionCode;
+      exReason = line.exceptionReason || input.exceptionReason || "KDV İstisnası";
+    }
+
+    const kdvBucketKey = `0015|${taxRate}|${exCode || ""}`;
+    const kdvBucket = taxBuckets.get(kdvBucketKey) || {
+      taxTypeCode: "0015",
+      taxName: "KDV",
       percent: taxRate,
       taxableAmount: 0,
       taxAmount: 0,
       exemptionCode: exCode,
       exemptionReason: exReason,
     };
-    bucket.taxableAmount += netLine;
-    bucket.taxAmount += lineTax;
-    taxBuckets.set(bucketKey, bucket);
+    kdvBucket.taxableAmount += lineTaxableForKdv;
+    kdvBucket.taxAmount += lineTax;
+    taxBuckets.set(kdvBucketKey, kdvBucket);
+
+    if (isAccommodationType && accommodationRate > 0) {
+      const accKey = `0059|${accommodationRate}|`;
+      const accBucket = taxBuckets.get(accKey) || {
+        taxTypeCode: "0059",
+        taxName: "KONAKLAMA VERGİSİ",
+        percent: accommodationRate,
+        taxableAmount: 0,
+        taxAmount: 0,
+      };
+      accBucket.taxableAmount += netLine;
+      accBucket.taxAmount += lineAccommodationTax;
+      taxBuckets.set(accKey, accBucket);
+    }
 
     const unitCode = mapUnitToUblCode(line.unit);
     const allowanceXml = discountAmt > 0
@@ -272,7 +441,10 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     </cac:AllowanceCharge>`
       : "";
 
-    const exemptionXml = taxRate === 0 && exCode
+    const shouldEmitExemption = Boolean(
+      exCode && (taxRate === 0 || isSpecialBaseType || isExportRegisteredType || isInvestmentIncentiveType)
+    );
+    const exemptionXml = shouldEmitExemption
       ? `
           <cbc:TaxExemptionReasonCode>${escapeXml(exCode)}</cbc:TaxExemptionReasonCode>
           <cbc:TaxExemptionReason>${escapeXml(exReason || "KDV İstisnası")}</cbc:TaxExemptionReason>`
@@ -285,14 +457,74 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
       </cac:SellersItemIdentification>`
       : "";
 
+    const pharmaScheme = line.pharmaTrackingType || input.pharmaTrackingType || "ILAC";
+    const pharmaCode = line.pharmaTrackingCode || input.pharmaTrackingCode || line.code || "";
+    const additionalItemIdXml = isPharmaType && pharmaCode
+      ? `
+      <cac:AdditionalItemIdentification>
+        <cbc:ID schemeID="${escapeXml(pharmaScheme)}">${escapeXml(pharmaCode)}</cbc:ID>
+      </cac:AdditionalItemIdentification>`
+      : "";
+
+    const serialIdValue = line.serialId || input.chargingStationId || "";
+    const itemInstanceXml = invoiceTypeCode === "SARJANLIK" && serialIdValue
+      ? `
+      <cac:ItemInstance>
+        <cbc:SerialID>${escapeXml(serialIdValue)}</cbc:SerialID>
+      </cac:ItemInstance>`
+      : "";
+
+    const lineAccommodationSubtotalXml =
+      isAccommodationType && accommodationRate > 0
+        ? `
+      <cac:TaxSubtotal>
+        <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${netLine.toFixed(2)}</cbc:TaxableAmount>
+        <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineAccommodationTax.toFixed(2)}</cbc:TaxAmount>
+        <cbc:CalculationSequenceNumeric>2</cbc:CalculationSequenceNumeric>
+        <cbc:Percent>${accommodationRate}</cbc:Percent>
+        <cac:TaxCategory>
+          <cac:TaxScheme>
+            <cbc:Name>KONAKLAMA VERGİSİ</cbc:Name>
+            <cbc:TaxTypeCode>0059</cbc:TaxTypeCode>
+          </cac:TaxScheme>
+        </cac:TaxCategory>
+      </cac:TaxSubtotal>`
+        : "";
+
+    const lineWithholdingAmt = activeTevkifat && lineTax > 0
+      ? Number(((lineTax * activeTevkifat.numerator) / activeTevkifat.denominator).toFixed(2))
+      : 0;
+    totalWithholdingAmount += lineWithholdingAmt;
+
+    const lineWithholdingXml = activeTevkifat && lineWithholdingAmt > 0
+      ? `
+    <cac:WithholdingTaxTotal>
+      <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineWithholdingAmt.toFixed(2)}</cbc:TaxAmount>
+      <cac:TaxSubtotal>
+        <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${lineTax.toFixed(2)}</cbc:TaxableAmount>
+        <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineWithholdingAmt.toFixed(2)}</cbc:TaxAmount>
+        <cbc:CalculationSequenceNumeric>1</cbc:CalculationSequenceNumeric>
+        <cbc:Percent>${activeTevkifat.percent}</cbc:Percent>
+        <cac:TaxCategory>
+          <cac:TaxScheme>
+            <cbc:Name>${escapeXml(input.withholdingReason || activeTevkifat.name)}</cbc:Name>
+            <cbc:TaxTypeCode>${escapeXml(activeTevkifat.code)}</cbc:TaxTypeCode>
+          </cac:TaxScheme>
+        </cac:TaxCategory>
+      </cac:TaxSubtotal>
+    </cac:WithholdingTaxTotal>`
+      : "";
+
+    const lineTotalTax = Number((lineTax + lineAccommodationTax).toFixed(2));
+
     return `  <cac:InvoiceLine>
     <cbc:ID>${index + 1}</cbc:ID>
     <cbc:InvoicedQuantity unitCode="${escapeXml(unitCode)}">${qty}</cbc:InvoicedQuantity>
     <cbc:LineExtensionAmount currencyID="${escapeXml(currency)}">${netLine.toFixed(2)}</cbc:LineExtensionAmount>${allowanceXml}
     <cac:TaxTotal>
-      <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineTax.toFixed(2)}</cbc:TaxAmount>
+      <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineTotalTax.toFixed(2)}</cbc:TaxAmount>
       <cac:TaxSubtotal>
-        <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${netLine.toFixed(2)}</cbc:TaxableAmount>
+        <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${lineTaxableForKdv.toFixed(2)}</cbc:TaxableAmount>
         <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineTax.toFixed(2)}</cbc:TaxAmount>
         <cbc:CalculationSequenceNumeric>1</cbc:CalculationSequenceNumeric>
         <cbc:Percent>${taxRate}</cbc:Percent>
@@ -302,10 +534,10 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
             <cbc:TaxTypeCode>0015</cbc:TaxTypeCode>
           </cac:TaxScheme>
         </cac:TaxCategory>
-      </cac:TaxSubtotal>
-    </cac:TaxTotal>
+      </cac:TaxSubtotal>${lineAccommodationSubtotalXml}
+    </cac:TaxTotal>${lineWithholdingXml}
     <cac:Item>
-      <cbc:Name>${escapeXml(line.name || "Ürün / Hizmet")}</cbc:Name>${sellersIdXml}
+      <cbc:Name>${escapeXml(line.name || "Ürün / Hizmet")}</cbc:Name>${sellersIdXml}${additionalItemIdXml}${itemInstanceXml}
     </cac:Item>
     <cac:Price>
       <cbc:PriceAmount currencyID="${escapeXml(currency)}">${netUnitPrice.toFixed(4)}</cbc:PriceAmount>
@@ -314,12 +546,67 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   });
 
   const roundedSubTotal = Number(lineExtensionTotal.toFixed(2));
-  const roundedTaxTotal = Number(totalTaxAmount.toFixed(2));
+  const roundedKdvTotal = Number(totalKdvAmount.toFixed(2));
+  const roundedAccommodationTotal = Number(totalAccommodationTaxAmount.toFixed(2));
+  const roundedTaxTotal = Number((roundedKdvTotal + roundedAccommodationTotal).toFixed(2));
   const roundedDiscount = Number(totalDiscount.toFixed(2));
-  const payableAmount = Number((roundedSubTotal + roundedTaxTotal).toFixed(2));
+  const roundedWithholdingTotal = activeTevkifat
+    ? Number(totalWithholdingAmount.toFixed(2))
+    : 0;
+  const taxInclusiveAmount = Number((roundedSubTotal + roundedTaxTotal).toFixed(2));
+  // IHRACKAYITLI: KDV hesaplanır ancak alıcıdan tahsil edilmez (PayableAmount = matrah)
+  // TEVKIFAT / TEVKIFATIADE: Tevkif edilen KDV ödenecek tutardan düşülür
+  const payableAmount = isExportRegisteredType
+    ? roundedSubTotal
+    : Number(Math.max(0, taxInclusiveAmount - roundedWithholdingTotal).toFixed(2));
 
   const notesList: string[] = [
     ...(input.notes || []).filter((n) => n && n.trim()),
+    ...(isReturnType && input.returnInvoiceNumber
+      ? [`İade Edilen Fatura No: ${input.returnInvoiceNumber}${input.returnInvoiceDate ? ` · Tarih: ${input.returnInvoiceDate}` : ""}`]
+      : []),
+    ...(activeTevkifat && roundedWithholdingTotal > 0
+      ? [`KDV Tevkifatı (${activeTevkifat.code} - ${activeTevkifat.ratioLabel}): ${roundedWithholdingTotal.toFixed(2)} ${currency}`]
+      : []),
+    ...(isSpecialBaseType
+      ? [
+          `Özel Matrah (${input.specialBaseCode || "812"}${activeSpecialBase ? ` - ${activeSpecialBase.name}` : ""})${
+            specialBaseTotal > 0 ? ` · Özel Matrah Tutarı: ${specialBaseTotal.toFixed(2)} ${currency}` : ""
+          }`,
+        ]
+      : []),
+    ...(isExportRegisteredType
+      ? [
+          `3065 sayılı KDV Kanununun 11/1-c maddesi hükümlerine göre, ihraç edilmek şartıyla teslim edildiğinden KDV tahsil edilmemiştir. (${input.exportRegisteredCode || "701"})${
+            input.exportRegisteredDiibNo ? ` · DİİB No: ${input.exportRegisteredDiibNo}` : ""
+          }`,
+        ]
+      : []),
+    ...(isAccommodationType && roundedAccommodationTotal > 0
+      ? [`Konaklama Vergisi (%${accommodationRate} - Kod 0059): ${roundedAccommodationTotal.toFixed(2)} ${currency}`]
+      : []),
+    ...(isSgkType
+      ? [
+          `SGK Faturası${input.sgkInvoiceType ? ` · Tür: ${input.sgkInvoiceType}` : ""}${
+            input.sgkPartyCode ? ` · Mükellef Kodu: ${input.sgkPartyCode}` : ""
+          }${input.sgkDocumentNo ? ` · Döküm/Dosya No: ${input.sgkDocumentNo}` : ""}`,
+        ]
+      : []),
+    ...(isKomisyoncuType && input.halKunyeNo ? [`Hal Künye No: ${input.halKunyeNo}`] : []),
+    ...(isChargingType
+      ? [
+          `Elektrikli Araç Şarj Hizmeti${input.chargingStationId ? ` · İstasyon/Ünite: ${input.chargingStationId}` : ""}${
+            input.vehiclePlate ? ` · Plaka: ${input.vehiclePlate}` : ""
+          }`,
+        ]
+      : []),
+    ...(isInvestmentIncentiveType && input.investmentIncentiveNo
+      ? [
+          `Yatırım Teşvik Belgesi No: ${input.investmentIncentiveNo}${
+            input.investmentIncentiveDate ? ` · Tarih: ${input.investmentIncentiveDate}` : ""
+          }`,
+        ]
+      : []),
     numberToTurkishWords(payableAmount, currency),
   ];
   if (isEArchive) {
@@ -332,7 +619,12 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
 
   const taxSubtotalsXml = Array.from(taxBuckets.values())
     .map((b, idx) => {
-      const exXml = b.percent === 0 && b.exemptionCode
+      const showEx = Boolean(
+        b.taxTypeCode === "0015" &&
+          b.exemptionCode &&
+          (b.percent === 0 || isSpecialBaseType || isExportRegisteredType || isInvestmentIncentiveType)
+      );
+      const exXml = showEx
         ? `
         <cbc:TaxExemptionReasonCode>${escapeXml(b.exemptionCode)}</cbc:TaxExemptionReasonCode>
         <cbc:TaxExemptionReason>${escapeXml(b.exemptionReason || "KDV İstisnası")}</cbc:TaxExemptionReason>`
@@ -344,8 +636,8 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
       <cbc:Percent>${b.percent}</cbc:Percent>
       <cac:TaxCategory>${exXml}
         <cac:TaxScheme>
-          <cbc:Name>KDV</cbc:Name>
-          <cbc:TaxTypeCode>0015</cbc:TaxTypeCode>
+          <cbc:Name>${escapeXml(b.taxName)}</cbc:Name>
+          <cbc:TaxTypeCode>${escapeXml(b.taxTypeCode)}</cbc:TaxTypeCode>
         </cac:TaxScheme>
       </cac:TaxCategory>
     </cac:TaxSubtotal>`;
@@ -361,6 +653,17 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   </cac:PricingExchangeRate>`
     : "";
 
+  const periodStart = input.invoicePeriodStart || (isChargingType || isSgkType ? issueDate : "");
+  const periodEnd = input.invoicePeriodEnd || (isChargingType || isSgkType ? issueDate : "");
+  const invoicePeriodXml =
+    periodStart || periodEnd
+      ? `
+  <cac:InvoicePeriod>
+    <cbc:StartDate>${escapeXml(periodStart || issueDate)}</cbc:StartDate>
+    <cbc:EndDate>${escapeXml(periodEnd || periodStart || issueDate)}</cbc:EndDate>
+  </cac:InvoicePeriod>`
+      : "";
+
   const orderRefXml = input.orderId
     ? `
   <cac:OrderReference>
@@ -369,14 +672,123 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   </cac:OrderReference>`
     : "";
 
-  const eArchiveRefXml = isEArchive
-    ? `
+  const billingRefXml =
+    isReturnType && input.returnInvoiceNumber
+      ? `
+  <cac:BillingReference>
+    <cac:InvoiceDocumentReference>
+      <cbc:ID>${escapeXml(input.returnInvoiceNumber)}</cbc:ID>
+      <cbc:IssueDate>${escapeXml(input.returnInvoiceDate || issueDate)}</cbc:IssueDate>
+    </cac:InvoiceDocumentReference>
+  </cac:BillingReference>`
+      : "";
+
+  const additionalDocRefs: string[] = [];
+  if (isEArchive) {
+    additionalDocRefs.push(`
   <cac:AdditionalDocumentReference>
     <cbc:ID>${escapeXml(uuid)}</cbc:ID>
     <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
     <cbc:DocumentTypeCode>SendingType</cbc:DocumentTypeCode>
     <cbc:DocumentType>ELEKTRONIK</cbc:DocumentType>
-  </cac:AdditionalDocumentReference>`
+  </cac:AdditionalDocumentReference>`);
+  }
+  if (isExportRegisteredType && input.exportRegisteredDiibNo) {
+    additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.exportRegisteredDiibNo)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>DIIB</cbc:DocumentTypeCode>
+    <cbc:DocumentType>DAHILDE_ISLEME_IZIN_BELGESI</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+  }
+  if (isSgkType) {
+    if (input.sgkInvoiceType) {
+      additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.sgkInvoiceType)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>SGK_TUR</cbc:DocumentTypeCode>
+    <cbc:DocumentType>${escapeXml(input.sgkInvoiceType)}</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+    }
+    if (input.sgkPartyCode) {
+      additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.sgkPartyCode)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>SGK_MUKELLEF_KODU</cbc:DocumentTypeCode>
+    <cbc:DocumentType>${escapeXml(input.sgkPartyName || "SGK_MUKELLEF")}</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+    }
+    if (input.sgkDocumentNo) {
+      additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.sgkDocumentNo)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>SGK_DOKUM_NO</cbc:DocumentTypeCode>
+    <cbc:DocumentType>SGK_DOSYA_NO</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+    }
+  }
+  if (isKomisyoncuType && input.halKunyeNo) {
+    additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.halKunyeNo)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>KUNYE</cbc:DocumentTypeCode>
+    <cbc:DocumentType>HAL_KUNYE_NO</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+  }
+  if (isChargingType) {
+    if (input.chargingStationId) {
+      additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.chargingStationId)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>SARJ_ISTASYON_NO</cbc:DocumentTypeCode>
+    <cbc:DocumentType>SARJ_ISTASYONU</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+    }
+    if (input.vehiclePlate) {
+      additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.vehiclePlate)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>PLAKA</cbc:DocumentTypeCode>
+    <cbc:DocumentType>ARAC_PLAKA</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+    }
+  }
+  if (isInvestmentIncentiveType && input.investmentIncentiveNo) {
+    additionalDocRefs.push(`
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>${escapeXml(input.investmentIncentiveNo)}</cbc:ID>
+    <cbc:IssueDate>${escapeXml(input.investmentIncentiveDate || issueDate)}</cbc:IssueDate>
+    <cbc:DocumentTypeCode>YATIRIM_TESVIK_BELGE_NO</cbc:DocumentTypeCode>
+    <cbc:DocumentType>YATIRIM_TESVIK</cbc:DocumentType>
+  </cac:AdditionalDocumentReference>`);
+  }
+
+  const eArchiveRefXml = `${invoicePeriodXml}${additionalDocRefs.join("")}`;
+
+  const docWithholdingXml = activeTevkifat && roundedWithholdingTotal > 0
+    ? `
+  <cac:WithholdingTaxTotal>
+    <cbc:TaxAmount currencyID="${escapeXml(currency)}">${roundedWithholdingTotal.toFixed(2)}</cbc:TaxAmount>
+    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${roundedKdvTotal.toFixed(2)}</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="${escapeXml(currency)}">${roundedWithholdingTotal.toFixed(2)}</cbc:TaxAmount>
+      <cbc:CalculationSequenceNumeric>1</cbc:CalculationSequenceNumeric>
+      <cbc:Percent>${activeTevkifat.percent}</cbc:Percent>
+      <cac:TaxCategory>
+        <cac:TaxScheme>
+          <cbc:Name>${escapeXml(input.withholdingReason || activeTevkifat.name)}</cbc:Name>
+          <cbc:TaxTypeCode>${escapeXml(activeTevkifat.code)}</cbc:TaxTypeCode>
+        </cac:TaxScheme>
+      </cac:TaxCategory>
+    </cac:TaxSubtotal>
+  </cac:WithholdingTaxTotal>`
     : "";
 
   const supplierPersonXml = supplierScheme === "TCKN"
@@ -419,7 +831,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   <cbc:InvoiceTypeCode>${escapeXml(invoiceTypeCode)}</cbc:InvoiceTypeCode>
 ${notesXml}
   <cbc:DocumentCurrencyCode>${escapeXml(currency)}</cbc:DocumentCurrencyCode>
-  <cbc:LineCountNumeric>${rawLines.length}</cbc:LineCountNumeric>${orderRefXml}${eArchiveRefXml}
+  <cbc:LineCountNumeric>${rawLines.length}</cbc:LineCountNumeric>${orderRefXml}${billingRefXml}${eArchiveRefXml}
   <cac:Signature>
     <cbc:ID schemeID="VKN_TCKN">${escapeXml(supplierVkn)}</cbc:ID>
     <cac:SignatoryParty>
@@ -499,11 +911,11 @@ ${notesXml}
   <cac:TaxTotal>
     <cbc:TaxAmount currencyID="${escapeXml(currency)}">${roundedTaxTotal.toFixed(2)}</cbc:TaxAmount>
 ${taxSubtotalsXml}
-  </cac:TaxTotal>
+  </cac:TaxTotal>${docWithholdingXml}
   <cac:LegalMonetaryTotal>
     <cbc:LineExtensionAmount currencyID="${escapeXml(currency)}">${(roundedSubTotal + roundedDiscount).toFixed(2)}</cbc:LineExtensionAmount>
     <cbc:TaxExclusiveAmount currencyID="${escapeXml(currency)}">${roundedSubTotal.toFixed(2)}</cbc:TaxExclusiveAmount>
-    <cbc:TaxInclusiveAmount currencyID="${escapeXml(currency)}">${payableAmount.toFixed(2)}</cbc:TaxInclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="${escapeXml(currency)}">${taxInclusiveAmount.toFixed(2)}</cbc:TaxInclusiveAmount>
     <cbc:AllowanceTotalAmount currencyID="${escapeXml(currency)}">${roundedDiscount.toFixed(2)}</cbc:AllowanceTotalAmount>
     <cbc:PayableAmount currencyID="${escapeXml(currency)}">${payableAmount.toFixed(2)}</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>

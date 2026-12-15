@@ -2,12 +2,23 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Clock, FileBadge, Plus, Search, FileText, Printer, CheckCircle, XCircle, Trash2, Share2, Mail, MessageCircle, Package, CreditCard } from 'lucide-react';
 import { Proposal, ProposalStatus, ProposalItem, Customer, Product, Order, OrderStatus } from '../types';
 import { useAppStore } from '../lib/store';
+import {
+  isProductActive,
+  isCustomerActive,
+  getActiveProducts,
+  getActiveCustomers,
+  findPassiveCustomer,
+  findPassiveProducts,
+  PASSIVE_PRODUCT_MESSAGE,
+  PASSIVE_CUSTOMER_MESSAGE,
+} from '../lib/statusUtils';
 import { hasPermission } from '../lib/permissions';
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
 import { WhatsAppSendModal } from '../components/WhatsAppSendModal';
 import { PaytrPaymentModal } from '../components/PaytrPaymentModal';
 import { buildTeklifWhatsAppMessage } from '../lib/whatsapp';
+import toast from 'react-hot-toast';
 
 export const Teklifler: React.FC = () => {
   const store = useAppStore();
@@ -119,6 +130,10 @@ export const Teklifler: React.FC = () => {
     if (!selectedProductToAdd) return;
     const product = products.find(p => String(p.id) === String(selectedProductToAdd));
     if (!product) return;
+    if (!isProductActive(product)) {
+      toast.error(PASSIVE_PRODUCT_MESSAGE);
+      return;
+    }
 
     const existingIndex = cartItems.findIndex(item => item.productId === product.id);
     if (existingIndex > -1) {
@@ -154,6 +169,15 @@ export const Teklifler: React.FC = () => {
 
   const handleCreateProposal = () => {
     if (!selectedCustomer || cartItems.length === 0) return;
+    if (!isCustomerActive(selectedCustomer)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
+    const passiveItems = findPassiveProducts(cartItems.map((i) => i.productId), products);
+    if (passiveItems.length > 0) {
+      toast.error(`Pasif durumdaki ürün (${passiveItems.map((p) => p.name).join(', ')}) ile teklif oluşturulamaz.`);
+      return;
+    }
 
     const now = new Date();
     const validUntilDate = new Date(now);
@@ -231,6 +255,16 @@ export const Teklifler: React.FC = () => {
 
   const convertToOrder = () => {
     if (!selectedProposal) return;
+    const passiveCust = findPassiveCustomer(selectedProposal.customerId, customers);
+    if (passiveCust) {
+      toast.error(`Pasif cari hesap (${passiveCust.companyName || passiveCust.name}) için teklif siparişe dönüştürülemez.`);
+      return;
+    }
+    const passiveItems = findPassiveProducts((selectedProposal.items || []).map((i) => i.productId), products);
+    if (passiveItems.length > 0) {
+      toast.error(`Teklifte pasif ürün bulunuyor (${passiveItems.map((p) => p.name).join(', ')}). Önce aktif hale getirin.`);
+      return;
+    }
     
     // Add Order
     const tenantId = localStorage.getItem('esila_tenant_id') || '1111111111';
@@ -757,7 +791,7 @@ export const Teklifler: React.FC = () => {
                         }}
                       >
                         <option value="">Lütfen cari seçiniz...</option>
-                        {customers.map(c => (
+                        {getActiveCustomers(customers).map(c => (
                           <option key={c.id} value={c.id}>{c.companyName || c.name}</option>
                         ))}
                       </select>
@@ -800,7 +834,7 @@ export const Teklifler: React.FC = () => {
                           onChange={(e) => setProductSearch(e.target.value)}
                         />
                         <div className="w-full border border-gray-300 rounded-lg overflow-y-auto max-h-32 bg-white flex flex-col">
-                          {products.filter(p => !productSearch || (p.name || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.code || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.barcode || '').includes(productSearch)).map(p => (
+                          {getActiveProducts(products).filter(p => !productSearch || (p.name || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.code || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.barcode || '').includes(productSearch)).map(p => (
                             <div 
                               key={p.id} 
                               onClick={() => setSelectedProductToAdd(String(p.id))}
@@ -809,7 +843,7 @@ export const Teklifler: React.FC = () => {
                               {p.code} - {p.name} - {(p.price || 0).toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
                             </div>
                           ))}
-                          {products.filter(p => !productSearch || (p.name || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.code || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.barcode || '').includes(productSearch)).length === 0 && (
+                          {getActiveProducts(products).filter(p => !productSearch || (p.name || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.code || '').toLowerCase().includes(productSearch.toLowerCase()) || (p.barcode || '').includes(productSearch)).length === 0 && (
                             <div className="px-3 py-2 text-sm text-gray-500 text-center">Sonuç bulunamadı</div>
                           )}
                         </div>

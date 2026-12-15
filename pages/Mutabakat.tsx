@@ -12,6 +12,7 @@ import html2canvas from 'html2canvas';
 
 import { sendSMS } from '../src/utils/smsRequest';
 import { hasPermission } from '../lib/permissions';
+import { isCustomerActive, getActiveCustomers, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import { WhatsAppSendModal } from '../components/WhatsAppSendModal';
 import { whatsappApi } from '../lib/whatsapp';
 
@@ -472,6 +473,10 @@ export const Mutabakat: React.FC = () => {
       return;
     }
     const customer = store.customers.find(c => c.id === formData.customerId);
+    if (customer && !isCustomerActive(customer)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
     const targetEmail = (formData.customerEmail ?? customer?.email ?? '').trim();
     const numericBalance = Number(formData.balance);
     const safeBalance = Number.isFinite(numericBalance) ? Math.abs(numericBalance) : 0;
@@ -569,10 +574,15 @@ export const Mutabakat: React.FC = () => {
 
   const handleBulkSend = async (e: React.FormEvent) => {
     e.preventDefault();
+    const activeCustomers = getActiveCustomers(store.customers);
+    if (activeCustomers.length === 0) {
+      toast.error('Mutabakat gönderilecek aktif cari bulunamadı.');
+      return;
+    }
     setIsSendingBulk(true);
     let sentCount = 0;
 
-    for (const customer of store.customers) {
+    for (const customer of activeCustomers) {
       const rawBalance = getCustomerRawBalance(customer);
       if (!customer.email && rawBalance === 0 && !bulkFormData.sendSms && !bulkFormData.sendWhatsApp) continue;
 
@@ -1388,7 +1398,7 @@ export const Mutabakat: React.FC = () => {
                     className="w-full border border-gray-200 rounded-lg py-2 px-3 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   >
                     <option value="">Cari Seçiniz</option>
-                    {store.customers.map(c => (
+                    {getActiveCustomers(store.customers).map(c => (
                         <option key={c.id} value={c.id}>{c.companyName || c.name}</option>
                     ))}
                   </select>
@@ -1553,7 +1563,7 @@ export const Mutabakat: React.FC = () => {
             <form onSubmit={handleBulkSend} className="flex flex-col overflow-hidden">
               <div className="p-6 space-y-4 overflow-y-auto max-h-[60vh]">
                 <div className="bg-indigo-50 border border-indigo-100 p-4 rounded-lg text-sm text-indigo-800">
-                  <p><strong>{store.customers.length}</strong> adet aktif cariye otomatik bakiye hesaplanarak mutabakat gönderilecektir.</p>
+                  <p><strong>{getActiveCustomers(store.customers).length}</strong> adet aktif cariye otomatik bakiye hesaplanarak mutabakat gönderilecektir.</p>
                 </div>
 
                 <div>
@@ -1635,7 +1645,7 @@ export const Mutabakat: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSendingBulk || store.customers.length === 0}
+                  disabled={isSendingBulk || getActiveCustomers(store.customers).length === 0}
                   className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors flex items-center gap-2 text-sm font-medium disabled:opacity-50"
                 >
                   <Mail size={16} /> 

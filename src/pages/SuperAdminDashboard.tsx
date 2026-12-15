@@ -32,6 +32,8 @@ import {
   PieChart as PieChartIcon,
   Server,
   Package,
+  ShieldCheck,
+  LogIn,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -130,7 +132,23 @@ interface Tenant {
   emailLimit?: number;
   smsCount?: number;
   emailCount?: number;
+  verificationCode?: string | null;
+  verifiedEmail?: string | null;
+  emailVerifiedAt?: string | null;
   createdAt?: string;
+}
+
+interface VerificationLog {
+  id: string;
+  vkn?: string;
+  tenantName?: string;
+  email: string;
+  code?: string;
+  action: string;
+  status: string;
+  ipAddress?: string;
+  details?: string;
+  date: string;
 }
 
 interface ConfirmDialogState {
@@ -198,15 +216,25 @@ const parseTenantModules = (raw: any): string[] => {
   return [];
 };
 
-export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => void }> = ({
+export const SuperAdminDashboard: React.FC<{
+  authToken: string;
+  onLogout: () => void;
+  onImpersonateTenant?: (payload: {
+    user: any;
+    tenant: { vkn: string; name: string; package?: string };
+  }) => void;
+}> = ({
   authToken,
   onLogout,
+  onImpersonateTenant,
 }) => {
+  const [impersonatingVkn, setImpersonatingVkn] = useState<string | null>(null);
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [packages, setPackages] = useState<LicensePackage[]>([]);
   const [openCreatePackageSignal, setOpenCreatePackageSignal] = useState(0);
   const [emailLogs, setEmailLogs] = useState<any[]>([]);
   const [activationLogs, setActivationLogs] = useState<any[]>([]);
+  const [verificationLogs, setVerificationLogs] = useState<VerificationLog[]>([]);
   const [sessionLogs, setSessionLogs] = useState<any[]>([]);
   const [pendingTimeoutTenants, setPendingTimeoutTenants] = useState<Tenant[]>([]);
   const [inactiveTenants, setInactiveTenants] = useState<any[]>([]);
@@ -216,6 +244,7 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
     | 'packages'
     | 'payments'
     | 'logs'
+    | 'verificationLogs'
     | 'activationLogs'
     | 'pendingTimeout'
     | 'inactiveTenants'
@@ -231,6 +260,11 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
   const [emailLogPageSize, setEmailLogPageSize] = useState<number | 'all'>(20);
   const [activationLogPage, setActivationLogPage] = useState(1);
   const [activationLogPageSize, setActivationLogPageSize] = useState<number | 'all'>(20);
+  const [verificationLogPage, setVerificationLogPage] = useState(1);
+  const [verificationLogPageSize, setVerificationLogPageSize] = useState<number | 'all'>(20);
+  const [verificationLogSearch, setVerificationLogSearch] = useState('');
+  const [verificationLogStatus, setVerificationLogStatus] = useState('');
+  const [copiedVerificationKey, setCopiedVerificationKey] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -257,8 +291,23 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
 
   const fetchTenants = async () => {
     try {
-      const res = await fetch('/api/tenants');
+      const res = await fetch('/api/tenants', {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
       if (res.ok) setTenants(await res.json());
+    } catch {}
+  };
+
+  const fetchVerificationLogs = async () => {
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/verification-logs', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) setVerificationLogs(data);
+      }
     } catch {}
   };
 
@@ -333,6 +382,7 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
       fetchPackages(),
       fetchPaymentNotifications(),
       fetchEmailLogs(),
+      fetchVerificationLogs(),
       fetchActivationLogs(),
       fetchSessionLogs(),
       fetchPendingTimeout(),
@@ -414,6 +464,8 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
           (t.name || '').toLowerCase().includes(lower) ||
           (t.vkn || '').includes(lower) ||
           (t.email || '').toLowerCase().includes(lower) ||
+          (t.verifiedEmail || '').toLowerCase().includes(lower) ||
+          (t.verificationCode || '').toLowerCase().includes(lower) ||
           (t.phone || '').toLowerCase().includes(lower) ||
           (t.address || '').toLowerCase().includes(lower);
         if (!hit) return false;
@@ -421,6 +473,18 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
       return true;
     });
   }, [tenants, statusFilter, sectorFilter, expiringOnly, searchTerm]);
+
+  const filteredVerificationLogs = useMemo(() => {
+    const q = verificationLogSearch.trim().toLowerCase();
+    return verificationLogs.filter((log) => {
+      if (verificationLogStatus && log.status !== verificationLogStatus) return false;
+      if (q) {
+        const hay = `${log.vkn || ''} ${log.tenantName || ''} ${log.email || ''} ${log.code || ''} ${log.action || ''} ${log.ipAddress || ''} ${log.details || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [verificationLogs, verificationLogSearch, verificationLogStatus]);
 
   const handleUpdatePaymentStatus = async (id: string, newStatus: 'Onaylandı' | 'Reddedildi') => {
     try {
@@ -591,6 +655,37 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
     });
   };
 
+  const handleImpersonateTenant = async (tenant: Tenant) => {
+    if (!onImpersonateTenant) return;
+    setImpersonatingVkn(tenant.vkn);
+    try {
+      const res = await fetch(`/api/tenants/${encodeURIComponent(tenant.vkn)}/impersonate`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.user) {
+        toast.error(data.error || 'Şirket hesabına giriş yapılamadı.');
+        return;
+      }
+      toast.success(`${tenant.name} hesabına giriş yapıldı.`);
+      onImpersonateTenant({
+        user: data.user,
+        tenant: {
+          vkn: data.tenant?.vkn || tenant.vkn,
+          name: data.tenant?.name || tenant.name,
+          package: data.tenant?.package || tenant.package,
+        },
+      });
+    } catch {
+      toast.error('Bağlantı hatası nedeniyle hesaba giriş yapılamadı.');
+    } finally {
+      setImpersonatingVkn(null);
+    }
+  };
+
   const handleActivate = async (vkn: string) => {
     try {
       await fetch(`/api/tenants/${vkn}/activate`, { method: 'PUT' });
@@ -668,7 +763,19 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
   };
 
   const handleExportCsv = () => {
-    const headers = ['VKN', 'Firma Adı', 'E-Posta', 'Telefon', 'Sektör', 'Paket', 'Durum', 'Bitiş Tarihi'];
+    const headers = [
+      'VKN',
+      'Firma Adı',
+      'E-Posta',
+      'Telefon',
+      'Sektör',
+      'Paket',
+      'Durum',
+      'Doğrulama Kodu',
+      'Doğrulanan E-Posta',
+      'Doğrulama Saati',
+      'Bitiş Tarihi',
+    ];
     const escapeCell = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = filteredTenants.map((t) => [
       t.vkn,
@@ -678,6 +785,9 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
       t.sector || '',
       t.package || '',
       t.status,
+      t.verificationCode || '',
+      t.verifiedEmail || '',
+      t.emailVerifiedAt ? new Date(t.emailVerifiedAt).toLocaleString('tr-TR') : '',
       t.expirationDate ? new Date(t.expirationDate).toLocaleDateString('tr-TR') : '',
     ]);
     const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCell).join(';')).join('\n');
@@ -749,6 +859,7 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
     { id: 'payments', label: 'Ödeme Bildirimleri', icon: Landmark, count: kpis.pendingPayments },
     { id: 'sessionLogs', label: 'Oturum Kayıtları', icon: Activity },
     { id: 'logs', label: 'E-Posta Günlüğü', icon: Mail, count: emailLogs.length },
+    { id: 'verificationLogs', label: 'Doğrulama Logları', icon: ShieldCheck, count: verificationLogs.length },
     { id: 'activationLogs', label: 'Aktivasyon Geçmişi', icon: History },
     { id: 'pendingTimeout', label: '30 Gün Bekleyenler', icon: Timer, count: pendingTimeoutTenants.length },
     { id: 'inactiveTenants', label: 'İnaktif Hesaplar', icon: UserX, count: inactiveTenants.length },
@@ -1271,11 +1382,12 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[1180px] text-sm">
+              <table className="w-full text-left min-w-[1320px] text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
                   <tr>
                     <th className="px-4 py-3 font-semibold">VKN</th>
                     <th className="px-4 py-3 font-semibold">Firma & İletişim</th>
+                    <th className="px-4 py-3 font-semibold">E-Posta Doğrulama</th>
                     <th className="px-4 py-3 font-semibold">Paket & Modüller</th>
                     <th className="px-4 py-3 font-semibold">SMS / E-Posta</th>
                     <th className="px-4 py-3 font-semibold">Lisans Bitiş</th>
@@ -1325,6 +1437,69 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
                               {t.sector && <div className="text-[11px] text-slate-400 mt-0.5">{t.sector}</div>}
                             </div>
                           </div>
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          {t.verificationCode ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono tabular-nums text-xs font-bold tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                                  {t.verificationCode}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    copyToClipboard(t.verificationCode || '');
+                                    setCopiedVerificationKey(t.vkn);
+                                    toast.success('Doğrulama kodu kopyalandı');
+                                    setTimeout(() => setCopiedVerificationKey(null), 1800);
+                                  }}
+                                  className="text-slate-400 hover:text-emerald-700 p-0.5 cursor-pointer"
+                                  title="Doğrulama kodunu kopyala"
+                                >
+                                  {copiedVerificationKey === t.vkn ? (
+                                    <Check size={12} className="text-emerald-600" />
+                                  ) : (
+                                    <Copy size={12} />
+                                  )}
+                                </button>
+                              </div>
+                              {t.emailVerifiedAt && (
+                                <div className="text-[11px] font-mono tabular-nums text-slate-600">
+                                  {new Date(t.emailVerifiedAt).toLocaleString('tr-TR', {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    year: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                  })}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                <span className="truncate max-w-[155px]" title={t.verifiedEmail || t.email}>
+                                  {t.verifiedEmail || t.email}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVerificationLogSearch(t.vkn || t.email || '');
+                                    setVerificationLogStatus('');
+                                    setVerificationLogPage(1);
+                                    setActiveTab('verificationLogs');
+                                  }}
+                                  className="text-emerald-700 hover:underline font-medium cursor-pointer shrink-0"
+                                >
+                                  Loglar
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-xs text-slate-400">
+                              <div>—</div>
+                              <div className="text-[11px]">Manuel / Kodsuz</div>
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3.5 max-w-[240px]">
                           <div className="text-xs font-semibold text-emerald-800">
@@ -1436,6 +1611,18 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
                         </td>
                         <td className="px-4 py-3.5 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
+                            {onImpersonateTenant && (
+                              <button
+                                type="button"
+                                disabled={impersonatingVkn === t.vkn}
+                                onClick={() => handleImpersonateTenant(t)}
+                                className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-60 transition-colors"
+                                title={`${t.name} hesabına tek tıkla giriş yap`}
+                              >
+                                <LogIn size={13} />
+                                <span>{impersonatingVkn === t.vkn ? 'Giriliyor...' : 'Hesaba Gir'}</span>
+                              </button>
+                            )}
                             {t.status === 'Bekliyor' ? (
                               <>
                                 <button
@@ -1484,7 +1671,7 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
                   })}
                   {filteredTenants.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-500">
+                      <td colSpan={9} className="px-4 py-12 text-center text-sm text-slate-500">
                         Filtre kriterlerine uygun kayıtlı şirket bulunamadı.
                       </td>
                     </tr>
@@ -1692,6 +1879,191 @@ export const SuperAdminDashboard: React.FC<{ authToken: string; onLogout: () => 
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* VERIFICATION LOGS TAB */}
+        {activeTab === 'verificationLogs' && (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row gap-3 justify-between items-stretch lg:items-center bg-slate-50/70">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={verificationLogSearch}
+                    onChange={(e) => {
+                      setVerificationLogSearch(e.target.value);
+                      setVerificationLogPage(1);
+                    }}
+                    placeholder="VKN, firma, e-posta veya doğrulama kodu ara..."
+                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <select
+                  value={verificationLogStatus}
+                  onChange={(e) => {
+                    setVerificationLogStatus(e.target.value);
+                    setVerificationLogPage(1);
+                  }}
+                  className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white text-slate-700"
+                >
+                  <option value="">Tüm Durumlar</option>
+                  <option value="Doğrulandı">Doğrulandı</option>
+                  <option value="Gönderildi">Gönderildi</option>
+                  <option value="Hatalı">Hatalı</option>
+                  <option value="Kilitlendi">Kilitlendi</option>
+                  <option value="Gönderim Hatası">Gönderim Hatası</option>
+                </select>
+                {(verificationLogSearch || verificationLogStatus) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerificationLogSearch('');
+                      setVerificationLogStatus('');
+                      setVerificationLogPage(1);
+                    }}
+                    className="px-2.5 py-2 text-xs text-slate-600 hover:text-slate-900 border border-slate-300 bg-white rounded-lg flex items-center gap-1 cursor-pointer"
+                  >
+                    <X size={13} /> Temizle
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  value={verificationLogPageSize}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setVerificationLogPageSize(val === 'all' ? 'all' : Number(val));
+                    setVerificationLogPage(1);
+                  }}
+                  className="border border-slate-300 rounded-lg px-2.5 py-2 text-xs bg-white"
+                >
+                  <option value={20}>20 kayıt</option>
+                  <option value={50}>50 kayıt</option>
+                  <option value="all">Tümü</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={fetchVerificationLogs}
+                  className="px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCcw size={14} /> Yenile
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left min-w-[1050px] text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3 font-semibold">Tarih & Saat</th>
+                    <th className="px-4 py-3 font-semibold">VKN</th>
+                    <th className="px-4 py-3 font-semibold">Firma</th>
+                    <th className="px-4 py-3 font-semibold">Doğrulanan E-Posta</th>
+                    <th className="px-4 py-3 font-semibold">Doğrulama Kodu</th>
+                    <th className="px-4 py-3 font-semibold">İşlem</th>
+                    <th className="px-4 py-3 font-semibold">Durum</th>
+                    <th className="px-4 py-3 font-semibold">IP</th>
+                    <th className="px-4 py-3 font-semibold">Detay</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(() => {
+                    const list =
+                      verificationLogPageSize === 'all'
+                        ? filteredVerificationLogs
+                        : filteredVerificationLogs.slice(
+                            (verificationLogPage - 1) * (verificationLogPageSize as number),
+                            verificationLogPage * (verificationLogPageSize as number)
+                          );
+                    return list.map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                          {new Date(log.date).toLocaleString('tr-TR', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </td>
+                        <td className="px-4 py-3 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                          {log.vkn || '—'}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-medium text-slate-800 whitespace-nowrap">
+                          {log.tenantName || '—'}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
+                          {log.email}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {log.code ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="font-mono tabular-nums text-xs font-bold tracking-wider text-slate-900 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+                                {log.code}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  copyToClipboard(log.code || '');
+                                  setCopiedVerificationKey(log.id);
+                                  toast.success('Doğrulama kodu kopyalandı');
+                                  setTimeout(() => setCopiedVerificationKey(null), 1800);
+                                }}
+                                className="text-slate-400 hover:text-emerald-700 p-0.5 cursor-pointer"
+                                title="Kodu kopyala"
+                              >
+                                {copiedVerificationKey === log.id ? (
+                                  <Check size={12} className="text-emerald-600" />
+                                ) : (
+                                  <Copy size={12} />
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
+                          {log.action}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
+                          <span
+                            className={
+                              log.status === 'Doğrulandı'
+                                ? 'text-emerald-700'
+                                : log.status === 'Gönderildi'
+                                ? 'text-blue-700'
+                                : log.status === 'Hatalı'
+                                ? 'text-amber-700'
+                                : 'text-red-600'
+                            }
+                          >
+                            {log.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono tabular-nums text-xs text-slate-500 whitespace-nowrap">
+                          {log.ipAddress || '—'}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-500 max-w-md break-words">
+                          {log.details || '—'}
+                        </td>
+                      </tr>
+                    ));
+                  })()}
+                  {filteredVerificationLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-500">
+                        Henüz e-posta doğrulama kaydı bulunamadı.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

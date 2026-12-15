@@ -39,6 +39,14 @@ import {
   CashTransaction,
 } from "../types";
 import { useAppStore } from "../lib/store";
+import {
+  isProductActive,
+  isCustomerActive,
+  getActiveProducts,
+  getActiveCustomers,
+  PASSIVE_PRODUCT_MESSAGE,
+  PASSIVE_CUSTOMER_MESSAGE,
+} from "../lib/statusUtils";
 import { hasPermission } from "../lib/permissions";
 import toast from "react-hot-toast";
 import jsPDF from "jspdf";
@@ -344,6 +352,10 @@ export const Ariza: React.FC = () => {
     const customer = customers.find(
       (c) => String(c.id) === String(formData.customerId),
     );
+    if (customer && !isCustomerActive(customer)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
     const assignedPersonnel = personnel.find(
       (p) => String(p.id) === String(formData.personnelId),
     );
@@ -494,6 +506,10 @@ export const Ariza: React.FC = () => {
            return;
        }
        const baseProduct = products.find(p => p.id === fixture.productId);
+       if (baseProduct && !isProductActive(baseProduct)) {
+           toast.error(PASSIVE_PRODUCT_MESSAGE);
+           return;
+       }
        
        material = {
          productId: fixture.productId,
@@ -509,6 +525,10 @@ export const Ariza: React.FC = () => {
          (p) => String(p.id) === String(id),
        );
        if (!product) return;
+       if (!isProductActive(product)) {
+         toast.error(PASSIVE_PRODUCT_MESSAGE);
+         return;
+       }
 
        material = {
          productId: product.id,
@@ -1699,7 +1719,7 @@ export const Ariza: React.FC = () => {
                   required
                 >
                   <option value="">Arama / Seçim Yapın</option>
-                  {customers.map((c) => (
+                  {getActiveCustomers(customers).map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} {c.companyName ? `(${c.companyName})` : ""}
                     </option>
@@ -2048,7 +2068,7 @@ export const Ariza: React.FC = () => {
                         >
                           <option value="">Ürün Seçin</option>
                           <optgroup label="Merkez Depo (Stok)">
-                              {products.map((p) => (
+                              {getActiveProducts(products).map((p) => (
                                 <option key={'depo_' + p.id} value={'depo_' + p.id}>
                                   {p.name} ({p.price} ₺) - Stok: {p.stock}
                                 </option>

@@ -4,6 +4,14 @@ import { ShoppingCart, Search, Plus, Minus, Trash2, CreditCard, Banknote, CheckC
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
+import {
+  isProductActive,
+  isCustomerActive,
+  getActiveCustomers,
+  findPassiveProducts,
+  PASSIVE_PRODUCT_MESSAGE,
+  PASSIVE_CUSTOMER_MESSAGE,
+} from '../lib/statusUtils';
 import { Product, Customer, OrderStatus, Warehouse } from '../types';
 import { api } from '../lib/api';
 import {
@@ -91,11 +99,13 @@ export const HizliSatis: React.FC = () => {
   // Default parameters
   const rawProducts = store.products || [];
   const assigned = warehouses.find(w => w.id === currentUser?.assignedWarehouse)?.name || currentUser?.assignedWarehouse;
-  const products = currentUser?.assignedWarehouse 
+  const warehouseProducts = currentUser?.assignedWarehouse 
     ? rawProducts.filter(p => p.warehouseStocks?.some(ws => ws.warehouseId === assigned) || p.warehouse === assigned)
     : rawProducts;
+  const products = warehouseProducts.filter(isProductActive);
     
   const customers = store.customers || [];
+  const activeCustomers = getActiveCustomers(customers);
   const suspendedCarts = store.suspendedCarts || [];
 
   const handleSuspendCart = () => {
@@ -139,6 +149,10 @@ export const HizliSatis: React.FC = () => {
   };
 
   const handleAddToCart = (product: Product) => {
+    if (!isProductActive(product)) {
+      toast.error(`"${product.name}" pasif durumda. ${PASSIVE_PRODUCT_MESSAGE}`);
+      return;
+    }
     const availableStock = getAvailableStock(product);
     
     if (availableStock <= 0) {
@@ -270,11 +284,26 @@ export const HizliSatis: React.FC = () => {
 
     const cartSnapshot = [...cart];
 
+    const passiveCartProducts = findPassiveProducts(
+      cartSnapshot.map((item) => item.product.id),
+      rawProducts
+    );
+    if (passiveCartProducts.length > 0) {
+      toast.error(
+        `Sepette pasif ürün var (${passiveCartProducts.map((p) => p.name).join(', ')}). Pasif ürünlerle satış yapılamaz.`
+      );
+      return;
+    }
+
     let currentCustomer = customers.find(c => String(c.id) === String(selectedCustomerId));
+    if (currentCustomer && !isCustomerActive(currentCustomer)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
     let isNewCustomer = false;
     
     if (!currentCustomer) {
-      currentCustomer = customers.find(c => c.name.toLowerCase().includes('perakende'));
+      currentCustomer = activeCustomers.find(c => c.name.toLowerCase().includes('perakende'));
       if (!currentCustomer) {
         currentCustomer = {
           id: `CAR-PRK-${Date.now()}`,
@@ -603,8 +632,17 @@ export const HizliSatis: React.FC = () => {
 
   // If exact barcode match, auto-add
   useEffect(() => {
-    if (searchTerm && filteredProducts.length === 1 && filteredProducts[0].barcode === searchTerm) {
+    if (!searchTerm) return;
+    if (filteredProducts.length === 1 && filteredProducts[0].barcode === searchTerm) {
       handleAddToCart(filteredProducts[0]);
+      return;
+    }
+    const passiveExact = warehouseProducts.find(
+      (p) => !isProductActive(p) && (String(p.barcode) === searchTerm || String(p.code) === searchTerm)
+    );
+    if (passiveExact) {
+      toast.error(`"${passiveExact.name}" pasif durumda olduğu için sepete eklenemez.`);
+      setSearchTerm('');
     }
   }, [searchTerm]);
 
@@ -621,8 +659,12 @@ export const HizliSatis: React.FC = () => {
         (decodedText) => {
           scanner.clear();
           setIsScanning(false);
-          const foundProduct = products.find(p => String(p.barcode) === decodedText || String(p.code) === decodedText);
+          const foundProduct = warehouseProducts.find(p => String(p.barcode) === decodedText || String(p.code) === decodedText);
           if (foundProduct) {
+             if (!isProductActive(foundProduct)) {
+                toast.error(`"${foundProduct.name}" pasif durumda olduğu için satışa eklenemez.`);
+                return;
+             }
              handleAddToCart(foundProduct);
              // Play success sound
              try {
@@ -630,7 +672,7 @@ export const HizliSatis: React.FC = () => {
                 audio.play().catch(e => console.log('Audio error:', e));
              } catch (e) {}
           } else {
-             alert('Ürün bulunamadı: ' + decodedText);
+             toast.error('Ürün bulunamadı: ' + decodedText);
           }
         },
         (error) => {
@@ -690,7 +732,7 @@ export const HizliSatis: React.FC = () => {
                 className="flex-1 py-3 border border-gray-300 rounded-lg px-2 w-full"
               >
                 <option value="">Perakende (Cari Seçilmedi)</option>
-                {customers.map(c => (
+                {activeCustomers.map(c => (
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>

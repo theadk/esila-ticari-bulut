@@ -1182,10 +1182,43 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               {/* SECTION 4: VARYANTLAR & İZLENEBİLİRLİK */}
               <section ref={trackingRef} className="pt-6 pb-4 space-y-5 scroll-mt-4">
                 <div>
-                  <h4 className="text-sm font-semibold text-slate-900">Varyasyonlar ve Satış Seçenekleri</h4>
+                  <h4 className="text-sm font-semibold text-slate-900">Durum, Varyasyonlar ve Satış Seçenekleri</h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Beden, renk gibi seçenekleri etiket olarak ekleyin ve izlenebilirlik modlarını seçin.
+                    Ürünün aktif/pasif durumunu belirleyin, varyasyon ekleyin ve izlenebilirlik modlarını seçin.
                   </p>
+                </div>
+
+                {/* Product Status (Aktif / Pasif) */}
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">Ürün Durumu</div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {(formData.status || 'Aktif') === 'Pasif'
+                        ? 'Pasif ürünler satış, sipariş, teklif, transfer ve diğer işlemlerde kullanılamaz.'
+                        : 'Aktif ürün tüm satış, stok ve sipariş işlemlerinde kullanılabilir.'}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-200/70 rounded-lg shrink-0 w-full sm:w-44">
+                    {(['Aktif', 'Pasif'] as const).map((st) => {
+                      const isSelected = (formData.status || 'Aktif') === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setFormData((prev) => ({ ...prev, status: st }))}
+                          className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
+                            isSelected
+                              ? st === 'Aktif'
+                                ? 'bg-emerald-700 text-white shadow-xs'
+                                : 'bg-slate-700 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Interactive Variant Chips Input */}
@@ -1398,8 +1431,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         .filter(Boolean)
                         .join(' · ')}
                     </div>
-                    <h5 className="text-base font-bold text-slate-900 mt-0.5 leading-snug line-clamp-2">
-                      {formData.name?.trim() || 'Yeni Ürün Adı'}
+                    <h5 className="text-base font-bold text-slate-900 mt-0.5 leading-snug line-clamp-2 flex items-center justify-between gap-2">
+                      <span className="truncate">{formData.name?.trim() || 'Yeni Ürün Adı'}</span>
+                      {(formData.status || 'Aktif') === 'Pasif' && (
+                        <span className="text-[11px] font-semibold text-red-600 shrink-0">Pasif</span>
+                      )}
                     </h5>
                     {formData.description?.trim() && (
                       <p className="text-xs text-slate-500 mt-1 line-clamp-2 leading-relaxed">

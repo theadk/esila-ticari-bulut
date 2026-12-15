@@ -55,7 +55,17 @@ import {
   deleteLicensePackage,
 } from "./server/packages.js";
 import {
+  createRegistrationOtp,
+  clearRegistrationOtp,
+  verifyRegistrationOtp,
+  hashUserPassword,
+  verifyUserPassword,
+  buildVerificationCodeEmailHtml,
+  buildInstantActivationEmailHtml,
+} from "./server/registerVerification.js";
+import {
   buildUblTrInvoiceXml,
+  extractUblTypeFieldsFromInvoice,
   testKolayConnection,
   checkTaxpayerOnKolay,
   sendDocumentToKolay,
@@ -1391,7 +1401,7 @@ async function startServer() {
           exchangeRate: Number(invoice.exchangeRate) || 1,
           notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
           orderId: invoice.orderId,
-          exceptionCode: invoice.exceptionCode,
+          ...extractUblTypeFieldsFromInvoice(invoice),
           pricesIncludeTax: true,
           isEArchive,
           supplier: {
@@ -3745,7 +3755,7 @@ async function startServer() {
         );
 
         if (matchingUser) {
-          if (matchingUser.passwordHash === password) {
+          if (verifyUserPassword(password, String(matchingUser.passwordHash || ""))) {
             if (matchingUser.status === "Pasif")
               return res
                 .status(401)
@@ -3771,7 +3781,8 @@ async function startServer() {
 
             loginAttempts.delete(username);
             await logSession(req, matchingUser.vkn, matchingUser.id, matchingUser.username || matchingUser.email, "Giriş");
-            return res.json(matchingUser);
+            const { passwordHash: _ignoredHash, ...safeUser } = matchingUser;
+            return res.json(safeUser);
           } else {
             return handleFailedLogin();
           }
@@ -3786,7 +3797,7 @@ async function startServer() {
       );
       const user = rows[0];
       if (user) {
-        if (user.passwordHash === password) {
+        if (verifyUserPassword(password, String(user.passwordHash || ""))) {
           if (user.status === "Pasif")
             return res
               .status(401)
@@ -3814,7 +3825,8 @@ async function startServer() {
 
           loginAttempts.delete(username);
           await logSession(req, user.vkn, user.id, user.username || user.email, "Giriş");
-          return res.json(user);
+          const { passwordHash: _ignoredHash, ...safeUser } = user;
+          return res.json(safeUser);
         } else {
           return handleFailedLogin();
         }
@@ -4246,7 +4258,7 @@ async function startServer() {
   });
 
   app.post("/api/stock_transfers", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     
     const data = req.body;
 
@@ -4255,7 +4267,10 @@ async function startServer() {
       !process.env.DATABASE_URL.startsWith("mysql")
     ) {
       const products = getFallbackTable("products", vkn);
-      const product = products.find((p: any) => p.id === data.productId);
+      const product = products.find((p: any) => String(p.id) === String(data.productId));
+      if (product && product.status === "Pasif") {
+        return res.status(400).json({ error: `Pasif durumdaki ürün (${product.name || product.id}) için stok transferi yapılamaz.` });
+      }
       if (product) {
         if (!product.warehouseStocks) product.warehouseStocks = [];
 
@@ -4294,11 +4309,28 @@ async function startServer() {
 
     try {
       const pool = getPool();
-      const [rows] = (await pool.query(
-        "SELECT warehouseStocks FROM products WHERE id = ? AND vkn = ?",
-        [data.productId, vkn],
-      )) as any;
-      if (rows && (rows as any[]).length > 0) {
+      let rows: any[] = [];
+      try {
+        const [r] = (await pool.query(
+          "SELECT warehouseStocks, name, status FROM products WHERE id = ? AND vkn = ?",
+          [data.productId, vkn],
+        )) as any;
+        rows = r || [];
+      } catch (colErr: any) {
+        if (colErr?.code === "ER_BAD_FIELD_ERROR") {
+          const [r] = (await pool.query(
+            "SELECT warehouseStocks, name FROM products WHERE id = ? AND vkn = ?",
+            [data.productId, vkn],
+          )) as any;
+          rows = r || [];
+        } else {
+          throw colErr;
+        }
+      }
+      if (rows && rows.length > 0) {
+        if (rows[0].status === "Pasif") {
+          return res.status(400).json({ error: `Pasif durumdaki ürün (${rows[0].name || data.productId}) için stok transferi yapılamaz.` });
+        }
         let wStocks = rows[0].warehouseStocks;
         if (typeof wStocks === "string") wStocks = JSON.parse(wStocks);
         if (!wStocks) wStocks = [];
@@ -4549,15 +4581,14 @@ async function startServer() {
 
   app.put("/api/products/:id", async (req, res) => {
     const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
-
+    const normalizedStatus = req.body?.status === "Pasif" ? "Pasif" : "Aktif";
 
     if (
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
     ) {
-      
-      updateFallbackRow("products", req.params.id, vkn, req.body);
-      return res.json({ id: req.params.id, ...req.body });
+      updateFallbackRow("products", req.params.id, vkn, { ...req.body, status: normalizedStatus });
+      return res.json({ id: req.params.id, ...req.body, status: normalizedStatus });
     }
     const { id } = req.params;
     const {
@@ -4582,52 +4613,66 @@ async function startServer() {
       const n = Number(val);
       return Number.isFinite(n) ? n : fallback;
     };
+    const updateParams = [
+      code || "",
+      name || "",
+      safeNum(price, 0),
+      safeNum(stock, 0),
+      category || "",
+      warehouse || "",
+      barcode || "",
+      description || "",
+      brand || "",
+      safeNum(taxRate, 20),
+      JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
+      safeNum(purchasePrice, 0),
+      showInQuickSale ? 1 : 0,
+      supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
+      image || null,
+      unit || 'Adet',
+      normalizedStatus,
+      id,
+      vkn,
+    ];
     try {
       const pool = getPool();
-      await pool.query(
-        "UPDATE products SET code = ?, name = ?, price = ?, stock = ?, category = ?, warehouse = ?, barcode = ?, description = ?, brand = ?, `taxRate` = ?, `warehouseStocks` = ?, `purchasePrice` = ?, `showInQuickSale` = ?, `supplierPrice` = ?, `image` = ?, `unit` = ? WHERE id = ? AND vkn = ?",
-        [
-          code || "",
-          name || "",
-          safeNum(price, 0),
-          safeNum(stock, 0),
-          category || "",
-          warehouse || "",
-          barcode || "",
-          description || "",
-          brand || "",
-          safeNum(taxRate, 20),
-          JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
-          safeNum(purchasePrice, 0),
-          showInQuickSale ? 1 : 0,
-          supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
-          image || null,
-          unit || 'Adet',
-          id,
-          (req.headers["x-tenant-id"] as string) || "1111111111",
-        ],
-      );
-      res.json({ id, ...req.body });
+      const updateSql =
+        "UPDATE products SET code = ?, name = ?, price = ?, stock = ?, category = ?, warehouse = ?, barcode = ?, description = ?, brand = ?, `taxRate` = ?, `warehouseStocks` = ?, `purchasePrice` = ?, `showInQuickSale` = ?, `supplierPrice` = ?, `image` = ?, `unit` = ?, `status` = ? WHERE id = ? AND vkn = ?";
+      try {
+        await pool.query(updateSql, updateParams);
+      } catch (colErr: any) {
+        if (colErr?.code === "ER_BAD_FIELD_ERROR") {
+          try {
+            await pool.query("ALTER TABLE products ADD COLUMN status VARCHAR(20) DEFAULT 'Aktif'");
+          } catch {}
+          await pool.query(updateSql, updateParams);
+        } else {
+          throw colErr;
+        }
+      }
+      try { updateFallbackRow("products", id, vkn, { ...req.body, status: normalizedStatus }); } catch {}
+      res.json({ id, ...req.body, status: normalizedStatus });
     } catch (e) {
       res.status(500).json({ error: String(e) });
     }
   });
 
   app.post("/api/products", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] || "1111111111");
-
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+    const normalizedStatus = req.body?.status === "Pasif" ? "Pasif" : "Aktif";
 
     if (
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
     ) {
-      
+      const productId = req.body.id || String(Date.now());
       insertFallbackRow("products", {
         ...req.body,
+        status: normalizedStatus,
         vkn,
-        id: req.body.id || String(Date.now()),
+        id: productId,
       });
-      return res.json(req.body);
+      return res.json({ ...req.body, id: productId, status: normalizedStatus });
     }
     const {
       id,
@@ -4653,32 +4698,45 @@ async function startServer() {
       return Number.isFinite(n) ? n : fallback;
     };
     const productId = id || `PRD-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const insertParams = [
+      vkn,
+      productId,
+      code || "",
+      name || "",
+      safeNum(price, 0),
+      safeNum(stock, 0),
+      category || "",
+      warehouse || "",
+      barcode || "",
+      description || "",
+      brand || "",
+      safeNum(taxRate, 20),
+      JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
+      safeNum(purchasePrice, 0),
+      showInQuickSale ? 1 : 0,
+      supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
+      image || null,
+      unit || 'Adet',
+      normalizedStatus,
+    ];
     try {
       const pool = getPool();
-      await pool.query(
-        "INSERT INTO products (vkn, id, code, name, price, stock, category, warehouse, barcode, description, brand, `taxRate`, `warehouseStocks`, `purchasePrice`, `showInQuickSale`, `supplierPrice`, `image`, `unit`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [
-          (req.headers["x-tenant-id"] as string) || "1111111111",
-          productId,
-          code || "",
-          name || "",
-          safeNum(price, 0),
-          safeNum(stock, 0),
-          category || "",
-          warehouse || "",
-          barcode || "",
-          description || "",
-          brand || "",
-          safeNum(taxRate, 20),
-          JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
-          safeNum(purchasePrice, 0),
-          showInQuickSale ? 1 : 0,
-          supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
-          image || null,
-          unit || 'Adet',
-        ],
-      );
-      res.json({ ...req.body, id: productId, unit: unit || 'Adet' });
+      const insertSql =
+        "INSERT INTO products (vkn, id, code, name, price, stock, category, warehouse, barcode, description, brand, `taxRate`, `warehouseStocks`, `purchasePrice`, `showInQuickSale`, `supplierPrice`, `image`, `unit`, `status`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+      try {
+        await pool.query(insertSql, insertParams);
+      } catch (colErr: any) {
+        if (colErr?.code === "ER_BAD_FIELD_ERROR") {
+          try {
+            await pool.query("ALTER TABLE products ADD COLUMN status VARCHAR(20) DEFAULT 'Aktif'");
+          } catch {}
+          await pool.query(insertSql, insertParams);
+        } else {
+          throw colErr;
+        }
+      }
+      try { insertFallbackRow("products", { ...req.body, id: productId, vkn, status: normalizedStatus }); } catch {}
+      res.json({ ...req.body, id: productId, unit: unit || 'Adet', status: normalizedStatus });
     } catch (e) {
       res.status(500).json({ error: String(e) });
     }
@@ -4783,7 +4841,7 @@ async function startServer() {
   });
 
   app.post("/api/reconciliations", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     const numericBalance = Number(req.body.balance);
     const safeBalance = Number.isFinite(numericBalance) ? Math.abs(numericBalance) : 0;
     const mutabakat = {
@@ -4804,12 +4862,30 @@ async function startServer() {
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
     ) {
+      if (mutabakat.customerId) {
+        const customers = getFallbackTable("customers", vkn);
+        const cust = customers.find((c: any) => String(c.id) === String(mutabakat.customerId));
+        if (cust && cust.status === "Pasif") {
+          return res.status(400).json({ error: `Pasif durumdaki cari hesap (${cust.companyName || cust.name || cust.id}) için mutabakat oluşturulamaz.` });
+        }
+      }
       insertFallbackRow("reconciliations", mutabakat);
       return res.json(mutabakat);
     }
 
     try {
       const pool = getPool();
+      if (mutabakat.customerId) {
+        try {
+          const [cRows] = (await pool.query(
+            "SELECT id, name, companyName, status FROM customers WHERE id = ? AND vkn = ?",
+            [mutabakat.customerId, vkn],
+          )) as any;
+          if (cRows && cRows.length > 0 && cRows[0].status === "Pasif") {
+            return res.status(400).json({ error: `Pasif durumdaki cari hesap (${cRows[0].companyName || cRows[0].name || cRows[0].id}) için mutabakat oluşturulamaz.` });
+          }
+        } catch {}
+      }
       await pool.query(
         "INSERT INTO reconciliations (vkn, id, `customerId`, `customerName`, date, `balanceType`, balance, status, notes, `emailSentAt`, `respondedAt`, `responseNotes`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
@@ -4997,6 +5073,7 @@ async function startServer() {
 
   app.get("/api/tenants", async (req, res) => {
     const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const isSuperAdmin = hasValidSuperAdminAuth(req);
     try {
       if (
         !process.env.DATABASE_URL ||
@@ -5005,25 +5082,157 @@ async function startServer() {
         const tenants = getFallbackTable("tenants");
         const users = getFallbackTable("users");
         const settingsTable = getFallbackTable("settings");
+        const vLogs = isSuperAdmin ? getFallbackTable("verification_logs") : [];
         const resData = tenants.map((t) => {
           const u = users.find((us) => us.vkn === t.vkn && us.role === "Admin");
           const sett = settingsTable.find((s) => s.vkn === t.vkn);
-          return {
+          const matchedLog = isSuperAdmin
+            ? [...vLogs]
+                .reverse()
+                .find(
+                  (l: any) =>
+                    l.status === "Doğrulandı" &&
+                    (String(l.vkn || "") === String(t.vkn) ||
+                      (t.email && String(l.email || "").toLowerCase() === String(t.email).toLowerCase()))
+                )
+            : null;
+          const base: any = {
             ...t,
-            password: u ? u.passwordHash : "",
             phone: sett ? sett.phone : t.phone,
             address: sett ? sett.address : t.address,
           };
+          if (isSuperAdmin) {
+            base.password = u ? u.passwordHash : "";
+            base.verificationCode = t.verificationCode || matchedLog?.code || null;
+            base.verifiedEmail = t.verifiedEmail || matchedLog?.email || null;
+            base.emailVerifiedAt = t.emailVerifiedAt || matchedLog?.date || null;
+          } else {
+            delete base.password;
+            delete base.verificationCode;
+            delete base.verifiedEmail;
+            delete base.emailVerifiedAt;
+          }
+          return base;
         });
         return res.json(resData);
       }
       const pool = getPool();
-      const [rows] = await pool.query(
+      const [rows]: any = await pool.query(
         "SELECT t.*, u.passwordHash as password, s.phone, s.address FROM tenants t LEFT JOIN users u ON t.vkn = u.vkn AND u.role = 'Admin' LEFT JOIN settings s ON t.vkn = s.vkn GROUP BY t.vkn",
       );
-      res.json(rows);
+      const list = Array.isArray(rows) ? rows : [];
+      if (!isSuperAdmin) {
+        const sanitized = list.map((r: any) => {
+          const {
+            password: _p,
+            verificationCode: _vc,
+            verifiedEmail: _ve,
+            emailVerifiedAt: _va,
+            ...rest
+          } = r;
+          return rest;
+        });
+        return res.json(sanitized);
+      }
+      res.json(list);
     } catch (e) {
       res.status(500).json({ error: String(e) });
+    }
+  });
+
+  app.post("/api/tenants/:vkn/impersonate", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const targetVkn = sanitizeTenantId(req.params.vkn);
+      if (!targetVkn) {
+        return res.status(400).json({ error: "Geçerli bir VKN / firma kimliği belirtiniz." });
+      }
+
+      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      let tenant: any = null;
+      let user: any = null;
+
+      if (!useMysql) {
+        const fbTenants = getFallbackTable("tenants") || [];
+        tenant = fbTenants.find((t: any) => String(t.vkn) === targetVkn);
+        if (!tenant) {
+          return res.status(404).json({ error: "Şirket kaydı bulunamadı." });
+        }
+        const fbUsers = getFallbackTable("users") || [];
+        user =
+          fbUsers.find((u: any) => String(u.vkn) === targetVkn && u.role === "Admin") ||
+          fbUsers.find((u: any) => String(u.vkn) === targetVkn);
+
+        if (!user) {
+          user = {
+            id: `admin-${targetVkn}`,
+            vkn: targetVkn,
+            name: `${tenant.name || targetVkn} Admin`,
+            username: targetVkn,
+            email: tenant.email || "",
+            passwordHash: hashUserPassword(generateSecurePassword()),
+            role: "Admin",
+            status: "Aktif",
+          };
+          insertFallbackRow("users", user);
+        }
+      } else {
+        const pool = getPool();
+        const [tRows]: any = await pool.query("SELECT * FROM tenants WHERE vkn = ? LIMIT 1", [targetVkn]);
+        tenant = Array.isArray(tRows) && tRows.length > 0 ? tRows[0] : null;
+        if (!tenant) {
+          return res.status(404).json({ error: "Şirket kaydı bulunamadı." });
+        }
+
+        const [uRows]: any = await pool.query(
+          "SELECT * FROM users WHERE vkn = ? ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END LIMIT 1",
+          [targetVkn]
+        );
+        user = Array.isArray(uRows) && uRows.length > 0 ? uRows[0] : null;
+
+        if (!user) {
+          const generatedHash = hashUserPassword(generateSecurePassword());
+          const newUserId = `admin-${targetVkn}`;
+          await pool.query(
+            "INSERT INTO users (id, vkn, name, username, email, passwordHash, role, status) VALUES (?, ?, ?, ?, ?, ?, 'Admin', 'Aktif')",
+            [newUserId, targetVkn, `${tenant.name || targetVkn} Admin`, targetVkn, tenant.email || "", generatedHash]
+          );
+          user = {
+            id: newUserId,
+            vkn: targetVkn,
+            name: `${tenant.name || targetVkn} Admin`,
+            username: targetVkn,
+            email: tenant.email || "",
+            role: "Admin",
+            status: "Aktif",
+          };
+        }
+      }
+
+      const { passwordHash: _ignoredHash, ...safeUser } = user;
+      await logSession(
+        req,
+        targetVkn,
+        String(safeUser.id),
+        String(safeUser.username || safeUser.email || targetVkn),
+        "Süper Admin Tek Tık Giriş"
+      );
+
+      return res.json({
+        success: true,
+        user: safeUser,
+        tenant: {
+          vkn: String(tenant.vkn),
+          name: String(tenant.name || targetVkn),
+          email: String(tenant.email || ""),
+          status: String(tenant.status || "Aktif"),
+          package: String(tenant.package || "Aylık"),
+          modules: tenant.modules,
+          expirationDate: tenant.expirationDate || null,
+        },
+      });
+    } catch (e: any) {
+      console.error("[SuperAdmin Impersonate Error]:", e);
+      return res.status(500).json({ error: "Hesaba giriş yapılırken bir hata oluştu." });
     }
   });
 
@@ -5114,6 +5323,529 @@ async function startServer() {
       res.json({ success: true, password: newAdminPass });
     } catch (e) {
       res.status(500).json({ error: String(e) });
+    }
+  });
+
+  // --- E-Posta Doğrulama Kodu Gönderme & Anlık Hesap Aktivasyonu ---
+  const checkDuplicateRegistration = async (cleanVkn: string, cleanEmail: string): Promise<string | null> => {
+    const lowerEmail = cleanEmail.toLowerCase();
+    const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+    if (!useMysql) {
+      const fbTenants = getFallbackTable("tenants") || [];
+      if (cleanVkn && fbTenants.some((t: any) => String(t.vkn) === cleanVkn)) {
+        return "Bu VKN / T.C. Kimlik Numarası ile kayıtlı bir firma zaten mevcut.";
+      }
+      if (fbTenants.some((t: any) => String(t.email || "").trim().toLowerCase() === lowerEmail)) {
+        return "Bu e-posta adresi ile kayıtlı bir hesap zaten mevcut.";
+      }
+      const fbUsers = getFallbackTable("users") || [];
+      if (fbUsers.some((u: any) => String(u.email || "").trim().toLowerCase() === lowerEmail)) {
+        return "Bu e-posta adresi ile kayıtlı bir kullanıcı zaten mevcut.";
+      }
+      return null;
+    }
+
+    const pool = getPool();
+    if (cleanVkn) {
+      const [tVknRows]: any = await pool.query("SELECT vkn FROM tenants WHERE vkn = ? LIMIT 1", [cleanVkn]);
+      if (Array.isArray(tVknRows) && tVknRows.length > 0) {
+        return "Bu VKN / T.C. Kimlik Numarası ile kayıtlı bir firma zaten mevcut.";
+      }
+    }
+    const [tEmailRows]: any = await pool.query("SELECT vkn FROM tenants WHERE LOWER(email) = ? LIMIT 1", [lowerEmail]);
+    if (Array.isArray(tEmailRows) && tEmailRows.length > 0) {
+      return "Bu e-posta adresi ile kayıtlı bir hesap zaten mevcut.";
+    }
+    const [uEmailRows]: any = await pool.query("SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1", [lowerEmail]);
+    if (Array.isArray(uEmailRows) && uEmailRows.length > 0) {
+      return "Bu e-posta adresi ile kayıtlı bir kullanıcı zaten mevcut.";
+    }
+    return null;
+  };
+
+  const recordVerificationLog = async (entry: {
+    vkn?: string;
+    tenantName?: string;
+    email: string;
+    code?: string;
+    action: string;
+    status: "Gönderildi" | "Doğrulandı" | "Hatalı" | "Kilitlendi" | "Gönderim Hatası";
+    ipAddress?: string;
+    details?: string;
+    date?: string;
+  }) => {
+    const id = `vrf-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+    const dateIso = entry.date || new Date().toISOString();
+    const record = {
+      id,
+      vkn: String(entry.vkn || "").slice(0, 50),
+      tenantName: String(entry.tenantName || "").slice(0, 255),
+      email: String(entry.email || "").trim().slice(0, 255),
+      code: String(entry.code || "").slice(0, 20),
+      action: String(entry.action || "").slice(0, 100),
+      status: entry.status,
+      ipAddress: String(entry.ipAddress || "").slice(0, 100),
+      details: String(entry.details || "").slice(0, 1000),
+      date: dateIso,
+    };
+
+    try {
+      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      if (!useMysql) {
+        insertFallbackRow("verification_logs", record);
+        return;
+      }
+      const pool = getPool();
+      await pool.query(
+        "INSERT INTO verification_logs (id, vkn, tenantName, email, code, action, status, ipAddress, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+          record.id,
+          record.vkn,
+          record.tenantName,
+          record.email,
+          record.code,
+          record.action,
+          record.status,
+          record.ipAddress,
+          record.details,
+        ]
+      );
+    } catch (logErr) {
+      console.warn("[Verification Log Insert Warning]:", logErr);
+    }
+  };
+
+  app.get("/api/verification-logs", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const filterVkn = typeof req.query.vkn === "string" ? req.query.vkn.trim() : "";
+      const filterEmail = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
+      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+
+      if (!useMysql) {
+        let logs = [...(getFallbackTable("verification_logs") || [])];
+        if (filterVkn) {
+          logs = logs.filter((l: any) => String(l.vkn || "") === filterVkn);
+        }
+        if (filterEmail) {
+          logs = logs.filter((l: any) => String(l.email || "").toLowerCase() === filterEmail);
+        }
+        logs.sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+        return res.json(logs);
+      }
+
+      const pool = getPool();
+      const conditions: string[] = [];
+      const params: any[] = [];
+      if (filterVkn) {
+        conditions.push("vkn = ?");
+        params.push(filterVkn);
+      }
+      if (filterEmail) {
+        conditions.push("LOWER(email) = ?");
+        params.push(filterEmail);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const [rows]: any = await pool.query(
+        `SELECT * FROM verification_logs ${whereClause} ORDER BY date DESC LIMIT 500`,
+        params
+      );
+      return res.json(Array.isArray(rows) ? rows : []);
+    } catch (e: any) {
+      console.error("[GET /api/verification-logs Error]:", e);
+      return res.status(500).json({ error: "Doğrulama logları yüklenirken hata oluştu." });
+    }
+  });
+
+  app.post("/api/register/send-code", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const email = typeof body.email === "string" ? body.email.trim().slice(0, 150) : "";
+      const name = typeof body.name === "string" ? body.name.trim().slice(0, 150) : "";
+      const rawVkn = typeof body.vkn === "string" ? body.vkn.trim() : "";
+
+      if (!email || !isValidEmail(email)) {
+        return res.status(400).json({ error: "Lütfen geçerli bir e-posta adresi giriniz." });
+      }
+      if (rawVkn && !isValidVkn(rawVkn)) {
+        return res.status(400).json({ error: "Lütfen geçerli 10 haneli VKN veya 11 haneli T.C. Kimlik Numarası giriniz." });
+      }
+
+      const cleanVkn = rawVkn ? sanitizeTenantId(rawVkn) : "";
+      const duplicateErr = await checkDuplicateRegistration(cleanVkn, email);
+      if (duplicateErr) {
+        return res.status(409).json({ error: duplicateErr });
+      }
+
+      const clientIp = (req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown")
+        .toString()
+        .split(",")[0]
+        .trim();
+
+      const otpResult = createRegistrationOtp(email, cleanVkn, clientIp);
+      if ("error" in otpResult) {
+        return res.status(otpResult.statusCode).json({
+          error: otpResult.error,
+          retryAfterSeconds: otpResult.retryAfterSeconds,
+        });
+      }
+
+      const mailRes = await sendMail(
+        email,
+        "Esila Ticari - E-Posta Doğrulama Kodunuz",
+        buildVerificationCodeEmailHtml(name || "Değerli Kullanıcımız", otpResult.code),
+        true,
+        undefined,
+        cleanVkn || "1111111111",
+        true
+      );
+
+      if (!mailRes?.success) {
+        clearRegistrationOtp(email);
+        await recordVerificationLog({
+          vkn: cleanVkn,
+          tenantName: name,
+          email,
+          code: otpResult.code,
+          action: "Doğrulama Kodu Gönderimi",
+          status: "Gönderim Hatası",
+          ipAddress: clientIp,
+          details: mailRes?.error || "E-posta sunucusu doğrulama kodunu iletemedi.",
+        });
+        return res.status(502).json({
+          error: "Doğrulama e-postası gönderilemedi. Lütfen e-posta adresinizi kontrol edip tekrar deneyiniz.",
+        });
+      }
+
+      await recordVerificationLog({
+        vkn: cleanVkn,
+        tenantName: name,
+        email,
+        code: otpResult.code,
+        action: "Doğrulama Kodu Gönderildi",
+        status: "Gönderildi",
+        ipAddress: clientIp,
+        details: `6 haneli kayıt doğrulama kodu ${email} adresine iletildi (10 dk geçerli).`,
+      });
+
+      return res.json({
+        success: true,
+        message: "6 haneli doğrulama kodu e-posta adresinize gönderildi.",
+        expiresInSeconds: otpResult.expiresInSeconds,
+        resendCooldownSeconds: otpResult.resendCooldownSeconds,
+      });
+    } catch (e: any) {
+      console.error("[Register Send Code Error]:", e);
+      return res.status(500).json({ error: "Doğrulama kodu gönderilirken beklenmeyen bir hata oluştu." });
+    }
+  });
+
+  app.post("/api/register/verify-and-activate", async (req, res) => {
+    try {
+      const data = req.body || {};
+      const rawVkn = typeof data.vkn === "string" ? data.vkn.trim() : "";
+      const name = typeof data.name === "string" ? data.name.trim().slice(0, 150) : "";
+      const email = typeof data.email === "string" ? data.email.trim().slice(0, 150) : "";
+      const phone = typeof data.phone === "string" ? data.phone.trim().slice(0, 40) : "";
+      const code = typeof data.code === "string" ? data.code.trim() : "";
+      const city = typeof data.city === "string" ? data.city.trim().slice(0, 80) : "";
+      const district = typeof data.district === "string" ? data.district.trim().slice(0, 80) : "";
+      const address = typeof data.address === "string" ? data.address.trim().slice(0, 400) : "";
+      const sector = typeof data.sector === "string" ? data.sector.trim().slice(0, 100) : "";
+      const customPassword = typeof data.password === "string" ? data.password.trim() : "";
+      const clientIp = (req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown")
+        .toString()
+        .split(",")[0]
+        .trim();
+
+      if (!rawVkn || !isValidVkn(rawVkn) || !name || !email || !isValidEmail(email) || !phone) {
+        return res.status(400).json({
+          error: "Lütfen geçerli VKN/TCKN, firma unvanı, e-posta adresi ve telefon numarası giriniz.",
+        });
+      }
+
+      if (customPassword && (customPassword.length < 6 || customPassword.length > 128)) {
+        return res.status(400).json({
+          error: "Şifreniz en az 6, en fazla 128 karakter olmalıdır.",
+        });
+      }
+
+      const cleanVkn = sanitizeTenantId(rawVkn);
+      const duplicateErr = await checkDuplicateRegistration(cleanVkn, email);
+      if (duplicateErr) {
+        return res.status(409).json({ error: duplicateErr });
+      }
+
+      const cleanSubmittedCode = code.replace(/\s+/g, "").slice(0, 20);
+      const otpCheck = verifyRegistrationOtp(email, cleanSubmittedCode);
+      if ("error" in otpCheck) {
+        await recordVerificationLog({
+          vkn: cleanVkn,
+          tenantName: name,
+          email,
+          code: cleanSubmittedCode,
+          action: "Kod Doğrulama Denemesi",
+          status: otpCheck.statusCode === 429 ? "Kilitlendi" : "Hatalı",
+          ipAddress: clientIp,
+          details: otpCheck.error,
+        });
+        return res.status(otpCheck.statusCode).json({
+          error: otpCheck.error,
+          remainingAttempts: otpCheck.remainingAttempts,
+        });
+      }
+
+      const userChosePassword = customPassword.length >= 6;
+      const plainPassword = userChosePassword ? customPassword : generateSecurePassword();
+      const hashedPassword = hashUserPassword(plainPassword);
+
+      const matchedPackage = await findPackageByNameOrCode(String(data.package || ""));
+      let durationMonths = 12;
+      if (matchedPackage) {
+        durationMonths = Math.max(1, Math.min(1200, matchedPackage.durationMonths));
+      } else if (data.package === "Aylık") {
+        durationMonths = 1;
+      } else if (data.package === "Sınırsız") {
+        durationMonths = 1200;
+      }
+
+      const defaultModules = [
+        "dashboard",
+        "cariler",
+        "urunler",
+        "depo",
+        "siparisler",
+        "kasa",
+        "personel",
+        "teklif",
+        "mutabakat",
+        "raporlar",
+        "ariza",
+      ];
+      const finalModules =
+        Array.isArray(data.modules) && data.modules.length > 0
+          ? data.modules
+          : matchedPackage?.modules?.length
+            ? matchedPackage.modules
+            : defaultModules;
+      const finalPackageName = matchedPackage?.name || String(data.package || "Aylık").slice(0, 80);
+      const finalSmsLimit =
+        data.smsLimit !== undefined && data.smsLimit !== null
+          ? Number(data.smsLimit) || 0
+          : matchedPackage?.smsLimit || 0;
+      const finalEmailLimit =
+        data.emailLimit !== undefined && data.emailLimit !== null
+          ? Number(data.emailLimit) || 0
+          : matchedPackage?.emailLimit || 0;
+      const fullAddress = [address, district, city].filter(Boolean).join(" - ");
+
+      const expirationDate = new Date();
+      expirationDate.setMonth(expirationDate.getMonth() + durationMonths);
+      const createdAtIso = new Date().toISOString();
+      const verifiedAtIso = createdAtIso;
+      const adminUserId = "admin-" + cleanVkn;
+
+      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      if (!useMysql) {
+        insertFallbackRow("tenants", {
+          vkn: cleanVkn,
+          name,
+          email,
+          phone,
+          city,
+          district,
+          address: fullAddress,
+          sector,
+          isEsilaCustomer: Boolean(data.isEsilaCustomer),
+          package: finalPackageName,
+          modules: finalModules,
+          status: "Aktif",
+          expirationDate: expirationDate.toISOString(),
+          smsLimit: finalSmsLimit,
+          emailLimit: finalEmailLimit,
+          smsCount: 0,
+          emailCount: 0,
+          verificationCode: cleanSubmittedCode,
+          verifiedEmail: email,
+          emailVerifiedAt: verifiedAtIso,
+          createdAt: createdAtIso,
+        });
+        insertFallbackRow("users", {
+          id: adminUserId,
+          vkn: cleanVkn,
+          name: `${name} Admin`,
+          username: cleanVkn,
+          email,
+          passwordHash: hashedPassword,
+          role: "Admin",
+          status: "Aktif",
+        });
+        insertFallbackRow("settings", {
+          vkn: cleanVkn,
+          id: 1,
+          companyName: name,
+          email,
+          phone,
+          address: fullAddress,
+        });
+        insertFallbackRow("activation_logs", {
+          id: Date.now().toString() + Math.random().toString(36).substring(7),
+          vkn: cleanVkn,
+          tenantName: name,
+          action: "Anlık E-Posta Doğrulamalı Aktivasyon",
+          status: "Başarılı",
+          details: `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
+          date: verifiedAtIso,
+        });
+      } else {
+        const pool = getPool();
+        try {
+          await pool.query(
+            `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, verificationCode, verifiedEmail, emailVerifiedAt, createdAt)
+             VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, ?, ?, NOW(), NOW())`,
+            [
+              cleanVkn,
+              name,
+              email,
+              JSON.stringify(finalModules),
+              finalPackageName,
+              durationMonths,
+              sector,
+              Boolean(data.isEsilaCustomer),
+              finalSmsLimit,
+              finalEmailLimit,
+              cleanSubmittedCode,
+              email,
+            ]
+          );
+        } catch (colErr: any) {
+          if (colErr?.code === "ER_BAD_FIELD_ERROR" || colErr?.errno === 1054) {
+            await pool.query(
+              `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, createdAt)
+               VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, NOW())`,
+              [
+                cleanVkn,
+                name,
+                email,
+                JSON.stringify(finalModules),
+                finalPackageName,
+                durationMonths,
+                sector,
+                Boolean(data.isEsilaCustomer),
+                finalSmsLimit,
+                finalEmailLimit,
+              ]
+            );
+          } else {
+            throw colErr;
+          }
+        }
+
+        await pool.query(
+          "INSERT INTO users (id, vkn, name, username, email, passwordHash, role, status) VALUES (?, ?, ?, ?, ?, ?, 'Admin', 'Aktif')",
+          [adminUserId, cleanVkn, `${name} Admin`, cleanVkn, email, hashedPassword]
+        );
+
+        await pool.query(
+          "INSERT INTO settings (vkn, id, companyName, email, phone, address) VALUES (?, 1, ?, ?, ?, ?)",
+          [cleanVkn, name, email, phone, fullAddress]
+        );
+
+        try {
+          await pool.query(
+            "INSERT INTO activation_logs (id, vkn, tenantName, action, status, details) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+              Date.now().toString() + Math.random().toString(36).substring(7),
+              cleanVkn,
+              name,
+              "Anlık E-Posta Doğrulamalı Aktivasyon",
+              "Başarılı",
+              `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
+            ]
+          );
+        } catch {
+          // Non-critical log insert
+        }
+      }
+
+      await recordVerificationLog({
+        vkn: cleanVkn,
+        tenantName: name,
+        email,
+        code: cleanSubmittedCode,
+        action: "E-Posta Doğrulandı & Aktif Edildi",
+        status: "Doğrulandı",
+        ipAddress: clientIp,
+        date: verifiedAtIso,
+        details: `Doğrulama kodu (${cleanSubmittedCode}) onaylandı, ${finalPackageName} paketiyle hesap anında aktif edildi.`,
+      });
+
+      await logSession(req, cleanVkn, adminUserId, cleanVkn, "Kayıt ve Anlık Giriş");
+
+      // Fire-and-forget activation emails so SMTP delays never block instant activation
+      sendMail(
+        email,
+        "Hesabınız Aktif Edildi - Esila Ticari",
+        buildInstantActivationEmailHtml({
+          companyName: name,
+          vkn: cleanVkn,
+          email,
+          plainPassword,
+          packageName: finalPackageName,
+        }),
+        true,
+        undefined,
+        cleanVkn,
+        true
+      ).catch((mailErr) => console.warn("Instant activation welcome mail warning:", mailErr));
+
+      sendMail(
+        "ahdurko@gmail.com",
+        "Yeni Anlık Aktif Firma Kaydı - Esila Ticari",
+        `<h2 style="color: #111827; font-size: 20px; font-weight: 600; margin-top: 0; margin-bottom: 16px;">Yeni Firma Anında Aktif Oldu</h2>
+<p style="margin-bottom: 16px;">E-posta doğrulamasını tamamlayan yeni bir firma hesabı sistemde otomatik olarak <strong>Aktif</strong> durumuna getirildi.</p>
+<ul style="margin-bottom: 16px;">
+  <li><b>Firma Adı:</b> ${escapeHtml(name)}</li>
+  <li><b>VKN / TCKN:</b> ${escapeHtml(cleanVkn)}</li>
+  <li><b>E-posta:</b> ${escapeHtml(email)}</li>
+  <li><b>Telefon:</b> ${escapeHtml(phone)}</li>
+  <li><b>Paket:</b> ${escapeHtml(finalPackageName)}</li>
+</ul>`,
+        true,
+        undefined,
+        cleanVkn,
+        true
+      ).catch((mailErr) => console.warn("Superadmin instant registration alert warning:", mailErr));
+
+      return res.status(201).json({
+        success: true,
+        activated: true,
+        user: {
+          id: adminUserId,
+          vkn: cleanVkn,
+          name: `${name} Admin`,
+          username: cleanVkn,
+          email,
+          role: "Admin",
+          status: "Aktif",
+        },
+        tenant: {
+          vkn: cleanVkn,
+          name,
+          email,
+          status: "Aktif",
+          package: finalPackageName,
+          expirationDate: expirationDate.toISOString(),
+        },
+        loginCredentials: {
+          username: cleanVkn,
+          email,
+          password: plainPassword,
+          autoGenerated: !userChosePassword,
+        },
+      });
+    } catch (e: any) {
+      console.error("[Register Verify & Activate Error]:", e);
+      return res.status(500).json({ error: "Hesap oluşturulurken bir hata oluştu. Lütfen tekrar deneyiniz." });
     }
   });
 
@@ -6439,6 +7171,135 @@ async function startServer() {
     }
   });
 
+  const TRANSACTION_GUARDED_TABLES = new Set([
+    "orders",
+    "proposals",
+    "customer_transactions",
+    "cash_transactions",
+    "e_invoices",
+    "service_tickets",
+    "cheque_notes",
+    "waybills",
+    "purchase_requests",
+    "boms",
+    "work_orders",
+  ]);
+
+  async function validateActiveEntitiesForTransaction(
+    vkn: string,
+    table: string,
+    body: any,
+    useMysql: boolean
+  ): Promise<string | null> {
+    if (!TRANSACTION_GUARDED_TABLES.has(table) || !body || typeof body !== "object") {
+      return null;
+    }
+
+    const customerIds = new Set<string>();
+    const addCustId = (val: any) => {
+      if (val !== undefined && val !== null) {
+        const s = String(val).trim();
+        if (s && s !== "perakende" && s !== "genel" && s !== "none") {
+          customerIds.add(s);
+        }
+      }
+    };
+    addCustId(body.customerId);
+    addCustId(body.supplierId);
+
+    const productIds = new Set<string>();
+    const addProdId = (val: any) => {
+      if (val !== undefined && val !== null) {
+        const s = String(val).trim();
+        if (s) productIds.add(s);
+      }
+    };
+    addProdId(body.productId);
+    addProdId(body.targetProductId);
+
+    const parseArrayField = (val: any): any[] => {
+      if (Array.isArray(val)) return val;
+      if (typeof val === "string") {
+        try {
+          const parsed = JSON.parse(val);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+      return [];
+    };
+
+    for (const item of parseArrayField(body.items)) {
+      addProdId(item?.productId);
+      addCustId(item?.supplierId);
+    }
+    for (const mat of parseArrayField(body.materialsUsed)) {
+      addProdId(mat?.productId);
+    }
+
+    if (customerIds.size === 0 && productIds.size === 0) {
+      return null;
+    }
+
+    if (!useMysql) {
+      if (customerIds.size > 0) {
+        const customers = getFallbackTable("customers", vkn);
+        const passiveCust = customers.find(
+          (c: any) => customerIds.has(String(c.id)) && c.status === "Pasif"
+        );
+        if (passiveCust) {
+          return `Pasif durumdaki cari hesap (${passiveCust.companyName || passiveCust.name || passiveCust.id}) ile işlem yapılamaz.`;
+        }
+      }
+      if (productIds.size > 0) {
+        const products = getFallbackTable("products", vkn);
+        const passiveProd = products.find(
+          (p: any) => productIds.has(String(p.id)) && p.status === "Pasif"
+        );
+        if (passiveProd) {
+          return `Pasif durumdaki ürün (${passiveProd.name || passiveProd.id}) ile işlem yapılamaz.`;
+        }
+      }
+      return null;
+    }
+
+    try {
+      const pool = getPool();
+      if (customerIds.size > 0) {
+        const ids = Array.from(customerIds);
+        const placeholders = ids.map(() => "?").join(", ");
+        const [cRows] = (await pool.query(
+          `SELECT id, name, companyName, status FROM customers WHERE vkn = ? AND id IN (${placeholders})`,
+          [vkn, ...ids]
+        )) as any;
+        const passiveCust = (cRows || []).find((c: any) => c.status === "Pasif");
+        if (passiveCust) {
+          return `Pasif durumdaki cari hesap (${passiveCust.companyName || passiveCust.name || passiveCust.id}) ile işlem yapılamaz.`;
+        }
+      }
+      if (productIds.size > 0) {
+        const ids = Array.from(productIds);
+        const placeholders = ids.map(() => "?").join(", ");
+        try {
+          const [pRows] = (await pool.query(
+            `SELECT id, name, status FROM products WHERE vkn = ? AND id IN (${placeholders})`,
+            [vkn, ...ids]
+          )) as any;
+          const passiveProd = (pRows || []).find((p: any) => p.status === "Pasif");
+          if (passiveProd) {
+            return `Pasif durumdaki ürün (${passiveProd.name || passiveProd.id}) ile işlem yapılamaz.`;
+          }
+        } catch (colErr: any) {
+          if (colErr?.code !== "ER_BAD_FIELD_ERROR") throw colErr;
+        }
+      }
+    } catch {
+      // Fall back safely if DB is temporarily unreachable
+    }
+    return null;
+  }
+
   const tableColumnsCache: Record<string, string[]> = {};
   for (const table of tables) {
     async function getTableColumns(pool: any, table: string) {
@@ -6490,6 +7351,14 @@ async function startServer() {
     app.post(`/api/${table}`, async (req, res) => {
       try {
         const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+        const useMysql = Boolean(
+          process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql")
+        );
+        const passiveError = await validateActiveEntitiesForTransaction(vkn, table, req.body, useMysql);
+        if (passiveError) {
+          return res.status(400).json({ error: passiveError });
+        }
+
         const payloadBody =
           table === "customers"
             ? {
@@ -6502,15 +7371,12 @@ async function startServer() {
                         .includes("satıcı")
                       ? "Satıcı"
                       : "Alıcı",
-                status: req.body?.status || "Aktif",
+                status: req.body?.status === "Pasif" ? "Pasif" : "Aktif",
                 balance: Number(req.body?.balance) || 0,
               }
             : req.body;
 
-        if (
-          !process.env.DATABASE_URL ||
-          !process.env.DATABASE_URL.startsWith("mysql")
-        ) {
+        if (!useMysql) {
           insertFallbackRow(table, { ...payloadBody, vkn });
           return res.json(payloadBody);
         }

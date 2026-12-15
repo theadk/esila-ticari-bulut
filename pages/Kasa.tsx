@@ -14,6 +14,8 @@ import {
 } from '../lib/printUtils';
 
 import { hasPermission } from '../lib/permissions';
+import toast from 'react-hot-toast';
+import { getActiveCustomers, findPassiveCustomer, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import { CekSenet } from './CekSenet';
 import Taksitler from '../components/Taksitler';
 import { VakifKatilimMT940Panel, ZiraatMT940Panel } from '../components/ZiraatMT940Panel';
@@ -164,6 +166,13 @@ export const Kasa: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (formData.customerId) {
+      const passiveCust = findPassiveCustomer(formData.customerId, customers);
+      if (passiveCust) {
+        toast.error(PASSIVE_CUSTOMER_MESSAGE);
+        return;
+      }
+    }
     const newTx: CashTransaction = {
       id: Math.random().toString(36).substr(2, 9),
       ...formData,
@@ -903,7 +912,7 @@ export const Kasa: React.FC = () => {
                       className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white"
                     >
                       <option value="">Cari Seçiniz...</option>
-                      {customers.map(c => (
+                      {getActiveCustomers(customers).map(c => (
                           <option key={c.id} value={c.id}>{c.companyName || c.name}</option>
                       ))}
                     </select>

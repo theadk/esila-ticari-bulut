@@ -308,7 +308,14 @@ async function syncArray(table: string, oldArray: any[], newArray: any[]) {
             if (!res.ok) {
               const errText = await res.text().catch(() => '');
               console.error(`POST /api/${table} failed (${res.status}):`, errText);
-              if (table === 'customers') {
+              let parsedErr = '';
+              try {
+                const parsed = JSON.parse(errText);
+                if (parsed?.error) parsedErr = String(parsed.error);
+              } catch {}
+              if (res.status === 400 && parsedErr) {
+                toast.error(parsedErr);
+              } else if (table === 'customers') {
                 toast.error('Cari kaydı sunucuya yazılamadı. Lütfen bağlantınızı kontrol edip tekrar deneyin.');
               }
             }
@@ -532,6 +539,7 @@ export async function initializeStore(force = false): Promise<any> {
         { name: 'products', ref: (data: any) => {
           const mapped = data.map((d: any) => ({
             ...d,
+            status: d?.status === 'Pasif' ? 'Pasif' : 'Aktif',
             showInQuickSale: !!d.showInQuickSale,
             warehouseStocks: safeJSONParse(d.warehouseStocks, []),
             variants: safeJSONParse(d.variants, [])
@@ -776,12 +784,17 @@ export const useAppStore = () => {
     get products() { return globalProducts; },
     setProducts(updater: any) {
       const old = [...globalProducts];
-      globalProducts = typeof updater === 'function' ? updater(globalProducts) : updater;
+      const nextRaw = typeof updater === 'function' ? updater(globalProducts) : updater;
+      globalProducts = Array.isArray(nextRaw)
+        ? nextRaw.map((p: any) => ({ ...p, status: p?.status === 'Pasif' ? 'Pasif' : 'Aktif' }))
+        : [];
       syncArray('products', old, globalProducts);
       emit();
     },
     hydrateProducts(productsList: Product[]) {
-      globalProducts = Array.isArray(productsList) ? productsList : [];
+      globalProducts = Array.isArray(productsList)
+        ? productsList.map((p: any) => ({ ...p, status: p?.status === 'Pasif' ? 'Pasif' : 'Aktif' }))
+        : [];
       primeApiCache('/api/products', globalProducts);
       emit();
     },

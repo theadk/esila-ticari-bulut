@@ -5,6 +5,15 @@ import {
   X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2, Receipt, Loader2, CheckCircle2
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
+import {
+  isProductActive,
+  isCustomerActive,
+  getActiveProducts,
+  getActiveCustomers,
+  findPassiveProducts,
+  PASSIVE_PRODUCT_MESSAGE,
+  PASSIVE_CUSTOMER_MESSAGE,
+} from '../lib/statusUtils';
 import { Order, OrderStatus, OrderItem, Product, Customer } from '../types';
 import {
   isAutoEArsivEnabled,
@@ -35,8 +44,10 @@ export const Siparisler: React.FC = () => {
   const findOrderEInvoice = (orderId: string) =>
     (store.eInvoices || []).find((inv: any) => String(inv.orderId) === String(orderId));
 
+  const activeCustomers = useMemo(() => getActiveCustomers(store.customers), [store.customers]);
+
   const filteredProducts = useMemo(() => {
-    const prods = store.products || [];
+    const prods = getActiveProducts(store.products);
     if (!productSearch) return prods.slice(0, 12);
     const lower = productSearch.toLowerCase();
     return prods.filter((p: any) => p.name?.toLowerCase().includes(lower) || p.code?.toLowerCase().includes(lower)).slice(0, 12);
@@ -49,6 +60,10 @@ export const Siparisler: React.FC = () => {
   }, [cartItems]);
 
   const addToCart = (product: Product) => {
+    if (!isProductActive(product)) {
+      toast.error(PASSIVE_PRODUCT_MESSAGE);
+      return;
+    }
     setCartItems(prev => {
       const existing = prev.find(i => i.productId === product.id);
       if (existing) {
@@ -90,6 +105,10 @@ export const Siparisler: React.FC = () => {
   const handleCustomerSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const custId = e.target.value;
     const cust = store.customers?.find((c: Customer) => c.id === custId);
+    if (cust && !isCustomerActive(cust)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
     if (cust) {
       setCustomerInfo({
         id: cust.id, name: cust.name, phone: cust.phone || '', email: cust.email || '', address: cust.address || '', type: cust.type || ''
@@ -199,12 +218,23 @@ export const Siparisler: React.FC = () => {
       return;
     }
 
+    const selectedCustomerCheck = store.customers?.find((c: any) => c.id === customerInfo.id);
+    if (selectedCustomerCheck && !isCustomerActive(selectedCustomerCheck)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
+    const passiveItems = findPassiveProducts(cartItems.map((i) => i.productId), store.products);
+    if (passiveItems.length > 0) {
+      toast.error(`Pasif durumdaki ürün (${passiveItems.map((p) => p.name).join(', ')}) ile sipariş oluşturulamaz.`);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const orderItemsSnapshot = [...cartItems];
       const totalsSnapshot = { ...totals };
       const notesSnapshot = notes;
-      const selectedCustomer = store.customers?.find((c: any) => c.id === customerInfo.id);
+      const selectedCustomer = selectedCustomerCheck;
 
       const newOrder: Order = {
         expectedDeliveryDate: expectedDeliveryDate || undefined,
@@ -390,7 +420,7 @@ export const Siparisler: React.FC = () => {
                   onChange={handleCustomerSelect}
                 >
                   <option value="">-- Müşteri Seç --</option>
-                  {store.customers?.map((c: any) => (
+                  {activeCustomers.map((c: any) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>

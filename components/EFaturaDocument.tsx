@@ -42,6 +42,7 @@ export interface InvoiceDocumentData {
   items: InvoiceLineItem[];
   extraDiscountTotal?: number;
   withholdingRate?: number; // e.g. 0.5 for 5/10 tevkifat
+  accommodationTaxRate?: number; // e.g. 2 for %2 Konaklama Vergisi (0059)
   notesOverride?: string;
 }
 
@@ -374,12 +375,21 @@ export const EFaturaDocument: React.FC<EFaturaDocumentProps> = ({
   }
   const kdvBreakdown = Array.from(kdvByRateMap.values()).sort((a, b) => a.rate - b.rate);
   const totalKdv = kdvBreakdown.reduce((s, g) => s + g.tax, 0);
-  const totalWithTaxes = netSubtotal + totalKdv + totalOtherTax;
+  const accommodationTaxAmount =
+    invoice.invoiceType === 'KONAKLAMAVERGISI' && Number(invoice.accommodationTaxRate || 0) > 0
+      ? (netSubtotal * Number(invoice.accommodationTaxRate)) / 100
+      : 0;
+  const totalWithTaxes = netSubtotal + totalKdv + totalOtherTax + accommodationTaxAmount;
+  const isWithholdingInvoice =
+    invoice.invoiceType === 'TEVKIFAT' || invoice.invoiceType === 'TEVKIFATIADE';
   const withholdingAmount =
-    invoice.invoiceType === 'TEVKIFAT' && invoice.withholdingRate
+    isWithholdingInvoice && invoice.withholdingRate
       ? totalKdv * invoice.withholdingRate
       : 0;
-  const payableAmount = Math.max(0, totalWithTaxes - withholdingAmount);
+  const isExportRegistered = invoice.invoiceType === 'IHRACKAYITLI';
+  const payableAmount = isExportRegistered
+    ? Math.max(0, netSubtotal + totalOtherTax)
+    : Math.max(0, totalWithTaxes - withholdingAmount);
 
   // Date formatting
   let formattedDate = '';
@@ -956,6 +966,16 @@ export const EFaturaDocument: React.FC<EFaturaDocumentProps> = ({
                         </td>
                       </tr>
                     ))}
+                    {accommodationTaxAmount > 0 && (
+                      <tr className="border-b border-slate-200">
+                        <td className="px-2.5 py-1.5 text-slate-600 font-semibold">
+                          Konaklama Vergisi (0059 · %{invoice.accommodationTaxRate})
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                          {formatMoney(accommodationTaxAmount, currency)}
+                        </td>
+                      </tr>
+                    )}
                     {totalOtherTax > 0 && (
                       <tr className="border-b border-slate-200">
                         <td className="px-2.5 py-1.5 text-slate-600 font-semibold">Diğer Vergiler</td>
@@ -972,6 +992,16 @@ export const EFaturaDocument: React.FC<EFaturaDocumentProps> = ({
                         {formatMoney(totalWithTaxes, currency)}
                       </td>
                     </tr>
+                    {isExportRegistered && totalKdv > 0 && (
+                      <tr className="border-b border-slate-200">
+                        <td className="px-2.5 py-1.5 font-semibold text-sky-800">
+                          İhraç Kayıtlı Tecil-Terkin KDV
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-sky-800 whitespace-nowrap">
+                          -{formatMoney(totalKdv, currency)}
+                        </td>
+                      </tr>
+                    )}
                     {withholdingAmount > 0 && (
                       <tr className="border-b border-slate-200">
                         <td className="px-2.5 py-1.5 font-semibold text-amber-800">

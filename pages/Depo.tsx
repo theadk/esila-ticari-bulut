@@ -4,6 +4,7 @@ import { Product, Warehouse, StockTransfer, OrderStatus, Order } from '../types'
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
 import { useAppStore } from '../lib/store';
+import { isProductActive, getActiveProducts, PASSIVE_PRODUCT_MESSAGE } from '../lib/statusUtils';
 import { hasPermission } from '../lib/permissions';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 
@@ -260,6 +261,10 @@ export const Depo: React.FC = () => {
 
     const prd = products.find(p => p.id === transferForm.productId);
     if (!prd) return;
+    if (!isProductActive(prd)) {
+      alert(PASSIVE_PRODUCT_MESSAGE);
+      return;
+    }
 
     let available = 0;
     if (prd.warehouseStocks && prd.warehouseStocks.length > 0) {
@@ -1257,7 +1262,7 @@ export const Depo: React.FC = () => {
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
                   >
                     <option value="">-- Ürün Seçin --</option>
-                    {products.map(p => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
+                    {getActiveProducts(products).map(p => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
                   </select>
                </div>
                <div>

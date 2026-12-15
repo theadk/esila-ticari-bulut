@@ -60,6 +60,7 @@ export interface Product {
   hasLotTracking?: boolean;
   hasExpirationTracking?: boolean;
   currency?: string;
+  status?: 'Aktif' | 'Pasif';
 }
 
 export interface Warehouse {

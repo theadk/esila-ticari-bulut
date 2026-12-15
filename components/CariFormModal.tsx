@@ -36,14 +36,16 @@ interface CariFormModalProps {
   onSubmit: (e: React.FormEvent) => void;
 }
 
-const formatIbanDisplay = (raw: string) => {
-  const clean = (raw || '').replace(/\s+/g, '').toUpperCase();
+const toStr = (val: unknown): string => (val === null || val === undefined ? '' : String(val));
+
+const formatIbanDisplay = (raw: unknown) => {
+  const clean = toStr(raw).replace(/\s+/g, '').toUpperCase();
   if (!clean) return 'TR__ ____ ____ ____ ____ ____ __';
   return clean.replace(/(.{4})/g, '$1 ').trim();
 };
 
-const getInitials = (name?: string, company?: string) => {
-  const source = (company || name || '').trim();
+const getInitials = (name?: unknown, company?: unknown) => {
+  const source = (toStr(company) || toStr(name)).trim();
   if (!source) return '';
   const parts = source.split(/\s+/).filter(Boolean);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
@@ -72,25 +74,33 @@ export const CariFormModal: React.FC<CariFormModalProps> = ({
   const efaturaRef = useRef<HTMLDivElement>(null);
   const financeRef = useRef<HTMLDivElement>(null);
 
+  const nameStr = toStr(formData.name).trim();
+  const companyStr = toStr(formData.companyName).trim();
+  const phoneStr = toStr(formData.phone).trim();
+  const emailStr = toStr(formData.email).trim();
+  const taxNumberStr = toStr(formData.taxNumber).trim();
+  const taxOfficeStr = toStr(formData.taxOffice).trim();
+  const addressStr = toStr(formData.address).trim();
+
   const isIndividual = formData.customerType === 'Şahıs';
   const expectedTaxLen = isIndividual ? 11 : 10;
-  const taxDigits = (formData.taxNumber || '').replace(/\D/g, '');
+  const taxDigits = taxNumberStr.replace(/\D/g, '');
   const isTaxValid = taxDigits.length === expectedTaxLen;
 
-  const cleanIban = (formData.iban || '').replace(/\s+/g, '').toUpperCase();
+  const cleanIban = toStr(formData.iban).replace(/\s+/g, '').toUpperCase();
   const isIbanValid = cleanIban.startsWith('TR') && cleanIban.length === 26;
 
   const displayTitle = isIndividual
-    ? formData.name?.trim() || formData.companyName?.trim() || 'Yeni Şahıs Carisi'
-    : formData.companyName?.trim() || formData.name?.trim() || 'Yeni Kurumsal Cari';
+    ? nameStr || companyStr || 'Yeni Şahıs Carisi'
+    : companyStr || nameStr || 'Yeni Kurumsal Cari';
 
   const displaySubtitle = isIndividual
-    ? formData.companyName?.trim() || 'Bireysel Hesap'
-    : formData.name?.trim()
-    ? `Yetkili: ${formData.name.trim()}`
+    ? companyStr || 'Bireysel Hesap'
+    : nameStr
+    ? `Yetkili: ${nameStr}`
     : 'Kurumsal Firma Hesabı';
 
-  const initials = getInitials(formData.name, formData.companyName);
+  const initials = getInitials(nameStr, companyStr);
 
   const balanceNum = Number(formData.balance) || 0;
   const riskLimitNum = Number(formData.riskLimit) || 0;
@@ -102,25 +112,25 @@ export const CariFormModal: React.FC<CariFormModalProps> = ({
       {
         key: 'identity',
         label: 'Kimlik & Ünvan',
-        done: Boolean(isIndividual ? formData.name?.trim() : formData.companyName?.trim()),
+        done: Boolean(isIndividual ? nameStr : companyStr),
         ref: identityRef,
       },
       {
         key: 'contact',
         label: 'İletişim (Tel / E-posta)',
-        done: Boolean(formData.phone?.trim() || formData.email?.trim()),
+        done: Boolean(phoneStr || emailStr),
         ref: identityRef,
       },
       {
         key: 'commercial',
         label: isIndividual ? 'TCKN & Vergi Dairesi' : 'VKN & Vergi Dairesi',
-        done: Boolean(formData.taxNumber?.trim() || formData.taxOffice?.trim()),
+        done: Boolean(taxNumberStr || taxOfficeStr),
         ref: commercialRef,
       },
       {
         key: 'address',
         label: 'Adres & Konum',
-        done: Boolean(formData.city || formData.address?.trim()),
+        done: Boolean(formData.city || addressStr),
         ref: addressRef,
       },
       {
@@ -137,11 +147,11 @@ export const CariFormModal: React.FC<CariFormModalProps> = ({
       total: checks.length,
       percent: Math.round((doneCount / checks.length) * 100),
     };
-  }, [formData, isIndividual]);
+  }, [addressStr, companyStr, emailStr, formData.city, formData.efaturaType, isIndividual, nameStr, phoneStr, taxNumberStr, taxOfficeStr]);
 
   const isRequiredReady = isIndividual
-    ? Boolean(formData.name?.trim())
-    : Boolean(formData.companyName?.trim());
+    ? Boolean(nameStr)
+    : Boolean(companyStr);
 
   const scrollToSection = (ref: React.RefObject<HTMLDivElement | null>) => {
     ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -631,6 +641,11 @@ export const CariFormModal: React.FC<CariFormModalProps> = ({
                         </button>
                       ))}
                     </div>
+                    {formData.status === 'Pasif' && (
+                      <p className="text-[11px] text-amber-700 mt-1.5 leading-snug">
+                        Pasif cari hesap ile satış, tahsilat, ödeme veya fatura işlemi yapılamaz.
+                      </p>
+                    )}
                   </div>
 
                   <div>

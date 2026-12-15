@@ -1,19 +1,21 @@
 import React, { useMemo, useState, useRef } from 'react';
 import { useAppStore } from '../lib/store';
 import { TrendingUp, TrendingDown, DollarSign, Download, Printer, AlertCircle, PackageX, Calendar } from 'lucide-react';
-import { OrderStatus } from '../types';
+import { OrderStatus, Product } from '../types';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
 import { hasPermission } from '../lib/permissions';
+import { EFaturaTaxReportView } from '../components/EFaturaTaxReportView';
+import { buildInvoiceTaxReport } from '../lib/invoiceTaxReport';
 
 export const Raporlar: React.FC = () => {
   const store = useAppStore();
   const currentUser = store.users.find(u => u.id === localStorage.getItem('esila_user_id')) || store.users[0];
   const canView = hasPermission(currentUser, 'raporlar', 'view');
 
-  const [activeTab, setActiveTab] = useState<'karlilik' | 'cariler' | 'siparisler' | 'stoklar' | 'finans' | 'uretim' | 'ik' | 'crm'>('finans');
+  const [activeTab, setActiveTab] = useState<'karlilik' | 'cariler' | 'siparisler' | 'stoklar' | 'finans' | 'kdv' | 'uretim' | 'ik' | 'crm'>('finans');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
 
@@ -178,6 +180,30 @@ export const Raporlar: React.FC = () => {
     const stockSheet = XLSX.utils.json_to_sheet(stockData);
     XLSX.utils.book_append_sheet(wb, stockSheet, "Stok Durumu");
 
+    // 5. Aylık KDV ve Vergi Raporu
+    const taxReport = buildInvoiceTaxReport(store.eInvoices || [], store.orders || [], {
+      year: 'ALL',
+      monthKey: 'ALL',
+    });
+    const taxRows = taxReport.monthlySeries.map((m) => ({
+      'Dönem': m.monthLabel,
+      'Giden Fatura Adedi': m.outgoingCount,
+      'Giden Toplam (TL)': m.outgoingTotal,
+      'Hesaplanan KDV (TL)': m.hesaplananKdv,
+      'Gelen Fatura Adedi': m.incomingCount,
+      'Gelen Toplam (TL)': m.incomingTotal,
+      'İndirilecek KDV (TL)': m.indirilecekKdv,
+      'Ödenecek KDV (TL)': m.odenecekKdv,
+      'Devreden KDV (TL)': m.devredenKdv,
+      'KDV-2 Tevkifat (TL)': m.kdv2Tevkifat,
+      'Konaklama Vergisi 0059 (TL)': m.konaklamaVergisi,
+      'Toplam Ödenecek Vergi (TL)': m.toplamOdenecekVergi,
+    }));
+    const taxSheet = XLSX.utils.json_to_sheet(
+      taxRows.length > 0 ? taxRows : [{ Bilgi: 'Henüz e-Fatura / e-Arşiv kaydı bulunmuyor' }]
+    );
+    XLSX.utils.book_append_sheet(wb, taxSheet, "KDV_Vergi_Raporu");
+
     XLSX.writeFile(wb, "Sistem_Raporlari.xlsx");
   };
 
@@ -269,6 +295,7 @@ export const Raporlar: React.FC = () => {
 
       <div className="flex bg-gray-100 p-1 rounded-lg gap-1 border border-gray-200 overflow-x-auto print:hidden">
         <button onClick={() => setActiveTab('finans')} className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${activeTab === 'finans' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>Nakit Akışı (Finans)</button>
+        <button onClick={() => setActiveTab('kdv')} className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${activeTab === 'kdv' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>KDV &amp; Vergi Raporu</button>
         <button onClick={() => setActiveTab('karlilik')} className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${activeTab === 'karlilik' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>Kârlılık Analizi</button>
         <button onClick={() => setActiveTab('cariler')} className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${activeTab === 'cariler' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>Cari Bakiyeleri</button>
         <button onClick={() => setActiveTab('siparisler')} className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${activeTab === 'siparisler' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>Sipariş Raporu</button>
@@ -279,6 +306,15 @@ export const Raporlar: React.FC = () => {
       </div>
 
       <div className="print:block">
+        {/* KDV & Vergi Raporu */}
+        {activeTab === 'kdv' && (
+          <EFaturaTaxReportView
+            invoices={store.eInvoices || []}
+            orders={store.orders || []}
+            companyName={store.settings?.companyName}
+          />
+        )}
+
         {/* Finans */}
         {(activeTab === 'finans') && (
           <div className="space-y-6">

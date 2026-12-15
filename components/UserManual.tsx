@@ -1201,9 +1201,11 @@ export const UserManual: React.FC = () => {
 
             <h3 className="text-base font-bold text-gray-800 mt-4">23.1 Çalışma Mantığı</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
-              <li><strong>Sesli Bildirim (TTS):</strong> Stok yetersizliği, satış onayı veya tahsilat bildirimleri Türkçe ses profiliyle seslendirilir.</li>
-              <li><strong>Sesli Navigasyon:</strong> Mikrofon ikonuna tıklayarak "Hızlı Satışa git", "Carileri aç", "Raporları göster" gibi sesli komutlarla ekranlar arasında eller serbest geçiş yapabilirsiniz.</li>
-              <li><strong>Hızlı Komut Paleti (Ctrl+K):</strong> Klavyeden <code>Ctrl + K</code> tuşlarına basarak arama penceresini açabilir, saniyeler içinde istediğiniz modüle veya işleme atlayabilirsiniz.</li>
+              <li><strong>Sesli Komut Paneli (Alt+V):</strong> Sağ alttaki mikrofon butonuna tıklayarak veya <code>Alt + V</code> kısayoluyla sesli komut panelini açabilir; sürekli dinleme veya tek komut modunu seçebilirsiniz.</li>
+              <li><strong>Tam Modül Navigasyonu:</strong> "Hızlı satışa git", "Carileri aç", "E-faturayı aç", "Raporları göster" gibi doğal Türkçe komutlarla tüm modüller arasında geçiş yapabilirsiniz.</li>
+              <li><strong>Canlı Veri Sorguları:</strong> "Bugünkü satışlar", "Kasa durumu", "Kritik stoklar", "Toplam alacak", "Bekleyen işler", "Stok ara [ürün]" ve "Cari ara [firma]" komutlarıyla anlık özetler alabilirsiniz.</li>
+              <li><strong>Onaylı Hızlı İşlemler:</strong> "Not ekle yarın tedarikçiyi ara", "Gider ekle 750 kargo" veya "[ürün] pasif yap" komutlarıyla hızlı kayıt ve durum güncelleme başlatabilir; finansal kayıtları ekrandaki onay kartından güvenle kaydedebilirsiniz.</li>
+              <li><strong>Sesli Bildirim (TTS) &amp; Hızlı Komut Paleti (Ctrl+K):</strong> Sistem yanıtları Türkçe seslendirilir (istenirse sessize alınabilir) ve <code>Ctrl + K</code> ile klavyeden hızlı sayfa geçişi sağlanır.</li>
             </ul>
           </section>
 

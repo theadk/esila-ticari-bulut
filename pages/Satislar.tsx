@@ -15,6 +15,23 @@ import {
   printInfoReceiptThermal,
   reprintThermalHtml,
 } from '../lib/autoEArsiv';
+import {
+  GIB_INVOICE_TYPES,
+  GIB_TEVKIFAT_CODES,
+  GIB_EXCEPTION_CODES,
+  GIB_SPECIAL_BASE_CODES,
+  GIB_EXPORT_REGISTERED_CODES,
+  GIB_SGK_TYPES,
+  GIB_PHARMA_TRACKING_TYPES,
+  GIB_INVESTMENT_INCENTIVE_CODES,
+  getInvoiceTypeDef,
+  getScenariosForChannel,
+  getTevkifatByCode,
+  getExceptionByCode,
+  getSpecialBaseByCode,
+  getExportRegisteredByCode,
+  calculateWithholdingFromTax,
+} from '../lib/gibTaxCodes';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 
@@ -37,7 +54,28 @@ export const Satislar: React.FC = () => {
   const [invoiceChannel, setInvoiceChannel] = useState<'E-Fatura' | 'E-Arşiv Fatura'>('E-Arşiv Fatura');
   const [invoiceScenario, setInvoiceScenario] = useState<string>('EARSIVFATURA');
   const [invoiceTypeCode, setInvoiceTypeCode] = useState<string>('SATIS');
-  const [invoiceExceptionCode, setInvoiceExceptionCode] = useState<string>('');
+  const [invoiceExceptionCode, setInvoiceExceptionCode] = useState<string>('351');
+  const [invoiceReturnNumber, setInvoiceReturnNumber] = useState<string>('');
+  const [invoiceReturnDate, setInvoiceReturnDate] = useState<string>('');
+  const [invoiceWithholdingCode, setInvoiceWithholdingCode] = useState<string>('603');
+  const [invoiceSpecialBaseCode, setInvoiceSpecialBaseCode] = useState<string>('812');
+  const [invoiceSpecialBaseAmount, setInvoiceSpecialBaseAmount] = useState<string>('');
+  const [invoiceExportRegCode, setInvoiceExportRegCode] = useState<string>('701');
+  const [invoiceExportRegDiibNo, setInvoiceExportRegDiibNo] = useState<string>('');
+  const [invoiceAccommodationRate, setInvoiceAccommodationRate] = useState<number>(2);
+  const [invoiceSgkType, setInvoiceSgkType] = useState<string>('SAGLIK_ECZ');
+  const [invoiceSgkPartyCode, setInvoiceSgkPartyCode] = useState<string>('');
+  const [invoiceSgkDocNo, setInvoiceSgkDocNo] = useState<string>('');
+  const [invoicePeriodStart, setInvoicePeriodStart] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [invoicePeriodEnd, setInvoicePeriodEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [invoiceHalKunyeNo, setInvoiceHalKunyeNo] = useState<string>('');
+  const [invoiceChargingStationId, setInvoiceChargingStationId] = useState<string>('');
+  const [invoiceVehiclePlate, setInvoiceVehiclePlate] = useState<string>('');
+  const [invoicePharmaType, setInvoicePharmaType] = useState<string>('ILAC');
+  const [invoicePharmaCode, setInvoicePharmaCode] = useState<string>('');
+  const [invoiceIncentiveCode, setInvoiceIncentiveCode] = useState<string>('308');
+  const [invoiceIncentiveNo, setInvoiceIncentiveNo] = useState<string>('');
+  const [invoiceIncentiveDate, setInvoiceIncentiveDate] = useState<string>('');
   const [invoiceDestinationUrn, setInvoiceDestinationUrn] = useState<string>('');
   const [invoiceNote, setInvoiceNote] = useState<string>('');
   const [isCheckingTaxpayer, setIsCheckingTaxpayer] = useState(false);
@@ -354,7 +392,29 @@ export const Satislar: React.FC = () => {
     setInvoiceChannel('E-Arşiv Fatura');
     setInvoiceScenario('EARSIVFATURA');
     setInvoiceTypeCode('SATIS');
-    setInvoiceExceptionCode('');
+    setInvoiceExceptionCode('351');
+    setInvoiceReturnNumber('');
+    setInvoiceReturnDate('');
+    setInvoiceWithholdingCode('603');
+    setInvoiceSpecialBaseCode('812');
+    setInvoiceSpecialBaseAmount('');
+    setInvoiceExportRegCode('701');
+    setInvoiceExportRegDiibNo('');
+    setInvoiceAccommodationRate(2);
+    setInvoiceSgkType('SAGLIK_ECZ');
+    setInvoiceSgkPartyCode('');
+    setInvoiceSgkDocNo('');
+    const todayStr = new Date().toISOString().slice(0, 10);
+    setInvoicePeriodStart(todayStr);
+    setInvoicePeriodEnd(todayStr);
+    setInvoiceHalKunyeNo('');
+    setInvoiceChargingStationId('');
+    setInvoiceVehiclePlate('');
+    setInvoicePharmaType('ILAC');
+    setInvoicePharmaCode('');
+    setInvoiceIncentiveCode('308');
+    setInvoiceIncentiveNo('');
+    setInvoiceIncentiveDate('');
     setInvoiceDestinationUrn('');
     setInvoiceNote(order.notes || `Sipariş / Satış No: ${order.id}`);
     setTaxpayerInfo(null);
@@ -420,26 +480,107 @@ export const Satislar: React.FC = () => {
 
   const handleSubmitSingleInvoice = async (mode: 'send' | 'draft' | 'queue') => {
     if (!invoiceModalOrder) return;
+
+    const isReturnType = invoiceTypeCode === 'IADE' || invoiceTypeCode === 'TEVKIFATIADE';
+    const isWithholdingType = invoiceTypeCode === 'TEVKIFAT' || invoiceTypeCode === 'TEVKIFATIADE';
+
+    if (isReturnType && (!invoiceReturnNumber.trim() || !invoiceReturnDate.trim())) {
+      toast.error('İade faturası için iade edilecek fatura numarası ve tarihi zorunludur.');
+      return;
+    }
+    if ((invoiceTypeCode === 'SARJ' || invoiceTypeCode === 'SARJANLIK') && (!invoicePeriodStart || !invoicePeriodEnd)) {
+      toast.error('Şarj faturası için dönem başlangıç ve bitiş tarihi zorunludur.');
+      return;
+    }
+    if (invoiceTypeCode === 'SARJANLIK' && !invoiceChargingStationId.trim()) {
+      toast.error('Anlık Şarj faturası için şarj ünitesi seri numarası zorunludur.');
+      return;
+    }
+    if (invoiceTypeCode === 'YATIRIMTESVIK' && !invoiceIncentiveNo.trim()) {
+      toast.error('Yatırım Teşvik faturası için Yatırım Teşvik Belge Numarası zorunludur.');
+      return;
+    }
+
     setIsSubmittingInvoice(true);
     try {
       const { customer, enrichedItems, subTotal, taxTotal, total } = buildOrderInvoiceData(invoiceModalOrder);
       const issueDate = new Date(invoiceModalOrder.date || Date.now()).toISOString().slice(0, 10);
       const draftId = generateDraftInvoiceId(invoiceChannel);
 
+      const tevkifatDef = isWithholdingType ? getTevkifatByCode(invoiceWithholdingCode) : undefined;
+      const withholdingCalc = isWithholdingType
+        ? calculateWithholdingFromTax(taxTotal, invoiceWithholdingCode)
+        : { withholdingAmount: 0, payableTaxAmount: taxTotal };
+      const accAmount =
+        invoiceTypeCode === 'KONAKLAMAVERGISI'
+          ? Math.round(((subTotal * (Number(invoiceAccommodationRate) || 0)) / 100 + Number.EPSILON) * 100) / 100
+          : 0;
+      const isZeroKdv = invoiceTypeCode === 'ISTISNA' || invoiceTypeCode === 'YATIRIMTESVIK';
+      const effectiveTaxTotal = isZeroKdv ? 0 : Math.round((taxTotal + accAmount + Number.EPSILON) * 100) / 100;
+      const payableTotal =
+        invoiceTypeCode === 'IHRACKAYITLI' || isZeroKdv
+          ? subTotal
+          : Math.round((Math.max(0, subTotal + effectiveTaxTotal - withholdingCalc.withholdingAmount) + Number.EPSILON) * 100) / 100;
+
       const baseInvoice = {
         id: draftId,
         orderId: invoiceModalOrder.id,
         customerName: customer?.companyName || customer?.name || invoiceModalOrder.customerName || 'Müşteri',
-        amount: total,
+        amount: payableTotal,
         subTotal,
-        taxTotal,
-        total,
+        taxTotal: effectiveTaxTotal,
+        total: payableTotal,
         currency: invoiceModalOrder.currency || 'TRY',
         exchangeRate: invoiceModalOrder.exchangeRate || 1,
         type: invoiceChannel,
         scenario: invoiceChannel === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : invoiceScenario,
         invoiceType: invoiceTypeCode,
-        exceptionCode: invoiceTypeCode === 'ISTISNA' ? invoiceExceptionCode.trim() : '',
+        exceptionCode:
+          invoiceTypeCode === 'ISTISNA'
+            ? invoiceExceptionCode.trim()
+            : invoiceTypeCode === 'YATIRIMTESVIK'
+              ? invoiceIncentiveCode
+              : '',
+        exceptionReason:
+          invoiceTypeCode === 'ISTISNA'
+            ? (getExceptionByCode(invoiceExceptionCode)?.name || '')
+            : '',
+        returnInvoiceNumber: isReturnType ? invoiceReturnNumber.trim() : '',
+        returnInvoiceDate: isReturnType ? invoiceReturnDate.trim() : '',
+        withholdingCode: isWithholdingType && tevkifatDef ? tevkifatDef.code : '',
+        withholdingReason: isWithholdingType && tevkifatDef ? tevkifatDef.name : '',
+        withholdingRate: isWithholdingType && tevkifatDef ? tevkifatDef.ratioLabel : '',
+        withholdingAmount: isWithholdingType ? withholdingCalc.withholdingAmount : 0,
+        payableTaxTotal: invoiceTypeCode === 'IHRACKAYITLI' || isZeroKdv ? 0 : withholdingCalc.payableTaxAmount,
+        specialBaseCode: invoiceTypeCode === 'OZELMATRAH' ? invoiceSpecialBaseCode : '',
+        specialBaseReason: invoiceTypeCode === 'OZELMATRAH' ? (getSpecialBaseByCode(invoiceSpecialBaseCode)?.name || '') : '',
+        specialBaseAmount: invoiceTypeCode === 'OZELMATRAH' && Number(invoiceSpecialBaseAmount) > 0 ? Number(invoiceSpecialBaseAmount) : 0,
+        exportRegisteredCode: invoiceTypeCode === 'IHRACKAYITLI' ? invoiceExportRegCode : '',
+        exportRegisteredReason: invoiceTypeCode === 'IHRACKAYITLI' ? (getExportRegisteredByCode(invoiceExportRegCode)?.name || '') : '',
+        exportRegisteredDiibNo: invoiceTypeCode === 'IHRACKAYITLI' ? invoiceExportRegDiibNo.trim() : '',
+        accommodationTaxRate: invoiceTypeCode === 'KONAKLAMAVERGISI' ? Number(invoiceAccommodationRate) || 0 : 0,
+        accommodationTaxAmount: accAmount,
+        sgkInvoiceType: invoiceTypeCode === 'SGK' ? invoiceSgkType : '',
+        sgkPartyCode: invoiceTypeCode === 'SGK' ? invoiceSgkPartyCode.trim() : '',
+        sgkDocumentNo: invoiceTypeCode === 'SGK' ? invoiceSgkDocNo.trim() : '',
+        invoicePeriodStart:
+          invoiceTypeCode === 'SGK' || invoiceTypeCode === 'SARJ' || invoiceTypeCode === 'SARJANLIK'
+            ? invoicePeriodStart
+            : '',
+        invoicePeriodEnd:
+          invoiceTypeCode === 'SGK' || invoiceTypeCode === 'SARJ' || invoiceTypeCode === 'SARJANLIK'
+            ? invoicePeriodEnd
+            : '',
+        halKunyeNo: invoiceTypeCode === 'KOMISYONCU' ? invoiceHalKunyeNo.trim() : '',
+        chargingStationId:
+          invoiceTypeCode === 'SARJ' || invoiceTypeCode === 'SARJANLIK' ? invoiceChargingStationId.trim() : '',
+        vehiclePlate:
+          invoiceTypeCode === 'SARJ' || invoiceTypeCode === 'SARJANLIK' ? invoiceVehiclePlate.trim().toUpperCase() : '',
+        pharmaTrackingType: invoiceTypeCode === 'ILAC_TIBBICIHAZ' ? invoicePharmaType : '',
+        pharmaTrackingCode: invoiceTypeCode === 'ILAC_TIBBICIHAZ' ? invoicePharmaCode.trim() : '',
+        investmentIncentiveCode: invoiceTypeCode === 'YATIRIMTESVIK' ? invoiceIncentiveCode : '',
+        investmentIncentiveNo: invoiceTypeCode === 'YATIRIMTESVIK' ? invoiceIncentiveNo.trim() : '',
+        investmentIncentiveDate: invoiceTypeCode === 'YATIRIMTESVIK' ? invoiceIncentiveDate.trim() : '',
         destinationUrn: invoiceDestinationUrn.trim(),
         date: issueDate,
         note: invoiceNote.trim(),
@@ -1850,39 +1991,276 @@ export const Satislar: React.FC = () => {
                       disabled={invoiceChannel === 'E-Arşiv Fatura'}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-100"
                     >
-                      {invoiceChannel === 'E-Arşiv Fatura' ? (
-                        <option value="EARSIVFATURA">EARSIVFATURA (E-Arşiv)</option>
-                      ) : (
-                        <>
-                          <option value="TEMELFATURA">TEMELFATURA (Temel)</option>
-                          <option value="TICARIFATURA">TICARIFATURA (Ticari)</option>
-                        </>
-                      )}
+                      {getScenariosForChannel(invoiceChannel === 'E-Arşiv Fatura' ? 'E-Arşiv' : 'E-Fatura').map((sc) => (
+                        <option key={sc.code} value={sc.code}>
+                          {sc.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">Fatura Türü</label>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Fatura Tipi (GİB)</label>
                     <select
                       value={invoiceTypeCode}
-                      onChange={(e) => setInvoiceTypeCode(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setInvoiceTypeCode(next);
+                        const def = getInvoiceTypeDef(next);
+                        if (invoiceChannel === 'E-Fatura' && def.recommendedScenario) {
+                          setInvoiceScenario(def.recommendedScenario);
+                        }
+                      }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
                     >
-                      <option value="SATIS">SATIŞ</option>
-                      <option value="IADE">İADE</option>
-                      <option value="ISTISNA">İSTİSNA</option>
+                      {GIB_INVOICE_TYPES.map((t) => (
+                        <option key={t.code} value={t.code}>
+                          {t.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
+
+                  {(invoiceTypeCode === 'IADE' || invoiceTypeCode === 'TEVKIFATIADE') && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">İade Fatura No *</label>
+                        <input
+                          type="text"
+                          value={invoiceReturnNumber}
+                          onChange={(e) => setInvoiceReturnNumber(e.target.value.toUpperCase())}
+                          placeholder="Örn: ESL2026000000123"
+                          className="w-full px-3 py-2 border border-amber-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">İade Fatura Tarihi *</label>
+                        <input
+                          type="date"
+                          value={invoiceReturnDate}
+                          onChange={(e) => setInvoiceReturnDate(e.target.value)}
+                          className="w-full px-3 py-2 border border-amber-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {(invoiceTypeCode === 'TEVKIFAT' || invoiceTypeCode === 'TEVKIFATIADE') && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Tevkifat Kodu *</label>
+                      <select
+                        value={invoiceWithholdingCode}
+                        onChange={(e) => setInvoiceWithholdingCode(e.target.value)}
+                        className="w-full px-3 py-2 border border-indigo-300 rounded-lg text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {GIB_TEVKIFAT_CODES.map((tc) => (
+                          <option key={tc.code} value={tc.code}>
+                            {tc.code} · [{tc.ratioLabel}] — {tc.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
                   {invoiceTypeCode === 'ISTISNA' && (
-                    <div>
-                      <label className="block text-xs font-medium text-gray-700 mb-1">İstisna Kodu</label>
-                      <input
-                        type="text"
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-gray-700 mb-1">KDV İstisna Kodu *</label>
+                      <select
                         value={invoiceExceptionCode}
                         onChange={(e) => setInvoiceExceptionCode(e.target.value)}
-                        placeholder="Örn: 351"
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {GIB_EXCEPTION_CODES.map((ec) => (
+                          <option key={ec.code} value={ec.code}>
+                            {ec.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {invoiceTypeCode === 'OZELMATRAH' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Özel Matrah Kodu *</label>
+                        <select
+                          value={invoiceSpecialBaseCode}
+                          onChange={(e) => setInvoiceSpecialBaseCode(e.target.value)}
+                          className="w-full px-3 py-2 border border-teal-300 rounded-lg text-xs outline-none focus:ring-2 focus:ring-teal-500"
+                        >
+                          {GIB_SPECIAL_BASE_CODES.map((sc) => (
+                            <option key={sc.code} value={sc.code}>
+                              {sc.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Özel Matrah Tutarı</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={invoiceSpecialBaseAmount}
+                          onChange={(e) => setInvoiceSpecialBaseAmount(e.target.value)}
+                          placeholder="Opsiyonel marj tutarı"
+                          className="w-full px-3 py-2 border border-teal-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-teal-500"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {invoiceTypeCode === 'IHRACKAYITLI' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">İhraç Kayıtlı Kodu *</label>
+                        <select
+                          value={invoiceExportRegCode}
+                          onChange={(e) => setInvoiceExportRegCode(e.target.value)}
+                          className="w-full px-3 py-2 border border-sky-300 rounded-lg text-xs outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                          {GIB_EXPORT_REGISTERED_CODES.map((ec) => (
+                            <option key={ec.code} value={ec.code}>
+                              {ec.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">DİİB Belge No</label>
+                        <input
+                          type="text"
+                          value={invoiceExportRegDiibNo}
+                          onChange={(e) => setInvoiceExportRegDiibNo(e.target.value.toUpperCase())}
+                          placeholder="Opsiyonel"
+                          className="w-full px-3 py-2 border border-sky-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {invoiceTypeCode === 'KONAKLAMAVERGISI' && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Konaklama Vergisi Oranı (%) — Kod 0059</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={invoiceAccommodationRate}
+                        onChange={(e) => setInvoiceAccommodationRate(Number(e.target.value) || 0)}
+                        className="w-full px-3 py-2 border border-violet-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-violet-500"
                       />
                     </div>
+                  )}
+
+                  {invoiceTypeCode === 'SGK' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">SGK Türü</label>
+                        <select
+                          value={invoiceSgkType}
+                          onChange={(e) => setInvoiceSgkType(e.target.value)}
+                          className="w-full px-3 py-2 border border-blue-300 rounded-lg text-xs outline-none"
+                        >
+                          {GIB_SGK_TYPES.map((st) => (
+                            <option key={st.code} value={st.code}>{st.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Mükellef / Döküm No</label>
+                        <input
+                          type="text"
+                          value={invoiceSgkDocNo}
+                          onChange={(e) => {
+                            setInvoiceSgkDocNo(e.target.value);
+                            setInvoiceSgkPartyCode(e.target.value);
+                          }}
+                          placeholder="Örn: 202604-00124"
+                          className="w-full px-3 py-2 border border-blue-300 rounded-lg text-xs font-mono outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Dönem Başlangıç *</label>
+                        <input type="date" value={invoicePeriodStart} onChange={(e) => setInvoicePeriodStart(e.target.value)} className="w-full px-3 py-2 border border-blue-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Dönem Bitiş *</label>
+                        <input type="date" value={invoicePeriodEnd} onChange={(e) => setInvoicePeriodEnd(e.target.value)} className="w-full px-3 py-2 border border-blue-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                    </>
+                  )}
+
+                  {invoiceTypeCode === 'KOMISYONCU' && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Hal Künye Numarası</label>
+                      <input
+                        type="text"
+                        value={invoiceHalKunyeNo}
+                        onChange={(e) => setInvoiceHalKunyeNo(e.target.value)}
+                        placeholder="HKS Künye No"
+                        className="w-full px-3 py-2 border border-lime-300 rounded-lg text-xs font-mono outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {(invoiceTypeCode === 'SARJ' || invoiceTypeCode === 'SARJANLIK') && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Dönem Başlangıç *</label>
+                        <input type="date" value={invoicePeriodStart} onChange={(e) => setInvoicePeriodStart(e.target.value)} className="w-full px-3 py-2 border border-cyan-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Dönem Bitiş *</label>
+                        <input type="date" value={invoicePeriodEnd} onChange={(e) => setInvoicePeriodEnd(e.target.value)} className="w-full px-3 py-2 border border-cyan-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Şarj Ünitesi Seri No {invoiceTypeCode === 'SARJANLIK' ? '*' : ''}</label>
+                        <input type="text" value={invoiceChargingStationId} onChange={(e) => setInvoiceChargingStationId(e.target.value.toUpperCase())} placeholder="TR-EVCS-001" className="w-full px-3 py-2 border border-cyan-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Araç Plakası</label>
+                        <input type="text" value={invoiceVehiclePlate} onChange={(e) => setInvoiceVehiclePlate(e.target.value.toUpperCase())} placeholder="34 ABC 123" className="w-full px-3 py-2 border border-cyan-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                    </>
+                  )}
+
+                  {invoiceTypeCode === 'ILAC_TIBBICIHAZ' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Takip Türü</label>
+                        <select value={invoicePharmaType} onChange={(e) => setInvoicePharmaType(e.target.value)} className="w-full px-3 py-2 border border-rose-300 rounded-lg text-xs outline-none">
+                          {GIB_PHARMA_TRACKING_TYPES.map((pt) => (
+                            <option key={pt.code} value={pt.code}>{pt.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">İTS GTIN / ÜTS Barkod</label>
+                        <input type="text" value={invoicePharmaCode} onChange={(e) => setInvoicePharmaCode(e.target.value)} placeholder="08699514090012" className="w-full px-3 py-2 border border-rose-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                    </>
+                  )}
+
+                  {invoiceTypeCode === 'YATIRIMTESVIK' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">İstisna Kodu</label>
+                        <select value={invoiceIncentiveCode} onChange={(e) => setInvoiceIncentiveCode(e.target.value)} className="w-full px-3 py-2 border border-emerald-300 rounded-lg text-xs outline-none">
+                          {GIB_INVESTMENT_INCENTIVE_CODES.map((ic) => (
+                            <option key={ic.code} value={ic.code}>{ic.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Teşvik Belge No *</label>
+                        <input type="text" value={invoiceIncentiveNo} onChange={(e) => setInvoiceIncentiveNo(e.target.value.toUpperCase())} placeholder="Örn: 548921" className="w-full px-3 py-2 border border-emerald-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Teşvik Belge Tarihi</label>
+                        <input type="date" value={invoiceIncentiveDate} onChange={(e) => setInvoiceIncentiveDate(e.target.value)} className="w-full px-3 py-2 border border-emerald-300 rounded-lg text-xs font-mono outline-none" />
+                      </div>
+                    </>
                   )}
                 </div>
 

@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { Customer, CustomerTransaction, CashTransaction } from '../types';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
+import { isCustomerActive, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import { parseEmailTemplate, defaultTemplates } from '../lib/emailUtils';
 import toast from 'react-hot-toast';
 import { Pagination } from '../components/Pagination';
@@ -60,6 +61,7 @@ export const Cariler: React.FC = () => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'Tümü' | 'Alıcı' | 'Satıcı' | 'CRM'>('Tümü');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'Aktif' | 'Pasif'>('all');
   const [paytrCustomerModal, setPaytrCustomerModal] = useState<Customer | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState<Customer>(INITIAL_FORM);
@@ -219,6 +221,10 @@ export const Cariler: React.FC = () => {
   };
 
   const handleOpenPayment = (customer: Customer, type: 'Tahsilat' | 'Ödeme' | 'Borçlandırma') => {
+    if (!isCustomerActive(customer)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
     setSelectedCustomerForHistory(customer);
     setPaymentForm({ amount: 0, description: '', type, date: new Date().toISOString().split('T')[0] });
     setIsPaymentModalOpen(true);
@@ -299,6 +305,10 @@ export const Cariler: React.FC = () => {
     const handleSaveInstallmentPlan = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomerForHistory || installmentForm.totalAmount <= 0 || installmentForm.count < 1) return;
+    if (!isCustomerActive(selectedCustomerForHistory)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
 
     let updatedSelectedCustomer = { ...selectedCustomerForHistory };
     let newInstallments: any[] = [];
@@ -364,6 +374,10 @@ export const Cariler: React.FC = () => {
   const handleApplyInterest = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomerForHistory) return;
+    if (!isCustomerActive(selectedCustomerForHistory)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
 
     let updatedSelectedCustomer = { ...selectedCustomerForHistory };
     let changedInstallment = null;
@@ -492,6 +506,10 @@ export const Cariler: React.FC = () => {
     let newlyGeneratedInstallments: any[] = [];
     e.preventDefault();
     if (!selectedCustomerForHistory) return;
+    if (!isCustomerActive(selectedCustomerForHistory)) {
+      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+      return;
+    }
     
     const newTransaction: CustomerTransaction = {
       id: Math.random().toString(36).substr(2, 9),
@@ -1190,7 +1208,7 @@ export const Cariler: React.FC = () => {
     ];
     ws['!cols'] = wscols;
 
-    XLSX.writeFile(wb, `${customer.name.replace(/\s+/g, '_')}_Hareketler.xlsx`);
+    XLSX.writeFile(wb, `${String(customer.name || 'Cari').replace(/\s+/g, '_')}_Hareketler.xlsx`);
   };
 
   const sendHistoryEmail = async (customer: Customer) => {
@@ -1387,11 +1405,17 @@ export const Cariler: React.FC = () => {
 
   const aliciCount = visibleCustomersByRole.filter((c) => (c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı') === 'Alıcı').length;
   const saticiCount = visibleCustomersByRole.filter((c) => (c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı') === 'Satıcı').length;
+  const activeCustomersCount = visibleCustomersByRole.filter((c) => isCustomerActive(c)).length;
+  const passiveCustomersCount = visibleCustomersByRole.filter((c) => !isCustomerActive(c)).length;
 
   const filteredCustomers = visibleCustomersByRole.filter(c => {
     // Filter by normalized type unless viewing Tümü
     const normalizedType = c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı';
     if (activeTab !== 'Tümü' && activeTab !== 'CRM' && normalizedType !== activeTab) {
+      return false;
+    }
+    const custStatus = isCustomerActive(c) ? 'Aktif' : 'Pasif';
+    if (filterStatus !== 'all' && custStatus !== filterStatus) {
       return false;
     }
 
@@ -1415,7 +1439,7 @@ export const Cariler: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, activeTab]);
+  }, [searchTerm, activeTab, filterStatus]);
 
   useEffect(() => {
     const handleOpenNewCari = () => {
@@ -1443,6 +1467,22 @@ export const Cariler: React.FC = () => {
     });
     setIsEditing(true);
     setIsModalOpen(true);
+  };
+
+  const handleToggleCustomerStatus = (customer: Customer) => {
+    const nextStatus: 'Aktif' | 'Pasif' = isCustomerActive(customer) ? 'Pasif' : 'Aktif';
+    const updatedCustomer: Customer = { ...customer, status: nextStatus };
+    setCustomers((prev: any) =>
+      (prev || []).map((c: any) => (String(c.id) === String(customer.id) ? updatedCustomer : c))
+    );
+    if (selectedCustomerForHistory && String(selectedCustomerForHistory.id) === String(customer.id)) {
+      setSelectedCustomerForHistory(updatedCustomer);
+    }
+    toast.success(
+      nextStatus === 'Pasif'
+        ? `"${customer.companyName || customer.name}" pasif yapıldı. Artık işlem yapamaz.`
+        : `"${customer.companyName || customer.name}" tekrar aktif hale getirildi.`
+    );
   };
 
   const handleDelete = (id: string) => {
@@ -1687,6 +1727,28 @@ export const Cariler: React.FC = () => {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center bg-slate-100 p-1 rounded-lg">
+              {([
+                { id: 'all', label: `Tümü (${visibleCustomersByRole.length})` },
+                { id: 'Aktif', label: `Aktif (${activeCustomersCount})` },
+                { id: 'Pasif', label: `Pasif (${passiveCustomersCount})` }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFilterStatus(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                    filterStatus === opt.id
+                      ? opt.id === 'Pasif'
+                        ? 'bg-slate-700 text-white shadow-xs'
+                        : 'bg-white text-emerald-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <button 
                onClick={() => {
                  const debtors = filteredCustomers.filter(c => c.balance > 0).map(c => c.id);
@@ -1813,19 +1875,22 @@ export const Cariler: React.FC = () => {
                 <th className="px-6 py-4">İletişim</th>
                 <th className="px-6 py-4">Adres</th>
                 <th className="px-6 py-4">Bakiye</th>
+                <th className="px-6 py-4">Durum</th>
                 <th className="px-6 py-4 text-right">İşlemler</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {paginatedCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-8 text-center text-gray-500">
+                  <td colSpan={8} className="px-6 py-8 text-center text-gray-500">
                     Kayıt bulunamadı.
                   </td>
                 </tr>
               ) : (
-                paginatedCustomers.map((customer) => (
-                  <tr key={customer.id} className={`hover:bg-emerald-50/30 transition-colors ${selectedCustomerIds.includes(customer.id) ? 'bg-emerald-50/50' : ''}`}>
+                paginatedCustomers.map((customer) => {
+                  const active = isCustomerActive(customer);
+                  return (
+                  <tr key={customer.id} className={`hover:bg-emerald-50/30 transition-colors ${selectedCustomerIds.includes(customer.id) ? 'bg-emerald-50/50' : ''} ${!active ? 'bg-slate-50/70 opacity-75' : ''}`}>
                     <td className="px-6 py-4 text-center">
                       <input 
                         type="checkbox" 
@@ -1907,6 +1972,28 @@ export const Cariler: React.FC = () => {
                         )}
                       </div>
                     </td>
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-2">
+                        <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${active ? 'text-emerald-700' : 'text-slate-500'}`}>
+                          <span className={`w-2 h-2 rounded-full ${active ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                          {active ? 'Aktif' : 'Pasif'}
+                        </span>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCustomerStatus(customer)}
+                            title={active ? 'Cariyi Pasif Yap' : 'Cariyi Aktif Yap'}
+                            className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                              active
+                                ? 'border-slate-200 text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700'
+                                : 'border-emerald-200 text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {active ? 'Pasif Yap' : 'Aktif Yap'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-1">
                         <button 
@@ -1924,30 +2011,36 @@ export const Cariler: React.FC = () => {
                           <FileText size={18} />
                         </button>
                         <button 
-                          title="Ödeme Yap"
+                          title={active ? 'Ödeme Yap' : 'Pasif cari ile işlem yapılamaz'}
                           onClick={() => handleOpenPayment(customer, 'Ödeme')}
-                          className="p-2 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-red-500 transition-colors"
+                          className={`p-2 rounded-lg transition-colors ${active ? 'hover:bg-gray-100 text-gray-500 hover:text-red-500' : 'text-gray-300 cursor-not-allowed'}`}
                         >
                           <CreditCard size={18} />
                         </button>
                         <button 
-                          title="Tahsilat Al"
+                          title={active ? 'Tahsilat Al' : 'Pasif cari ile işlem yapılamaz'}
                           onClick={() => handleOpenPayment(customer, 'Tahsilat')}
-                          className="p-2 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-emerald-600 transition-colors"
+                          className={`p-2 rounded-lg transition-colors ${active ? 'hover:bg-gray-100 text-gray-500 hover:text-emerald-600' : 'text-gray-300 cursor-not-allowed'}`}
                         >
                           <CreditCard size={18} />
                         </button>
                         <button 
-                          title="PayTR Ödeme Linki Gönder / Sanal POS"
-                          onClick={() => setPaytrCustomerModal(customer)}
-                          className="p-2 bg-indigo-50 hover:bg-indigo-100 rounded-lg text-indigo-600 transition-colors"
+                          title={active ? 'PayTR Ödeme Linki Gönder / Sanal POS' : 'Pasif cari ile işlem yapılamaz'}
+                          onClick={() => {
+                            if (!active) {
+                              toast.error(PASSIVE_CUSTOMER_MESSAGE);
+                              return;
+                            }
+                            setPaytrCustomerModal(customer);
+                          }}
+                          className={`p-2 rounded-lg transition-colors ${active ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600' : 'bg-slate-100 text-slate-300 cursor-not-allowed'}`}
                         >
                           <Link2 size={18} />
                         </button>
                         <button 
-                          title="Manuel Borçlandır"
+                          title={active ? 'Manuel Borçlandır' : 'Pasif cari ile işlem yapılamaz'}
                           onClick={() => handleOpenPayment(customer, 'Borçlandırma')}
-                          className="p-2 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-orange-600 transition-colors"
+                          className={`p-2 rounded-lg transition-colors ${active ? 'hover:bg-gray-100 text-gray-500 hover:text-orange-600' : 'text-gray-300 cursor-not-allowed'}`}
                         >
                           <Plus size={18} />
                         </button>
@@ -1973,7 +2066,8 @@ export const Cariler: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -2258,9 +2352,19 @@ export const Cariler: React.FC = () => {
                   </div>
                 )}
                 <button
-                  onClick={() => setPaytrCustomerModal(selectedCustomerForHistory)}
-                  className="h-10 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors shadow-sm"
-                  title="PayTR Ödeme Linki Oluştur ve Gönder"
+                  onClick={() => {
+                    if (!isCustomerActive(selectedCustomerForHistory)) {
+                      toast.error(PASSIVE_CUSTOMER_MESSAGE);
+                      return;
+                    }
+                    setPaytrCustomerModal(selectedCustomerForHistory);
+                  }}
+                  className={`h-10 px-3 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors shadow-sm ${
+                    isCustomerActive(selectedCustomerForHistory)
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                  title={isCustomerActive(selectedCustomerForHistory) ? 'PayTR Ödeme Linki Oluştur ve Gönder' : 'Pasif cari ile işlem yapılamaz'}
                 >
                   <Link2 size={16} />
                   <span className="hidden sm:inline">PayTR Ödeme Linki</span>
@@ -2986,7 +3090,7 @@ export const Cariler: React.FC = () => {
                     <p className="text-gray-600 print:text-black">{selectedCustomerForHistory.phone}</p>
                     {selectedCustomerForHistory.phone && (
                       <a 
-                        href={`https://wa.me/${selectedCustomerForHistory.phone.replace(/[^0-9]/g, '')}`} 
+                        href={`https://wa.me/${String(selectedCustomerForHistory.phone || '').replace(/[^0-9]/g, '')}`} 
                         target="_blank" 
                         rel="noopener noreferrer"
                         className="bg-green-100 hover:bg-green-200 text-green-700 p-1 rounded-full transition-colors print:hidden"

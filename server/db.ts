@@ -373,6 +373,146 @@ export async function initDb() {
     const migrations = [
 
       {
+        name: '021_add_product_and_customer_status',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE products ADD COLUMN status VARCHAR(20) DEFAULT 'Aktif';",
+            "UPDATE products SET status = 'Aktif' WHERE status IS NULL OR status = '';",
+            "ALTER TABLE customers ADD COLUMN status VARCHAR(20) DEFAULT 'Aktif';",
+            "UPDATE customers SET status = 'Aktif' WHERE status IS NULL OR status = '';"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('021_add_product_and_customer_status skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '022_add_manual_efatura_recipient_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE e_invoices ADD COLUMN customerId VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN customerTaxNumber VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN customerTaxOffice VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN customerAddress TEXT;",
+            "ALTER TABLE e_invoices ADD COLUMN customerCity VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN customerDistrict VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN customerEmail VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN customerPhone VARCHAR(50);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('022_add_manual_efatura_recipient_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '023_add_efatura_return_and_withholding_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE e_invoices ADD COLUMN returnInvoiceNumber VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN returnInvoiceDate VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN withholdingCode VARCHAR(20);",
+            "ALTER TABLE e_invoices ADD COLUMN withholdingReason VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN withholdingRate VARCHAR(20);",
+            "ALTER TABLE e_invoices ADD COLUMN withholdingAmount DECIMAL(15,2);",
+            "ALTER TABLE e_invoices ADD COLUMN payableTaxTotal DECIMAL(15,2);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('023_add_efatura_return_and_withholding_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '024_add_efatura_all_invoice_type_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE e_invoices ADD COLUMN exceptionReason VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN specialBaseCode VARCHAR(20);",
+            "ALTER TABLE e_invoices ADD COLUMN specialBaseReason VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN specialBaseAmount DECIMAL(15,2);",
+            "ALTER TABLE e_invoices ADD COLUMN specialBaseTaxRate DECIMAL(6,2);",
+            "ALTER TABLE e_invoices ADD COLUMN exportRegisteredCode VARCHAR(20);",
+            "ALTER TABLE e_invoices ADD COLUMN exportRegisteredReason VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN exportRegisteredDiibNo VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN accommodationTaxRate DECIMAL(6,2);",
+            "ALTER TABLE e_invoices ADD COLUMN accommodationTaxAmount DECIMAL(15,2);",
+            "ALTER TABLE e_invoices ADD COLUMN sgkInvoiceType VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN sgkPartyCode VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN sgkPartyName VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN sgkDocumentNo VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN invoicePeriodStart VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN invoicePeriodEnd VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN halKunyeNo VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN chargingStationId VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN vehiclePlate VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN pharmaTrackingType VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN pharmaTrackingCode VARCHAR(120);",
+            "ALTER TABLE e_invoices ADD COLUMN investmentIncentiveNo VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN investmentIncentiveDate VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN investmentIncentiveCode VARCHAR(20);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('024_add_efatura_all_invoice_type_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+
+      {
+        name: '020_add_verification_logs_and_tenant_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE tenants ADD COLUMN verificationCode VARCHAR(20);",
+            "ALTER TABLE tenants ADD COLUMN verifiedEmail VARCHAR(255);",
+            "ALTER TABLE tenants ADD COLUMN emailVerifiedAt DATETIME;",
+            `CREATE TABLE IF NOT EXISTS verification_logs (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50),
+              tenantName VARCHAR(255),
+              email VARCHAR(255) NOT NULL,
+              code VARCHAR(20),
+              action VARCHAR(100) NOT NULL,
+              status VARCHAR(50) NOT NULL,
+              ipAddress VARCHAR(100),
+              details TEXT,
+              date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )`
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('020_add_verification_logs_and_tenant_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+
+      {
         name: '019_add_invoice_template_config',
         up: async () => {
           const alterStatements = [

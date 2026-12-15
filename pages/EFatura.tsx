@@ -32,14 +32,20 @@ import {
   Layers,
   Play,
   RotateCcw,
+  Plus,
+  BarChart3,
 } from "lucide-react";
 import { XMLParser } from "fast-xml-parser";
 import { useAppStore } from "../lib/store";
 import { api, apiFetch, invalidateApiCache } from "../lib/api";
 import { InvoiceTemplateEditor } from "../components/InvoiceTemplateEditor";
 import { EFaturaDocument, resolveInvoiceTemplate } from "../components/EFaturaDocument";
+import { ManualEFaturaModal, ManualEFaturaInitialSeed } from "../components/ManualEFaturaModal";
+import { EFaturaTaxReportView } from "../components/EFaturaTaxReportView";
+import { getTevkifatByCode, getInvoiceTypeDef } from "../lib/gibTaxCodes";
 import { Pagination } from "../components/Pagination";
 import { hasPermission } from '../lib/permissions';
+import { isCustomerActive, findPassiveProducts, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import * as XLSX from "xlsx";
 import toast from "react-hot-toast";
 
@@ -313,7 +319,7 @@ export const EFatura: React.FC = () => {
   const canEdit = hasPermission(currentUser, 'efatura', 'edit');
   const canDelete = hasPermission(currentUser, 'efatura', 'delete');
 
-  const [activeTab, setActiveTab] = useState<"Taslak" | "Giden" | "Gelen" | "Kuyruk" | "Şablon">(
+  const [activeTab, setActiveTab] = useState<"Taslak" | "Giden" | "Gelen" | "Kuyruk" | "Rapor" | "Şablon">(
     "Taslak",
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -344,9 +350,15 @@ export const EFatura: React.FC = () => {
   const [isCheckingTaxpayer, setIsCheckingTaxpayer] = useState(false);
   const [taxpayerResult, setTaxpayerResult] = useState<any>(null);
 
+  const [isManualModalOpen, setIsManualModalOpen] = useState(false);
+  const [manualModalSeed, setManualModalSeed] = useState<ManualEFaturaInitialSeed | null>(null);
+
   const [cancelModalInvoice, setCancelModalInvoice] = useState<any>(null);
   const [cancelReason, setCancelReason] = useState("Müşteri talebi ile iptal");
   const [isCancelling, setIsCancelling] = useState(false);
+
+  const [deleteModalInvoice, setDeleteModalInvoice] = useState<any>(null);
+  const [isDeletingInvoice, setIsDeletingInvoice] = useState(false);
 
   const [appResponseModal, setAppResponseModal] = useState<{ invoice: any; responseCode: 'KABUL' | 'RED' } | null>(null);
   const [appResponseReason, setAppResponseReason] = useState("");
@@ -539,27 +551,91 @@ export const EFatura: React.FC = () => {
     }
   };
 
+  const resolveInvoiceCustomerPayload = (inv: any, order?: any) => {
+    const matched = store.customers?.find(
+      (c) =>
+        (inv.customerId && String(c.id) === String(inv.customerId)) ||
+        (order?.customerId && String(c.id) === String(order.customerId)) ||
+        c.name === inv.customerName ||
+        c.companyName === inv.customerName
+    );
+    if (matched) {
+      return {
+        ...matched,
+        taxNumber: matched.taxNumber || inv.customerTaxNumber || "",
+        taxOffice: matched.taxOffice || inv.customerTaxOffice || "",
+        pkAlias: inv.destinationUrn || (matched as any).pkAlias || "",
+      };
+    }
+    return {
+      name: inv.customerName,
+      companyName: inv.customerName,
+      taxNumber: inv.customerTaxNumber || "",
+      taxOffice: inv.customerTaxOffice || "",
+      address: inv.customerAddress || "Merkez",
+      city: inv.customerCity || "İstanbul",
+      district: inv.customerDistrict || "Merkez",
+      email: inv.customerEmail || "",
+      phone: inv.customerPhone || "",
+      pkAlias: inv.destinationUrn || "",
+    };
+  };
+
   const buildQueueEntryForInvoice = (inv: any) => {
     const order = store.orders?.find((o) => o.id === inv.orderId);
-    const customer = store.customers?.find(
-      (c) => c.name === inv.customerName || c.companyName === inv.customerName || c.id === order?.customerId
-    );
+    const customer = resolveInvoiceCustomerPayload(inv, order);
     const invoiceItems =
       Array.isArray(inv.items) && inv.items.length > 0 ? inv.items : order?.items || [];
     return {
       invoice: inv,
-      customer: customer || { name: inv.customerName },
+      customer,
       items: invoiceItems,
       autoDetectChannel: true,
       maxAttempts: 3,
     };
   };
 
+  const getInvoicePassiveBlockReason = (inv: any): string | null => {
+    const order = store.orders?.find((o) => o.id === inv.orderId);
+    const customer = store.customers?.find(
+      (c) => c.id === inv.customerId || c.id === order?.customerId || c.name === inv.customerName || c.companyName === inv.customerName
+    );
+    if (customer && !isCustomerActive(customer)) {
+      return `${customer.companyName || customer.name}: ${PASSIVE_CUSTOMER_MESSAGE}`;
+    }
+    const invoiceItems =
+      Array.isArray(inv.items) && inv.items.length > 0 ? inv.items : order?.items || [];
+    const passiveProducts = findPassiveProducts(
+      invoiceItems.map((it: any) => it?.productId),
+      store.products || []
+    );
+    if (passiveProducts.length > 0) {
+      return `Pasif ürünler faturalandırılamaz: ${passiveProducts.map((p) => p.name).join(", ")}`;
+    }
+    return null;
+  };
+
   const handleEnqueueInvoices = async (targetInvoices: any[], switchToQueue = false) => {
-    const drafts = targetInvoices.filter((inv) => inv.status === "Taslak" && inv.type !== "Gelen Fatura");
-    if (drafts.length === 0) {
+    const allDrafts = targetInvoices.filter((inv) => inv.status === "Taslak" && inv.type !== "Gelen Fatura");
+    if (allDrafts.length === 0) {
       toast.error("Kuyruğa alınacak bekleyen taslak fatura bulunamadı.");
       return;
+    }
+    const blockedReasons: string[] = [];
+    const drafts = allDrafts.filter((inv) => {
+      const reason = getInvoicePassiveBlockReason(inv);
+      if (reason) {
+        blockedReasons.push(reason);
+        return false;
+      }
+      return true;
+    });
+    if (drafts.length === 0) {
+      toast.error(blockedReasons[0] || "Pasif cari veya pasif ürün içeren faturalar gönderilemez.");
+      return;
+    }
+    if (blockedReasons.length > 0) {
+      toast.error(`${blockedReasons.length} adet fatura pasif cari/ürün içerdiği için atlandı.`);
     }
     if (!store.settings.efatura_username) {
       toast.error("Esila Efatura bilgileri eksik. Lütfen Ayarlar > E-Fatura sekmesinden tanımlayınız.");
@@ -1295,85 +1371,108 @@ export const EFatura: React.FC = () => {
 
   const handleDeleteInvoice = (inv: any, e: React.MouseEvent) => {
     e.stopPropagation();
-    
-    // Check if it's Gelen Fatura and processed
-    const isIncomingProcessed = inv.type === 'Gelen Fatura' && inv.isProcessed;
-    const confirmMessage = isIncomingProcessed 
-        ? "Bu gelen fatura daha önce işlenmiş. Silerseniz cari hareketlerden, ajanda hatırlatmasından ve stoklardan işlemin GERİ ALINMASINA neden olacaktır. Silmek istediğinize emin misiniz?"
-        : "Faturayı silmek istediğinize emin misiniz?";
-
-    if (window.confirm(confirmMessage)) {
-      if (isIncomingProcessed) {
-        // Find existing transaction to get customerId
-        const transactionToRemove = store.transactions?.find(t => t.description?.includes(`(${inv.id})`));
-        const amountToRevert = Number(inv.total) || Number(inv.amount) || 0;
-        
-        // Revert transactions and balance logic for customer accounts
-        if (store.transactions && store.setTransactions) {
-           store.setTransactions((prev: any) => (prev || []).filter((t: any) => !t.description?.includes(`(${inv.id})`)));
-           
-           if (transactionToRemove && store.customers && store.setCustomers) {
-              store.setCustomers((prev: any) => (prev || []).map((c: any) => 
-                 c.id === transactionToRemove.customerId ? { ...c, balance: (Number(c.balance) || 0) + amountToRevert } : c
-              ));
-           }
-        }
-        
-        // Revert reminders
-        if (store.reminderNotes && store.setReminderNotes) {
-           store.setReminderNotes(store.reminderNotes.filter(r => r.relatedId !== inv.id));
-        }
-        
-        // Revert stocks (both total stock and warehouseStocks)
-        const invItems = Array.isArray(inv.items) ? inv.items : [];
-        const invWhName = inv.warehouseName || 'Gelen Fatura';
-        if (store.products && store.setProducts && invItems.length > 0) {
-           let currentProducts = [...store.products];
-           invItems.forEach((item: any) => {
-               const qty = Number(item.quantity) || 1;
-               const existingProductIndex = currentProducts.findIndex(p => 
-                  (item.productId && p.id === item.productId) || 
-                  (item.code && (p.code === item.code || p.barcode === item.code)) ||
-                  (p.name && item.productName && p.name.trim().toLowerCase() === item.productName.trim().toLowerCase())
-               );
-               if (existingProductIndex >= 0) {
-                   const p = currentProducts[existingProductIndex];
-                   const whStocks = Array.isArray(p.warehouseStocks)
-                     ? p.warehouseStocks.map((ws: any) =>
-                         ws.warehouseId === invWhName
-                           ? { ...ws, stock: Math.max(0, (Number(ws.stock) || 0) - qty) }
-                           : ws
-                       )
-                     : [];
-                   const newTotalStock = whStocks.length > 0
-                     ? whStocks.reduce((sum: number, ws: any) => sum + (Number(ws.stock) || 0), 0)
-                     : Math.max(0, (Number(p.stock) || 0) - qty);
-                   currentProducts[existingProductIndex] = {
-                       ...p,
-                       stock: newTotalStock,
-                       warehouseStocks: whStocks
-                   };
-               }
-           });
-           store.setProducts(currentProducts);
-        }
-      }
-
-      if (store.setEInvoices) {
-        store.setEInvoices(store.eInvoices.filter((i) => String(i.id) !== String(inv.id)));
-      }
-    }
+    setDeleteModalInvoice(inv);
   };
 
-  const handleEditInvoiceSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editInvoice) return;
-    if (store.setEInvoices) {
-      store.setEInvoices(
-        store.eInvoices.map((inv) => (inv.id === editInvoice.id ? editInvoice : inv))
+  const handleConfirmDeleteInvoice = async () => {
+    const inv = deleteModalInvoice;
+    if (!inv || isDeletingInvoice) return;
+
+    setIsDeletingInvoice(true);
+    try {
+      const res = await apiFetch(`/api/e_invoices/${encodeURIComponent(String(inv.id))}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || "Fatura veritabanından silinemedi.");
+      }
+
+      const isIncomingProcessed = inv.type === "Gelen Fatura" && inv.isProcessed;
+      if (isIncomingProcessed) {
+        const transactionToRemove = store.transactions?.find((t) =>
+          t.description?.includes(`(${inv.id})`),
+        );
+        const amountToRevert = Number(inv.total) || Number(inv.amount) || 0;
+
+        if (store.transactions && store.setTransactions) {
+          store.setTransactions((prev: any) =>
+            (prev || []).filter((t: any) => !t.description?.includes(`(${inv.id})`)),
+          );
+
+          if (transactionToRemove && store.customers && store.setCustomers) {
+            store.setCustomers((prev: any) =>
+              (prev || []).map((c: any) =>
+                c.id === transactionToRemove.customerId
+                  ? { ...c, balance: (Number(c.balance) || 0) + amountToRevert }
+                  : c,
+              ),
+            );
+          }
+        }
+
+        if (store.reminderNotes && store.setReminderNotes) {
+          store.setReminderNotes(
+            store.reminderNotes.filter((r) => r.relatedId !== inv.id),
+          );
+        }
+
+        const invItems = Array.isArray(inv.items) ? inv.items : [];
+        const invWhName = inv.warehouseName || "Gelen Fatura";
+        if (store.products && store.setProducts && invItems.length > 0) {
+          const currentProducts = [...store.products];
+          invItems.forEach((item: any) => {
+            const qty = Number(item.quantity) || 1;
+            const existingProductIndex = currentProducts.findIndex(
+              (p) =>
+                (item.productId && p.id === item.productId) ||
+                (item.code && (p.code === item.code || p.barcode === item.code)) ||
+                (p.name &&
+                  item.productName &&
+                  p.name.trim().toLowerCase() === item.productName.trim().toLowerCase()),
+            );
+            if (existingProductIndex >= 0) {
+              const p = currentProducts[existingProductIndex];
+              const whStocks = Array.isArray(p.warehouseStocks)
+                ? p.warehouseStocks.map((ws: any) =>
+                    ws.warehouseId === invWhName
+                      ? { ...ws, stock: Math.max(0, (Number(ws.stock) || 0) - qty) }
+                      : ws,
+                  )
+                : [];
+              const newTotalStock =
+                whStocks.length > 0
+                  ? whStocks.reduce((sum: number, ws: any) => sum + (Number(ws.stock) || 0), 0)
+                  : Math.max(0, (Number(p.stock) || 0) - qty);
+              currentProducts[existingProductIndex] = {
+                ...p,
+                stock: newTotalStock,
+                warehouseStocks: whStocks,
+              };
+            }
+          });
+          store.setProducts(currentProducts);
+        }
+      }
+
+      invalidateApiCache();
+      setSelectedIds((prev) => prev.filter((id) => String(id) !== String(inv.id)));
+      if (previewInvoice && String(previewInvoice.id) === String(inv.id)) {
+        setPreviewInvoice(null);
+      }
+      if (editInvoice && String(editInvoice.id) === String(inv.id)) {
+        setEditInvoice(null);
+      }
+      store.hydrateEInvoices(
+        (store.eInvoices || []).filter((i) => String(i.id) !== String(inv.id)),
       );
+      setDeleteModalInvoice(null);
+      toast.success(`${inv.id} numaralı fatura silindi.`);
+    } catch (err: any) {
+      toast.error(err?.message || "Fatura silinirken bir hata oluştu.");
+    } finally {
+      setIsDeletingInvoice(false);
     }
-    setEditInvoice(null);
   };
 
   const [pendingIncomingInvoices, setPendingIncomingInvoices] = useState<any[]>([]);
@@ -1450,12 +1549,16 @@ export const EFatura: React.FC = () => {
     const invToP: any = invoices.find((i) => i.id === invId);
     if (!invToP) return;
 
+    const blockReason = getInvoicePassiveBlockReason(invToP);
+    if (blockReason) {
+      toast.error(blockReason);
+      return;
+    }
+
     setIsSendingId(invId);
     try {
       const order = store.orders?.find((o) => o.id === invToP.orderId);
-      const customer = store.customers?.find(
-        (c) => c.name === invToP.customerName || c.companyName === invToP.customerName || c.id === order?.customerId,
-      );
+      const customer = resolveInvoiceCustomerPayload(invToP, order);
       const invoiceItems =
         Array.isArray(invToP.items) && invToP.items.length > 0
           ? invToP.items
@@ -1466,7 +1569,7 @@ export const EFatura: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           invoice: invToP,
-          customer: customer || { name: invToP.customerName },
+          customer,
           items: invoiceItems,
           autoDetectChannel: true,
         }),
@@ -1516,6 +1619,13 @@ export const EFatura: React.FC = () => {
     for (const invId of selectedIds) {
       const invToP: any = newInvoices.find((i) => i.id === invId);
       if (!invToP || invToP.status !== "Taslak") continue;
+
+      const blockReason = getInvoicePassiveBlockReason(invToP);
+      if (blockReason) {
+        failCount++;
+        lastError = blockReason;
+        continue;
+      }
 
       try {
         const order = store.orders?.find((o) => o.id === invToP.orderId);
@@ -2193,10 +2303,23 @@ const handleBulkPrint = () => {
                 setTaxpayerResult(null);
                 setIsTaxpayerModalOpen(true);
               }}
-              className="px-2.5 py-1 bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              className="px-2.5 py-1 bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Search size={12} /> Mükellef Sorgula
             </button>
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditInvoice(null);
+                  setManualModalSeed(null);
+                  setIsManualModalOpen(true);
+                }}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Plus size={14} /> Manuel Fatura Oluştur
+              </button>
+            )}
           </div>
           <p className="text-gray-500 text-sm">
             Esila Efatura üzerinden e-Fatura / e-Arşiv gönderim, durum sorgulama ve gelen kutusu yönetimi
@@ -2237,6 +2360,13 @@ const handleBulkPrint = () => {
             )}
           </button>
           <button
+            onClick={() => setActiveTab("Rapor")}
+            className={`px-4 py-2 rounded-md text-sm font-medium transition-colors inline-flex items-center gap-1.5 ${activeTab === "Rapor" ? "bg-white shadow text-emerald-700" : "text-gray-600"}`}
+          >
+            <BarChart3 size={15} />
+            <span>KDV &amp; Tutar Raporu</span>
+          </button>
+          <button
             onClick={() => setActiveTab("Şablon")}
             className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeTab === "Şablon" ? "bg-white shadow text-blue-600" : "text-gray-600"}`}
           >
@@ -2245,7 +2375,7 @@ const handleBulkPrint = () => {
         </div>
       </div>
 
-      {activeTab !== "Şablon" && activeTab !== "Kuyruk" && (
+      {activeTab !== "Şablon" && activeTab !== "Kuyruk" && activeTab !== "Rapor" && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-2.5 rounded-xl border border-gray-200 shadow-sm">
           {activeTab === "Taslak" && (
             <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -2604,6 +2734,12 @@ const handleBulkPrint = () => {
 
       {activeTab === "Şablon" ? (
         <InvoiceTemplateEditor />
+      ) : activeTab === "Rapor" ? (
+        <EFaturaTaxReportView
+          invoices={invoices}
+          orders={store.orders || []}
+          companyName={store.settings?.companyName}
+        />
       ) : activeTab === "Kuyruk" ? (
         <div className="space-y-3 flex-1 flex flex-col">
           {/* Kuyruk Kontrol Paneli */}
@@ -2954,14 +3090,86 @@ const handleBulkPrint = () => {
                           {inv.type}
                         </span>
                         <div className="text-xs text-gray-500">
-                          {inv.scenario} - {inv.invoiceType || 'SATIS'}
+                          {inv.scenario} - {getInvoiceTypeDef(inv.invoiceType).shortLabel} ({inv.invoiceType || 'SATIS'})
                         </div>
+                        {(inv.invoiceType === 'IADE' || inv.invoiceType === 'TEVKIFATIADE') && (inv as any).returnInvoiceNumber && (
+                          <div className="text-[11px] font-mono text-rose-700 mt-0.5">
+                            İade Ref: {(inv as any).returnInvoiceNumber}
+                            {(inv as any).returnInvoiceDate
+                              ? ` (${new Date((inv as any).returnInvoiceDate).toLocaleDateString("tr-TR")})`
+                              : ""}
+                          </div>
+                        )}
+                        {(inv.invoiceType === 'TEVKIFAT' || inv.invoiceType === 'TEVKIFATIADE') && (inv as any).withholdingCode && (
+                          <div className="text-[11px] font-mono text-amber-700 mt-0.5">
+                            Tevkifat {(inv as any).withholdingCode}
+                            {(inv as any).withholdingRate ? ` (${(inv as any).withholdingRate})` : ""}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'ISTISNA' && (inv as any).exceptionCode && (
+                          <div className="text-[11px] font-mono text-slate-600 mt-0.5">
+                            İstisna Kodu: {(inv as any).exceptionCode}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'OZELMATRAH' && (inv as any).specialBaseCode && (
+                          <div className="text-[11px] font-mono text-teal-700 mt-0.5">
+                            Özel Matrah: {(inv as any).specialBaseCode}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'IHRACKAYITLI' && (inv as any).exportRegisteredCode && (
+                          <div className="text-[11px] font-mono text-sky-700 mt-0.5">
+                            İhraç Kayıtlı: {(inv as any).exportRegisteredCode}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'KONAKLAMAVERGISI' && (
+                          <div className="text-[11px] font-mono text-violet-700 mt-0.5">
+                            Konaklama Vergisi (0059 · %{(inv as any).accommodationTaxRate ?? 2})
+                          </div>
+                        )}
+                        {inv.invoiceType === 'SGK' && (
+                          <div className="text-[11px] font-mono text-blue-700 mt-0.5">
+                            SGK {(inv as any).sgkInvoiceType || ''}{(inv as any).sgkDocumentNo ? ` · ${(inv as any).sgkDocumentNo}` : ''}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'KOMISYONCU' && (inv as any).halKunyeNo && (
+                          <div className="text-[11px] font-mono text-lime-700 mt-0.5">
+                            Künye: {(inv as any).halKunyeNo}
+                          </div>
+                        )}
+                        {(inv.invoiceType === 'SARJ' || inv.invoiceType === 'SARJANLIK') && (
+                          <div className="text-[11px] font-mono text-cyan-700 mt-0.5">
+                            Şarj{(inv as any).vehiclePlate ? ` · ${(inv as any).vehiclePlate}` : ''}{(inv as any).chargingStationId ? ` (${(inv as any).chargingStationId})` : ''}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'YATIRIMTESVIK' && (inv as any).investmentIncentiveNo && (
+                          <div className="text-[11px] font-mono text-emerald-700 mt-0.5">
+                            Teşvik Belge: {(inv as any).investmentIncentiveNo}
+                          </div>
+                        )}
                       </td>
-                      <td className="p-4 text-sm font-bold text-right text-gray-800">
+                      <td className="p-4 text-sm font-bold text-right text-gray-800 tabular-nums">
                         {Number(inv.amount || 0).toLocaleString("tr-TR", {
                           style: "currency",
                           currency: inv.currency || store.orders?.find(o => o.id === inv.orderId)?.currency || "TRY",
                         })}
+                        {(inv.invoiceType === 'TEVKIFAT' || inv.invoiceType === 'TEVKIFATIADE') && Number((inv as any).withholdingAmount || 0) > 0 && (
+                          <div className="text-[11px] font-medium text-amber-700 mt-0.5">
+                            Tevkifat: -
+                            {Number((inv as any).withholdingAmount).toLocaleString("tr-TR", {
+                              style: "currency",
+                              currency: inv.currency || "TRY",
+                            })}
+                          </div>
+                        )}
+                        {inv.invoiceType === 'KONAKLAMAVERGISI' && Number((inv as any).accommodationTaxAmount || 0) > 0 && (
+                          <div className="text-[11px] font-medium text-violet-700 mt-0.5">
+                            Konaklama: +
+                            {Number((inv as any).accommodationTaxAmount).toLocaleString("tr-TR", {
+                              style: "currency",
+                              currency: inv.currency || "TRY",
+                            })}
+                          </div>
+                        )}
                       </td>
                       <td className="p-4 text-center">
                         {inv.status === "Taslak" && (
@@ -3028,9 +3236,14 @@ const handleBulkPrint = () => {
                             <>
                               {canEdit && (
                                 <button
-                                  onClick={() => setEditInvoice(inv)}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setManualModalSeed(null);
+                                    setEditInvoice(inv);
+                                  }}
                                   className="px-2 py-1.5 bg-gray-50 text-emerald-600 hover:bg-emerald-50 rounded-lg text-sm font-medium transition-colors inline-flex items-center gap-1"
-                                  title="Düzenle"
+                                  title="Faturayı Düzenle"
                                 >
                                   <Edit size={16} />
                                 </button>
@@ -3159,8 +3372,9 @@ const handleBulkPrint = () => {
                                   <Ban size={15} />
                                 </button>
                               )}
-                              {canDelete && inv.type === 'Gelen Fatura' && (
+                              {canDelete && (inv.type === 'Gelen Fatura' || inv.status === 'Hatalı') && (
                                 <button
+                                  type="button"
                                   onClick={(e) => handleDeleteInvoice(inv, e)}
                                   className="p-1.5 text-red-600 hover:bg-red-50 rounded inline-flex items-center gap-1"
                                   title="Sil"
@@ -3186,98 +3400,6 @@ const handleBulkPrint = () => {
             onItemsPerPageChange={setItemsPerPage}
             totalItems={filtered.length}
           />
-        </div>
-      )}
-
-      {/* Edit Invoice Modal */}
-      {editInvoice && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-bold">Taslak Fatura Düzenle</h3>
-              <button
-                onClick={() => setEditInvoice(null)}
-                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <form onSubmit={handleEditInvoiceSave} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Fatura Tipi / Türü</label>
-                <select
-                  className="w-full p-2.5 rounded-lg border border-gray-200 outline-none"
-                  value={editInvoice.type}
-                  onChange={(e) => setEditInvoice({ ...editInvoice, type: e.target.value })}
-                >
-                  <option value="e-Fatura">e-Fatura</option>
-                  <option value="e-Arşiv Fatura">e-Arşiv Fatura</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Senaryo</label>
-                <select
-                  className="w-full p-2.5 rounded-lg border border-gray-200 outline-none"
-                  value={editInvoice.scenario}
-                  onChange={(e) => setEditInvoice({ ...editInvoice, scenario: e.target.value })}
-                >
-                  <option value="Temel Fatura">Temel Fatura</option>
-                  <option value="Ticari Fatura">Ticari Fatura</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">İstisna Kodu (Sadece İstisna ise)</label>
-                <input
-                  type="text"
-                  className="w-full p-2.5 rounded-lg border border-gray-200 outline-none"
-                  value={editInvoice.exceptionCode || ""}
-                  onChange={(e) => setEditInvoice({ ...editInvoice, exceptionCode: e.target.value })}
-                  placeholder="Örn: 221"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Para Birimi</label>
-                  <select
-                    className="w-full p-2.5 rounded-lg border border-gray-200 outline-none"
-                    value={editInvoice.currency || "TRY"}
-                    onChange={(e) => setEditInvoice({ ...editInvoice, currency: e.target.value })}
-                  >
-                    <option value="TRY">TRY</option>
-                    <option value="USD">USD</option>
-                    <option value="EUR">EUR</option>
-                    <option value="GBP">GBP</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Döviz Kuru</label>
-                  <input
-                    type="number"
-                    step="0.0001"
-                    className="w-full p-2.5 rounded-lg border border-gray-200 outline-none disabled:opacity-50"
-                    value={editInvoice.exchangeRate || 1}
-                    onChange={(e) => setEditInvoice({ ...editInvoice, exchangeRate: parseFloat(e.target.value) || 1 })}
-                    disabled={editInvoice.currency === 'TRY' || !editInvoice.currency}
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 mt-6">
-                <button
-                  type="button"
-                  onClick={() => setEditInvoice(null)}
-                  className="px-4 py-2 border rounded-lg text-gray-600 hover:bg-gray-50 font-medium"
-                >
-                  İptal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium"
-                >
-                  Kaydet
-                </button>
-              </div>
-            </form>
-          </div>
         </div>
       )}
 
@@ -3454,6 +3576,81 @@ const handleBulkPrint = () => {
                             },
                           ];
 
+                    const previewTevkifat = getTevkifatByCode((previewInvoice as any).withholdingCode);
+                    const previewIsWithholding =
+                      previewInvoice.invoiceType === 'TEVKIFAT' || previewInvoice.invoiceType === 'TEVKIFATIADE';
+                    const previewWithholdingFraction = (() => {
+                      if (!previewIsWithholding) return undefined;
+                      if (previewTevkifat) return previewTevkifat.numerator / previewTevkifat.denominator;
+                      const rawRate = String((previewInvoice as any).withholdingRate || '');
+                      const match = rawRate.match(/^(\d+)\s*\/\s*(\d+)$/);
+                      if (match && Number(match[2]) > 0) {
+                        return Number(match[1]) / Number(match[2]);
+                      }
+                      const numeric = Number(rawRate);
+                      if (Number.isFinite(numeric) && numeric > 0 && numeric <= 1) return numeric;
+                      return undefined;
+                    })();
+
+                    const extraDocNotes: string[] = [];
+                    if (
+                      (previewInvoice.invoiceType === 'IADE' || previewInvoice.invoiceType === 'TEVKIFATIADE') &&
+                      (previewInvoice as any).returnInvoiceNumber
+                    ) {
+                      const retDate = (previewInvoice as any).returnInvoiceDate
+                        ? ` (${new Date((previewInvoice as any).returnInvoiceDate).toLocaleDateString('tr-TR')})`
+                        : '';
+                      extraDocNotes.push(`İade Edilen Fatura: ${(previewInvoice as any).returnInvoiceNumber}${retDate}`);
+                    }
+                    if (previewIsWithholding && (previewInvoice as any).withholdingCode) {
+                      const codeLabel = previewTevkifat
+                        ? `${previewTevkifat.code} - ${previewTevkifat.name} (${previewTevkifat.ratioLabel})`
+                        : `${(previewInvoice as any).withholdingCode}${
+                            (previewInvoice as any).withholdingReason
+                              ? ` - ${(previewInvoice as any).withholdingReason}`
+                              : ''
+                          }`;
+                      extraDocNotes.push(`Tevkifat Kodu: ${codeLabel}`);
+                    }
+                    if (previewInvoice.invoiceType === 'OZELMATRAH' && (previewInvoice as any).specialBaseCode) {
+                      extraDocNotes.push(
+                        `Özel Matrah Kodu: ${(previewInvoice as any).specialBaseCode}${
+                          (previewInvoice as any).specialBaseReason ? ` - ${(previewInvoice as any).specialBaseReason}` : ''
+                        }`
+                      );
+                    }
+                    if (previewInvoice.invoiceType === 'IHRACKAYITLI') {
+                      extraDocNotes.push(
+                        `3065 sayılı KDV Kanununun 11/1-c maddesi hükümlerine göre, ihraç edilmek şartıyla teslim edildiğinden KDV tahsil edilmemiştir. (${(previewInvoice as any).exportRegisteredCode || '701'})`
+                      );
+                    }
+                    if (previewInvoice.invoiceType === 'SGK' && (previewInvoice as any).sgkDocumentNo) {
+                      extraDocNotes.push(
+                        `SGK ${(previewInvoice as any).sgkInvoiceType || ''} · Döküm No: ${(previewInvoice as any).sgkDocumentNo}`
+                      );
+                    }
+                    if (previewInvoice.invoiceType === 'KOMISYONCU' && (previewInvoice as any).halKunyeNo) {
+                      extraDocNotes.push(`Hal Künye No: ${(previewInvoice as any).halKunyeNo}`);
+                    }
+                    if (
+                      (previewInvoice.invoiceType === 'SARJ' || previewInvoice.invoiceType === 'SARJANLIK') &&
+                      ((previewInvoice as any).chargingStationId || (previewInvoice as any).vehiclePlate)
+                    ) {
+                      extraDocNotes.push(
+                        `Elektrikli Araç Şarj${(previewInvoice as any).chargingStationId ? ` · İstasyon: ${(previewInvoice as any).chargingStationId}` : ''}${
+                          (previewInvoice as any).vehiclePlate ? ` · Plaka: ${(previewInvoice as any).vehiclePlate}` : ''
+                        }`
+                      );
+                    }
+                    if (previewInvoice.invoiceType === 'YATIRIMTESVIK' && (previewInvoice as any).investmentIncentiveNo) {
+                      extraDocNotes.push(
+                        `Yatırım Teşvik Belge No: ${(previewInvoice as any).investmentIncentiveNo}`
+                      );
+                    }
+                    if ((previewInvoice as any).notes) {
+                      extraDocNotes.push(String((previewInvoice as any).notes));
+                    }
+
                     return (
                       <EFaturaDocument
                         id="invoice-preview"
@@ -3476,11 +3673,17 @@ const handleBulkPrint = () => {
                           date: previewInvoice.date,
                           scenario: previewInvoice.scenario || 'TICARIFATURA',
                           invoiceType: previewInvoice.invoiceType || 'SATIS',
-                          currency: (invoiceOrder as any)?.currency || 'TRY',
+                          currency: previewInvoice.currency || (invoiceOrder as any)?.currency || 'TRY',
                           orderNo: previewInvoice.orderId || invoiceOrder?.id,
                           proposalNo:
                             (previewInvoice as any).proposalId || (invoiceOrder as any)?.proposalId,
                           extraDiscountTotal: Number((invoiceOrder as any)?.discountTotal || 0),
+                          withholdingRate: previewWithholdingFraction,
+                          accommodationTaxRate:
+                            previewInvoice.invoiceType === 'KONAKLAMAVERGISI'
+                              ? Number((previewInvoice as any).accommodationTaxRate ?? 2)
+                              : undefined,
+                          notesOverride: extraDocNotes.length > 0 ? extraDocNotes.join('\n') : undefined,
                           customer: {
                             name: previewInvoice.customerName || invoiceCustomer?.name || 'Müşteri',
                             address: invoiceCustomer?.address || '',
@@ -3688,6 +3891,29 @@ const handleBulkPrint = () => {
                     </div>
                   </div>
                 )}
+                {canCreate && (
+                  <div className="mt-3 pt-3 border-t border-black/10 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditInvoice(null);
+                        setManualModalSeed({
+                          taxNumber: taxpayerResult.vknTckn || taxpayerVknInput,
+                          customerName: taxpayerResult.title || "",
+                          taxpayerResult,
+                        });
+                        setIsTaxpayerModalOpen(false);
+                        setIsManualModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>
+                        Bu Mükellefe {taxpayerResult.isEFaturaUser ? "E-Fatura" : "E-Arşiv"} Oluştur
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -3798,6 +4024,114 @@ const handleBulkPrint = () => {
           </div>
         </div>
       )}
+
+      {deleteModalInvoice && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center z-50 p-4"
+          onClick={() => {
+            if (!isDeletingInvoice) setDeleteModalInvoice(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center text-red-600 shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Faturayı Sil</h3>
+                  <p className="text-xs font-mono text-slate-500 mt-0.5">
+                    {deleteModalInvoice.id}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteModalInvoice(null)}
+                disabled={isDeletingInvoice}
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="text-sm text-slate-600 space-y-2.5 mb-5">
+              <p>
+                <span className="font-semibold text-slate-900">
+                  {deleteModalInvoice.customerName || "Seçili Cari"}
+                </span>{" "}
+                adına kayıtlı{" "}
+                <span className="font-mono font-semibold text-slate-900">
+                  {Number(deleteModalInvoice.amount || 0).toLocaleString("tr-TR", {
+                    style: "currency",
+                    currency: deleteModalInvoice.currency || "TRY",
+                  })}
+                </span>{" "}
+                tutarındaki faturayı kalıcı olarak silmek istiyor musunuz?
+              </p>
+              {deleteModalInvoice.type === "Gelen Fatura" && deleteModalInvoice.isProcessed && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                  Bu gelen fatura daha önce işlenmiş. Silme işlemi onaylandığında ilgili cari hareket,
+                  ajanda hatırlatması ve depo stok girişleri otomatik olarak geri alınacaktır.
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteModalInvoice(null)}
+                disabled={isDeletingInvoice}
+                className="px-4 py-2 border border-slate-200 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteInvoice}
+                disabled={isDeletingInvoice}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:bg-red-300 text-white rounded-lg text-sm font-semibold transition-colors inline-flex items-center gap-1.5"
+              >
+                <Trash2 size={15} />
+                {isDeletingInvoice ? "Siliniyor..." : "Faturayı Sil"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ManualEFaturaModal
+        isOpen={isManualModalOpen || Boolean(editInvoice)}
+        onClose={() => {
+          setIsManualModalOpen(false);
+          setEditInvoice(null);
+        }}
+        customers={store.customers || []}
+        products={store.products || []}
+        orders={store.orders || []}
+        existingInvoices={invoices}
+        settings={store.settings}
+        initialSeed={manualModalSeed}
+        editingInvoice={editInvoice}
+        onInvoiceSaved={(savedRecord, mode, oldId) => {
+          const removeIds = new Set(
+            [String(savedRecord.id), oldId ? String(oldId) : ""].filter(Boolean),
+          );
+          const remaining = invoices.filter((inv) => !removeIds.has(String(inv.id)));
+          store.hydrateEInvoices([savedRecord, ...remaining]);
+          setEditInvoice(null);
+          setIsManualModalOpen(false);
+          if (mode === "sent") {
+            setActiveTab("Giden");
+            handleLoadCredit(true);
+          } else {
+            setActiveTab("Taslak");
+          }
+        }}
+      />
     </div>
   );
 };
