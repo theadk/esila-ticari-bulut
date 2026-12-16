@@ -30,6 +30,8 @@ function normalizeCustomerRecord(d: any): Customer {
     customerType: d?.customerType === 'Tüzel' ? 'Tüzel' : 'Şahıs',
     status: d?.status === 'Pasif' ? 'Pasif' : 'Aktif',
     balance: Number(d?.balance) || 0,
+    isLead: Boolean(d?.isLead),
+    riskLimit: d?.riskLimit !== undefined && d?.riskLimit !== null && Number(d.riskLimit) > 0 ? Number(d.riskLimit) : undefined,
     installments: safeJSONParse(d?.installments, []),
   };
 }

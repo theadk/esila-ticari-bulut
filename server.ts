@@ -65,6 +65,7 @@ import {
   buildVerificationCodeEmailHtml,
   buildInstantActivationEmailHtml,
 } from "./server/registerVerification.js";
+import { generateRegistrationContractAttachments } from "./server/contractPdfs.js";
 import {
   buildUblTrInvoiceXml,
   extractUblTypeFieldsFromInvoice,
@@ -4145,6 +4146,7 @@ async function startServer() {
       res.json(
         (rows as any[]).map((row: any) => ({
           ...row,
+          showInQuickSale: Boolean(row.showInQuickSale),
           warehouseStocks:
             typeof row.warehouseStocks === "string"
               ? (() => { try { return JSON.parse(row.warehouseStocks); } catch { return []; } })()
@@ -5312,7 +5314,10 @@ async function startServer() {
       const [rows]: any = await pool.query(
         "SELECT t.*, u.passwordHash as password, s.phone, s.address FROM tenants t LEFT JOIN users u ON t.vkn = u.vkn AND u.role = 'Admin' LEFT JOIN settings s ON t.vkn = s.vkn GROUP BY t.vkn",
       );
-      const list = Array.isArray(rows) ? rows : [];
+      const list = (Array.isArray(rows) ? rows : []).map((r: any) => ({
+        ...r,
+        isEsilaCustomer: Boolean(r.isEsilaCustomer),
+      }));
       if (!isSuperAdmin) {
         const sanitized = list.map((r: any) => {
           const {
@@ -5855,11 +5860,25 @@ async function startServer() {
           : matchedPackage?.emailLimit || 0;
       const fullAddress = [address, district, city].filter(Boolean).join(" - ");
 
+      const isEsilaCustomer = Boolean(data.isEsilaCustomer);
+      const TRIAL_DAYS = 14;
+      const tenantStatus = isEsilaCustomer ? "Aktif" : "Bekliyor";
+
       const expirationDate = new Date();
-      expirationDate.setMonth(expirationDate.getMonth() + durationMonths);
+      if (isEsilaCustomer) {
+        expirationDate.setMonth(expirationDate.getMonth() + durationMonths);
+      } else {
+        expirationDate.setDate(expirationDate.getDate() + TRIAL_DAYS);
+      }
       const createdAtIso = new Date().toISOString();
       const verifiedAtIso = createdAtIso;
       const adminUserId = "admin-" + cleanVkn;
+      const activationActionLabel = isEsilaCustomer
+        ? "Anlık E-Posta Doğrulamalı Aktivasyon"
+        : "14 Günlük Deneme Hesabı Açılışı (Onay Bekliyor)";
+      const activationDetailsText = isEsilaCustomer
+        ? `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası Esila müşterisi hesabı anında aktif edildi.`
+        : `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası Esila müşterisi olmadığı için tam aktivasyon onaya alındı; 14 günlük deneme hesabı açıldı.`;
 
       const saveActivationInFallback = () => {
         insertFallbackRow("tenants", {
@@ -5871,10 +5890,10 @@ async function startServer() {
           district,
           address: fullAddress,
           sector,
-          isEsilaCustomer: Boolean(data.isEsilaCustomer),
+          isEsilaCustomer,
           package: finalPackageName,
           modules: finalModules,
-          status: "Aktif",
+          status: tenantStatus,
           expirationDate: expirationDate.toISOString(),
           smsLimit: finalSmsLimit,
           emailLimit: finalEmailLimit,
@@ -5907,12 +5926,17 @@ async function startServer() {
           id: Date.now().toString() + Math.random().toString(36).substring(7),
           vkn: cleanVkn,
           tenantName: name,
-          action: "Anlık E-Posta Doğrulamalı Aktivasyon",
+          action: activationActionLabel,
           status: "Başarılı",
-          details: `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
+          details: activationDetailsText,
           date: verifiedAtIso,
         });
       };
+
+      const expIntervalExpr = isEsilaCustomer
+        ? "DATE_ADD(NOW(), INTERVAL ? MONTH)"
+        : "DATE_ADD(NOW(), INTERVAL ? DAY)";
+      const expIntervalValue = isEsilaCustomer ? durationMonths : TRIAL_DAYS;
 
       if (!isMysqlConnected()) {
         saveActivationInFallback();
@@ -5922,16 +5946,17 @@ async function startServer() {
           try {
             await pool.query(
               `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, verificationCode, verifiedEmail, emailVerifiedAt, createdAt)
-               VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, ?, ?, NOW(), NOW())`,
+               VALUES (?, ?, ?, ?, ?, ?, ${expIntervalExpr}, ?, ?, ?, ?, 0, 0, ?, ?, NOW(), NOW())`,
               [
                 cleanVkn,
                 name,
                 email,
                 JSON.stringify(finalModules),
+                tenantStatus,
                 finalPackageName,
-                durationMonths,
+                expIntervalValue,
                 sector,
-                Boolean(data.isEsilaCustomer),
+                isEsilaCustomer,
                 finalSmsLimit,
                 finalEmailLimit,
                 cleanSubmittedCode,
@@ -5942,16 +5967,17 @@ async function startServer() {
             if (colErr?.code === "ER_BAD_FIELD_ERROR" || colErr?.errno === 1054) {
               await pool.query(
                 `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, createdAt)
-                 VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, NOW())`,
+                 VALUES (?, ?, ?, ?, ?, ?, ${expIntervalExpr}, ?, ?, ?, ?, 0, 0, NOW())`,
                 [
                   cleanVkn,
                   name,
                   email,
                   JSON.stringify(finalModules),
+                  tenantStatus,
                   finalPackageName,
-                  durationMonths,
+                  expIntervalValue,
                   sector,
-                  Boolean(data.isEsilaCustomer),
+                  isEsilaCustomer,
                   finalSmsLimit,
                   finalEmailLimit,
                 ]
@@ -5978,9 +6004,9 @@ async function startServer() {
                 Date.now().toString() + Math.random().toString(36).substring(7),
                 cleanVkn,
                 name,
-                "Anlık E-Posta Doğrulamalı Aktivasyon",
+                activationActionLabel,
                 "Başarılı",
-                `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
+                activationDetailsText,
               ]
             );
           } catch {
@@ -6003,53 +6029,101 @@ async function startServer() {
         tenantName: name,
         email,
         code: cleanSubmittedCode,
-        action: "E-Posta Doğrulandı & Aktif Edildi",
+        action: isEsilaCustomer
+          ? "E-Posta Doğrulandı & Aktif Edildi"
+          : "E-Posta Doğrulandı (14 Günlük Deneme · Onay Bekliyor)",
         status: "Doğrulandı",
         ipAddress: clientIp,
         date: verifiedAtIso,
-        details: `Doğrulama kodu (${cleanSubmittedCode}) onaylandı, ${finalPackageName} paketiyle hesap anında aktif edildi.`,
+        details: isEsilaCustomer
+          ? `Doğrulama kodu (${cleanSubmittedCode}) onaylandı, ${finalPackageName} paketiyle hesap anında aktif edildi.`
+          : `Doğrulama kodu (${cleanSubmittedCode}) onaylandı, Esila müşterisi olmadığı için hesap onaya alındı ve 14 günlük deneme süresi tanımlandı.`,
       });
 
-      await logSession(req, cleanVkn, adminUserId, cleanVkn, "Kayıt ve Anlık Giriş");
-
-      // Fire-and-forget activation emails so SMTP delays never block instant activation
-      sendMail(
-        email,
-        "Hesabınız Aktif Edildi - Esila Ticari",
-        buildInstantActivationEmailHtml({
-          companyName: name,
-          vkn: cleanVkn,
-          email,
-          plainPassword,
-          packageName: finalPackageName,
-        }),
-        true,
-        undefined,
+      await logSession(
+        req,
         cleanVkn,
-        true
-      ).catch((mailErr) => console.warn("Instant activation welcome mail warning:", mailErr));
+        adminUserId,
+        cleanVkn,
+        isEsilaCustomer ? "Kayıt ve Anlık Giriş" : "Kayıt ve 14 Günlük Deneme Başlatma"
+      );
+
+      // Generate contract PDFs (Kullanım Koşulları + Gizlilik Politikası) and attach to password email
+      const sendWelcomeAndContracts = async () => {
+        let contractAttachments: Awaited<ReturnType<typeof generateRegistrationContractAttachments>> | undefined;
+        try {
+          contractAttachments = await generateRegistrationContractAttachments({
+            companyName: name,
+            vkn: cleanVkn,
+            email,
+          });
+        } catch (pdfErr) {
+          console.error("[Register] Contract PDF generation error:", pdfErr);
+        }
+
+        const mailSubject = isEsilaCustomer
+          ? "Hesabınız Aktif Edildi · Giriş Bilgileri ve Sözleşmeler - Esila Ticari"
+          : "14 Günlük Deneme Hesabınız Açıldı · Giriş Bilgileri ve Sözleşmeler - Esila Ticari";
+
+        await sendMail(
+          email,
+          mailSubject,
+          buildInstantActivationEmailHtml({
+            companyName: name,
+            vkn: cleanVkn,
+            email,
+            plainPassword,
+            packageName: finalPackageName,
+            isEsilaCustomer,
+            trialDays: TRIAL_DAYS,
+            expirationDate: expirationDate.toISOString(),
+          }),
+          true,
+          contractAttachments,
+          cleanVkn,
+          true
+        );
+      };
+
+      // Fire-and-forget activation & contract emails so SMTP delays never block registration response
+      sendWelcomeAndContracts().catch((mailErr) =>
+        console.warn("Registration welcome & contracts mail warning:", mailErr)
+      );
 
       sendMail(
         "ahdurko@gmail.com",
-        "Yeni Anlık Aktif Firma Kaydı - Esila Ticari",
-        `<h2 style="color: #111827; font-size: 20px; font-weight: 600; margin-top: 0; margin-bottom: 16px;">Yeni Firma Anında Aktif Oldu</h2>
-<p style="margin-bottom: 16px;">E-posta doğrulamasını tamamlayan yeni bir firma hesabı sistemde otomatik olarak <strong>Aktif</strong> durumuna getirildi.</p>
+        isEsilaCustomer
+          ? "Yeni Anlık Aktif Firma Kaydı (Esila Müşterisi) - Esila Ticari"
+          : "Onay Bekleyen Yeni Firma Kaydı (14 Günlük Deneme) - Esila Ticari",
+        `<h2 style="color: #111827; font-size: 20px; font-weight: 600; margin-top: 0; margin-bottom: 16px;">${
+          isEsilaCustomer ? "Yeni Esila Müşterisi Anında Aktif Oldu" : "Yeni Firma 14 Günlük Deneme ile Kayıt Oldu (Onay Bekliyor)"
+        }</h2>
+<p style="margin-bottom: 16px;">${
+          isEsilaCustomer
+            ? "E-posta doğrulamasını tamamlayan mevcut Esila müşterisi hesabı sistemde otomatik olarak <strong>Aktif</strong> durumuna getirildi."
+            : "E-posta doğrulamasını tamamlayan yeni firma Esila müşterisi olmadığı için <strong>Bekliyor</strong> durumunda bırakıldı ve <strong>14 günlük deneme hesabı</strong> açıldı. Süper Admin panelinden onaylayarak tam lisansı aktif edebilirsiniz."
+        }</p>
 <ul style="margin-bottom: 16px;">
   <li><b>Firma Adı:</b> ${escapeHtml(name)}</li>
   <li><b>VKN / TCKN:</b> ${escapeHtml(cleanVkn)}</li>
   <li><b>E-posta:</b> ${escapeHtml(email)}</li>
   <li><b>Telefon:</b> ${escapeHtml(phone)}</li>
-  <li><b>Paket:</b> ${escapeHtml(finalPackageName)}</li>
+  <li><b>Esila Müşterisi:</b> ${isEsilaCustomer ? "Evet (Anında Aktif)" : "Hayır (14 Gün Deneme · Onay Bekliyor)"}</li>
+  <li><b>Talep Edilen Paket:</b> ${escapeHtml(finalPackageName)}</li>
+  <li><b>Geçerlilik Tarihi:</b> ${expirationDate.toLocaleDateString("tr-TR")}</li>
 </ul>`,
         true,
         undefined,
         cleanVkn,
         true
-      ).catch((mailErr) => console.warn("Superadmin instant registration alert warning:", mailErr));
+      ).catch((mailErr) => console.warn("Superadmin registration alert warning:", mailErr));
 
       return res.status(201).json({
         success: true,
-        activated: true,
+        activated: isEsilaCustomer,
+        isTrial: !isEsilaCustomer,
+        trialDays: isEsilaCustomer ? 0 : TRIAL_DAYS,
+        contractsAttached: true,
         user: {
           id: adminUserId,
           vkn: cleanVkn,
@@ -6063,7 +6137,8 @@ async function startServer() {
           vkn: cleanVkn,
           name,
           email,
-          status: "Aktif",
+          status: tenantStatus,
+          isEsilaCustomer,
           package: finalPackageName,
           expirationDate: expirationDate.toISOString(),
         },
@@ -6286,222 +6361,43 @@ async function startServer() {
     try {
       const { vkn } = req.params;
 
-      const generateCustomPdfBuffer = async (title: string, contentArray: { type: string, text: string }[]): Promise<Buffer> => {
-        const PDFDocument = (await import('pdfkit')).default;
-        
-        const replaceTR = (t: string) => t
-          .replace(/ğ/g, 'g').replace(/Ğ/g, 'G')
-          .replace(/ş/g, 's').replace(/Ş/g, 'S')
-          .replace(/ı/g, 'i').replace(/İ/g, 'I')
-          .replace(/ö/g, 'o').replace(/Ö/g, 'O')
-          .replace(/ç/g, 'c').replace(/Ç/g, 'C')
-          .replace(/ü/g, 'u').replace(/Ü/g, 'U');
-
-        return new Promise((resolve, reject) => {
-          try {
-            const doc = new PDFDocument({ margin: 50 });
-            const chunks: any[] = [];
-            
-            doc.on('data', (chunk) => chunks.push(chunk));
-            doc.on('end', () => resolve(Buffer.concat(chunks)));
-            
-            const regularFont = 'Helvetica';
-            const boldFont = 'Helvetica-Bold';
-            
-            // Header
-            doc.font(boldFont).fontSize(14).text(replaceTR("Esila Yazılım Teknolojileri Limited Şirketi"), { align: 'center' });
-            doc.font(regularFont).fontSize(10).text("www.esilaticari.com", { align: 'center' });
-            doc.moveDown(2);
-            
-            doc.font(boldFont).fontSize(18).text(replaceTR(title), { align: 'center' });
-            doc.moveDown(2);
-            
-            contentArray.forEach(item => {
-               if (item.type === 'h1') {
-                   doc.font(boldFont).fontSize(14).text(replaceTR(item.text));
-                   doc.moveDown(0.5);
-               } else if (item.type === 'h2') {
-                   doc.font(boldFont).fontSize(12).text(replaceTR(item.text), { align: 'center' });
-                   doc.moveDown(0.5);
-               } else if (item.type === 'p') {
-                   doc.font(regularFont).fontSize(11).text(replaceTR(item.text), { align: item.text.startsWith('Son Günce') || item.text.startsWith('Esila Yazılım |') ? 'right' : 'left' });
-                   doc.moveDown(0.5);
-               } else if (item.type === 'li') {
-                   doc.font(regularFont).fontSize(11).text(replaceTR(`• ${item.text}`), { indent: 20 });
-                   doc.moveDown(0.2);
-               }
-            });
-            
-            doc.end();
-          } catch(e) {
-            reject(e);
-          }
-        });
-      };
-
       const sendActivationMail = async (
         tenantEmail: string,
         tenantName: string,
         adminPassword?: string,
       ) => {
+        const isHashed = Boolean(adminPassword && String(adminPassword).startsWith("scrypt$"));
         let passInfoHTML = "";
-        if (adminPassword) {
+        if (adminPassword && !isHashed) {
           passInfoHTML = `
               <p style="margin-top: 24px; margin-bottom: 8px; font-weight: 500; color: #374151;">Aşağıdaki yönetici bilgileri ile sisteme güvenle giriş yapabilirsiniz:</p>
               <div style="background-color: #f3f4f6; border-left: 4px solid #059669; padding: 16px; margin-bottom: 24px; display: flex; flex-direction: column; gap: 12px;">
                  <div>
                     <p style="margin: 0; font-size: 13px; color: #6b7280; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Kullanıcı Adı (T.C./VKN)</p>
-                    <p style="margin: 4px 0 0 0; font-size: 18px; font-weight: 600; color: #111827;">${req.params.vkn}</p>
+                    <p style="margin: 4px 0 0 0; font-size: 18px; font-weight: 600; color: #111827;">${escapeHtml(req.params.vkn)}</p>
                  </div>
                  <div>
                     <p style="margin: 0; font-size: 13px; color: #6b7280; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Şifre</p>
-                    <p style="margin: 4px 0 0 0; font-size: 18px; font-family: monospace; font-weight: 700; color: #111827;">${adminPassword}</p>
+                    <p style="margin: 4px 0 0 0; font-size: 18px; font-family: monospace; font-weight: 700; color: #111827;">${escapeHtml(adminPassword)}</p>
                  </div>
               </div>
             `;
         } else {
           passInfoHTML =
-            '<p style="margin-top: 24px; margin-bottom: 24px;">Sisteme giriş yapabilirsiniz.</p>';
+            `<p style="margin-top: 24px; margin-bottom: 24px;">Kullanıcı adınız (<strong>${escapeHtml(req.params.vkn)}</strong>) ve kayıt sırasında iletilen şifreniz ile sisteme giriş yapabilirsiniz.</p>`;
         }
 
         if (tenantEmail) {
-          const gizlilikText = [
-              {type: 'h2', text: 'Esila Ticari ERP Platformu – Veri Gizliliği Taahhütlerimiz'},
-              {type: 'p', text: 'Son Güncelleme: 14 Haziran 2026'},
-              {type: 'h1', text: '1. GİRİŞ'},
-              {type: 'p', text: 'Esila Yazılım olarak, kullanıcılarımızın gizliliğine saygı duymakta ve kişisel verilerinin korunmasını öncelikli bir görev olarak kabul etmekteyiz. Bu Gizlilik Politikası, www.esilaticari.com adresi ve Esila Ticari platformu üzerinden toplanan verilerin nasıl işlendiğini açıklamaktadır.'},
-              {type: 'h1', text: '2. TOPLANAN VERİLER'},
-              {type: 'h2', text: '2.1 Doğrudan Sağlanan Veriler'},
-              {type: 'li', text: 'Kayıt sırasında girilen ad, soyad, e-posta, telefon ve şirket bilgileri'},
-              {type: 'li', text: 'Abonelik ve fatura bilgileri'},
-              {type: 'li', text: 'Platformdaki işlem ve içerik verileri'},
-              {type: 'li', text: 'Destek talepleri ve iletişim içerikleri'},
-              {type: 'h2', text: '2.2 Otomatik Toplanan Veriler'},
-              {type: 'li', text: 'IP adresi ve konum bilgisi (şehir düzeyinde)'},
-              {type: 'li', text: 'Tarayıcı türü, işletim sistemi, cihaz bilgisi'},
-              {type: 'li', text: 'Kullanılan özellikler, sayfa görüntüleme geçmişi, oturum süresi'},
-              {type: 'li', text: 'Çerezler ve benzeri izleme teknolojileri aracılığıyla elde edilen veriler'},
-              {type: 'h2', text: '2.3 Üçüncü Taraf Kaynaklardan Alınan Veriler'},
-              {type: 'li', text: 'Entegrasyon sağlanan bankalar veya ödeme sistemlerinden alınan veriler'},
-              {type: 'li', text: 'GİB (Gelir İdaresi Başkanlığı) entegrasyonu kapsamındaki veriler'},
-              {type: 'h1', text: '3. VERİLERİN KULLANIM AMACI'},
-              {type: 'li', text: 'Yazılım hizmetinin sağlanması, bakımı ve iyileştirilmesi'},
-              {type: 'li', text: 'Kullanıcı kimlik doğrulaması ve hesap güvenliği'},
-              {type: 'li', text: 'Müşteri hizmetleri ve teknik destek'},
-              {type: 'li', text: 'Ödeme ve abonelik yönetimi'},
-              {type: 'li', text: 'Yasal yükümlülüklerin yerine getirilmesi'},
-              {type: 'li', text: 'Hizmet bildirimleri ve sistem güncellemeleri'},
-              {type: 'li', text: 'Kullanıcı deneyiminin kişiselleştirilmesi (rıza alındığı hallerde)'},
-              {type: 'li', text: 'Güvenlik izleme ve dolandırıcılık tespiti'},
-              {type: 'h1', text: '4. ÇEREZLER VE İZLEME TEKNOLOJİLERİ'},
-              {type: 'h2', text: '4.1 Zorunlu Çerezler'},
-              {type: 'p', text: 'Platformun çalışması için gerekli olan çerezlerdir. Bu çerezler devre dışı bırakılamaz.'},
-              {type: 'h2', text: '4.2 Analitik Çerezler'},
-              {type: 'p', text: 'Platformun nasıl kullanıldığını anlamamıza yardımcı olan anonim istatistik toplayan çerezlerdir. Kullanıcı tercihine göre devre dışı bırakılabilir.'},
-              {type: 'h2', text: '4.3 Fonksiyonel Çerezler'},
-              {type: 'p', text: 'Dil tercihi, oturum bilgileri gibi kullanıcı tercihlerini hatırlayan çerezlerdir. Çerez tercihlerinizi tarayıcı ayarlarınızdan veya platform ayarlar menüsünden yönetebilirsiniz.'},
-              {type: 'h1', text: '5. VERİ GÜVENLİĞİ'},
-              {type: 'p', text: 'Kişisel verilerinizi korumak için aşağıdaki teknik ve idari önlemleri uyguluyoruz:'},
-              {type: 'li', text: '256-bit SSL/TLS şifreleme ile veri iletimi'},
-              {type: 'li', text: 'Veritabanı şifreleme ve erişim kontrolleri'},
-              {type: 'li', text: 'Düzenli güvenlik testleri ve zafiyet taramaları'},
-              {type: 'li', text: 'Çalışanlar için gizlilik eğitimi ve erişim sınırlandırması'},
-              {type: 'li', text: 'Güvenlik ihlali müdahale planı'},
-              {type: 'li', text: 'Düzenli yedekleme ve felaket kurtarma prosedürleri'},
-              {type: 'h1', text: '6. ÜÇÜNCÜ TARAF HİZMETLER VE BAĞLANTILAR'},
-              {type: 'p', text: 'Platformumuz bazı üçüncü taraf hizmetlerle entegre çalışabilir. Bu hizmetlerin kendi gizlilik politikaları mevcuttur:'},
-              {type: 'li', text: 'Bulut altyapı sağlayıcıları (sunucu ve depolama hizmetleri)'},
-              {type: 'li', text: 'Ödeme altyapısı (güvenli ödeme işleme)'},
-              {type: 'li', text: 'E-fatura entegrasyon sağlayıcıları'},
-              {type: 'li', text: 'Analitik araçlar'},
-              {type: 'p', text: 'Bu üçüncü taraflara yalnızca hizmetin sağlanması için gerekli minimum düzeyde veri aktarılmaktadır.'},
-              {type: 'h1', text: '7. VERİ SAKLAMA VE SİLME'},
-              {type: 'p', text: 'Kişisel verileriniz, hizmet ilişkisinin sona ermesinin ardından yasal zorunluluklar çerçevesinde belirli süreler saklanır. Hesabınızı silmeniz durumunda:'},
-              {type: 'li', text: 'Aktif hizmet verileri 30 gün içinde silinir'},
-              {type: 'li', text: 'Yedek sistemlerden tam silme 90 güne kadar sürebilir'},
-              {type: 'li', text: 'Yasal zorunluluk gerektiren veriler ilgili mevzuat süreleri boyunca tutulur'},
-              {type: 'h1', text: '8. ÇOCUKLARIN GİZLİLİĞİ'},
-              {type: 'p', text: 'Esila Ticari platformu yalnızca ticari kullanıcılara yöneliktir. 18 yaşın altındaki kişilere hizmet sunulmamaktadır. 18 yaşın altındaki bir kişiye ait veri işlediğimizi fark ettiğimizde ilgili veriler derhal silinir.'},
-              {type: 'h1', text: '9. POLİTİKA DEĞİŞİKLİKLERİ'},
-              {type: 'p', text: 'Bu Gizlilik Politikası zaman zaman güncellenebilir. Önemli değişiklikler e-posta veya platform bildirimi aracılığıyla kullanıcılara duyurulur. Güncel politikaya her zaman web sitemizden ulaşabilirsiniz.'},
-              {type: 'h1', text: '10. İLETİŞİM'},
-              {type: 'p', text: 'Gizlilik konusundaki soru ve talepleriniz için:'},
-              {type: 'li', text: 'E-posta: bilgi@esilaticari.com'},
-              {type: 'li', text: 'Adres: Yenişehir Mh. Kardeşler Cd. Cumhuriyet Teknokent No:7/2 Ofis 201 Sivas, Türkiye'},
-              {type: 'p', text: 'Esila Yazılım | 14 Haziran 2026'}
-          ];
-
-          const kosullarText = [
-              {type: 'h2', text: 'Esila Ticari ERP Platformu'},
-              {type: 'p', text: 'Son Güncelleme: 14 Haziran 2026'},
-              {type: 'h1', text: '1. TARAFLAR VE KAPSAM'},
-              {type: 'p', text: 'Bu Kullanım Koşulları ve Hizmet Sözleşmesi ("Sözleşme"), Esila Yazılım ("Esila") ile platforma kaydolan veya hizmetleri kullanan bireysel ya da kurumsal kullanıcı ("Kullanıcı") arasında akdedilmektedir.'},
-              {type: 'p', text: 'Platformu kullanmaya başlamakla bu Sözleşme\'nin tüm hükümlerini okuduğunuzu, anladığınızı ve kabul ettiğinizi beyan edersiniz.'},
-              {type: 'h1', text: '2. HİZMETLERİN TANIMI'},
-              {type: 'p', text: 'Esila Ticari, aşağıdaki hizmetleri içeren bulut tabanlı bir ERP platformudur:'},
-              {type: 'li', text: 'E-Fatura, E-Arşiv, E-İrsaliye düzenleme ve yönetimi'},
-              {type: 'li', text: 'Hızlı satış / POS işlemleri'},
-              {type: 'li', text: 'Cari hesap ve stok yönetimi'},
-              {type: 'li', text: 'Depo ve kasa takibi'},
-              {type: 'li', text: 'Personel yönetimi'},
-              {type: 'li', text: 'Sipariş ve teklif yönetimi'},
-              {type: 'li', text: 'Mutabakat ve arıza formu takibi'},
-              {type: 'li', text: 'Raporlama ve analiz araçları'},
-              {type: 'h1', text: '3. HESAP OLUŞTURMA VE GÜVENLİK'},
-              {type: 'p', text: '3.1 Platforma erişim için gerçek ve doğru bilgilerle kayıt yaptırmanız zorunludur.'},
-              {type: 'p', text: '3.2 Hesap güvenliğinden kullanıcı sorumludur. Şifrenizin gizliliğini korumak ve yetkisiz kullanımı derhal bildirmek sizin yükümlülüğünüzdür.'},
-              {type: 'p', text: '3.3 Hesabınızın yetkisiz kullanımından doğabilecek zararlardan Esila sorumlu tutulamaz.'},
-              {type: 'p', text: '3.4 Bir kurumsal hesap altında birden fazla kullanıcı tanımlanabilir; yönetici kullanıcı tüm alt kullanıcıların eylemlerinden sorumludur.'},
-              {type: 'h1', text: '4. KULLANIM KURALLARI'},
-              {type: 'p', text: 'Aşağıdaki eylemler kesinlikle yasaktır:'},
-              {type: 'li', text: 'Platformu yasa dışı amaçlarla kullanmak'},
-              {type: 'li', text: 'Üçüncü şahısların verilerine yetkisiz erişim sağlamaya çalışmak'},
-              {type: 'li', text: 'Platformun altyapısına zarar verebilecek kötü amaçlı yazılım yüklemek veya yaymak'},
-              {type: 'li', text: 'Platformu tersine mühendislik, kaynak kodu çıkarma veya izinsiz kopyalama amacıyla kullanmak'},
-              {type: 'li', text: 'Başka kullanıcıların hesaplarına erişmeye çalışmak'},
-              {type: 'li', text: 'Platformu spam, dolandırıcılık veya yanıltıcı içerik için kullanmak'},
-              {type: 'li', text: 'Esila\'nın önceden yazılı onayı olmaksızın API\'ye otomatik erişim sağlamak'},
-              {type: 'h1', text: '5. FİKRİ MÜLKİYET'},
-              {type: 'p', text: 'Platform, yazılım, logo, tasarım, içerik ve belgeler dahil tüm materyaller Esila\'ya aittir ve Türk Fikir ve Sanat Eserleri Kanunu ile uluslararası telif hukuku kapsamında korunmaktadır.'},
-              {type: 'p', text: 'Kullanıcıya tanınan lisans; kişisel ve ticari kullanım için, münhasır olmayan, devredilemez ve sınırlı bir kullanım hakkıdır.'},
-              {type: 'h1', text: '6. KULLANICININ VERİ SAHİPLİĞİ'},
-              {type: 'p', text: 'Kullanıcı, platforma yüklediği tüm verilerin münhasır sahibidir. Esila, bu verileri yalnızca hizmetin sağlanması amacıyla kullanır; üçüncü taraflarla paylaşmaz.'},
-              {type: 'p', text: 'Abonelik sona erdiğinde, kullanıcı verilerini dışa aktarma hakkına sahiptir. Veriler, hesap kapandıktan 30 gün sonra sistemden silinir.'},
-              {type: 'h1', text: '7. ÖDEME VE ABONELIK'},
-              {type: 'p', text: '7.1 Ücretlendirme modelleri: Aylık veya yıllık abonelik planları mevcuttur.'},
-              {type: 'p', text: '7.2 Ödeme zamanında yapılmadığı takdirde hizmet askıya alınabilir.'},
-              {type: 'p', text: '7.3 Yıllık planlarda, iptaller bir sonraki yenileme tarihinden önce yapılmalıdır; kalan süre için iade yapılmaz.'},
-              {type: 'p', text: '7.4 Esila, fiyatları önceden 30 gün bildirimde bulunarak değiştirme hakkını saklı tutar.'},
-              {type: 'h1', text: '8. HİZMET KESİNTİLERİ VE SORUMLULUK SINIRI'},
-              {type: 'p', text: '8.1 Esila, %99,5 hizmet erişilebilirliğini hedeflemekle birlikte planlı bakımlar ve teknik nedenlerle hizmet kesintileri yaşanabilir.'},
-              {type: 'p', text: '8.2 Esila\'nın sorumluluğu, herhangi bir takvim yılı içinde kullanıcının ödediği abonelik bedeliyle sınırlıdır.'},
-              {type: 'p', text: '8.3 Esila; dolaylı, özel, arızi, cezai veya sonuçsal zararlardan sorumlu tutulamaz.'},
-              {type: 'h1', text: '9. SÖZLEŞMENİN FESHİ'},
-              {type: 'p', text: 'Her iki taraf da Sözleşme\'yi 30 günlük yazılı bildirimle feshedebilir. Kullanım Koşulları\'na aykırı davranış hâlinde Esila, hesabı derhal askıya alma veya kapatma hakkına sahiptir.'},
-              {type: 'h1', text: '10. GİZLİLİK'},
-              {type: 'p', text: 'Kişisel verilerin işlenmesi, ayrı bir "Gizlilik Politikası" ve "KVKK Aydınlatma Metni" ile düzenlenmiştir. Bu belgeler Sözleşme\'nin ayrılmaz bir parçasını oluşturur.'},
-              {type: 'h1', text: '11. UYGULANACAK HUKUK VE YETKİLİ MAHKEME'},
-              {type: 'p', text: 'Bu Sözleşme, Türkiye Cumhuriyeti hukukuna tabi olup Türk hukukunun emredici hükümleri saklıdır.'},
-              {type: 'p', text: 'Uyuşmazlıkların çözümünde Sivas Mahkemeleri ve İcra Daireleri yetkilidir.'},
-              {type: 'h1', text: '12. DEĞİŞİKLİKLER'},
-              {type: 'p', text: 'Esila, bu Sözleşme\'yi dilediği zaman güncelleme hakkını saklı tutar. Önemli değişiklikler, e-posta veya platform bildirimi ile en az 15 gün önceden duyurulur. Değişiklik sonrası platformu kullanmaya devam etmeniz kabul anlamına gelir.'},
-              {type: 'h1', text: '13. İLETİŞİM'},
-              {type: 'p', text: 'Sözleşme veya hizmetlerimize ilişkin sorularınız için:'},
-              {type: 'li', text: 'E-posta: bilgi@esilaticari.com'},
-              {type: 'li', text: 'Adres: Yenişehir Mh. Kardeşler Cd. Cumhuriyet Teknokent No:7/2 Ofis 201 Sivas'},
-              {type: 'li', text: 'Web: www.esilaticari.com'},
-              {type: 'p', text: 'Esila Yazılım | 14 Haziran 2026'}
-          ];
-
-          const termsPdf = await generateCustomPdfBuffer("KULLANIM KOŞULLARI VE HİZMET SÖZLEŞMESİ", kosullarText);
-          const privacyPdf = await generateCustomPdfBuffer("GİZLİLİK POLİTİKASI", gizlilikText);
-          
-          console.log("[EMAIL] Attaching PDFs! Terms PDF size:", termsPdf.length, "Privacy PDF size:", privacyPdf.length);
+          const contractAttachments = await generateRegistrationContractAttachments({
+            companyName: tenantName,
+            vkn: String(req.params.vkn || ""),
+            email: tenantEmail,
+          });
 
           await sendMail(
             tenantEmail,
             "Hesabınız Aktive Edildi - Esila Ticari",
-            `<h2 style="color: #111827; font-size: 20px; font-weight: 600; margin-top: 0; margin-bottom: 16px;">Tebrikler Sayın ${tenantName},</h2>
+            `<h2 style="color: #111827; font-size: 20px; font-weight: 600; margin-top: 0; margin-bottom: 16px;">Tebrikler Sayın ${escapeHtml(tenantName)},</h2>
               <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; padding: 16px; border-radius: 8px; margin-bottom: 16px;">
                 <p style="color: #166534; font-weight: 500; margin: 0;">Esila Ticari üyeliğiniz yönetimimiz tarafından incelenmiş ve <b>başarıyla onaylanarak aktive edilmiştir.</b></p>
               </div>
@@ -6509,18 +6405,7 @@ async function startServer() {
               ${passInfoHTML}
               <p style="color: #6b7280; font-size: 14px;">Güvenliğiniz için ilk girişten sonra şifrenizi sağ üst köşedeki profil veya ayarlar menüsünden değiştirmenizi öneririz.</p>`,
             true,
-            [
-              {
-                filename: "Esila_Ticari_Kullanim_Kosullari.pdf",
-                content: termsPdf,
-                contentType: "application/pdf",
-              },
-              {
-                filename: "Esila_Ticari_Gizlilik_Politikasi.pdf",
-                content: privacyPdf,
-                contentType: "application/pdf",
-              },
-            ],
+            contractAttachments,
             req.params.vkn
           );
         }
@@ -6528,7 +6413,7 @@ async function startServer() {
 
       const logActivation = async (tenantEmail: string, tenantName: string, action: string, status: string, details: string) => {
         try {
-          if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql")) {
+          if (!isMysqlConnected()) {
             insertFallbackRow("activation_logs", { id: Date.now().toString() + Math.random().toString(36).substring(7), vkn, tenantName, action, status, details, date: new Date().toISOString() });
           } else {
             const pool = getPool();
@@ -6537,10 +6422,15 @@ async function startServer() {
         } catch(e) {}
       };
 
-      if (
-        !process.env.DATABASE_URL ||
-        !process.env.DATABASE_URL.startsWith("mysql")
-      ) {
+      const resolveApprovalDurationMonths = async (pkgName: string): Promise<number> => {
+        const matched = await findPackageByNameOrCode(String(pkgName || ""));
+        if (matched) return Math.max(1, Math.min(1200, matched.durationMonths));
+        if (pkgName === "Aylık") return 1;
+        if (pkgName === "Sınırsız") return 1200;
+        return 12;
+      };
+
+      if (!isMysqlConnected()) {
         const fallbacks = getFallbackTable("tenants");
         const t = fallbacks.find((x: any) => x.vkn === vkn);
         if (t) {
@@ -6554,10 +6444,14 @@ async function startServer() {
           } catch(e: any) {
              await logActivation(t.email, t.name, "Aktivasyon", "Başarısız", e.message || String(e));
           }
+          const months = await resolveApprovalDurationMonths(t.package);
+          const nextExp = new Date();
+          nextExp.setMonth(nextExp.getMonth() + months);
+          updateFallbackRow("tenants", vkn, vkn, {
+            status: "Aktif",
+            expirationDate: nextExp.toISOString(),
+          });
         }
-
-        updateFallbackRow("tenants", vkn, vkn, { status: "Aktif" }); // Note: wait, id of tenant is its vkn... fallbackDb searches by id? The tenant has vkn as primary key!
-        // I'll manually modify tenants lookup below.
         return res.json({ success: true });
       }
 
@@ -6565,7 +6459,9 @@ async function startServer() {
       const [rows] = await pool.query("SELECT * FROM tenants WHERE vkn = ?", [
         vkn,
       ]);
+      let approvalMonths = 12;
       if (rows && (rows as any[]).length > 0) {
+        approvalMonths = await resolveApprovalDurationMonths(rows[0].package);
         const [uRows] = await pool.query(
           "SELECT passwordHash FROM users WHERE vkn = ? AND role = 'Admin'",
           [vkn],
@@ -6580,9 +6476,10 @@ async function startServer() {
         }
       }
 
-      await pool.query("UPDATE tenants SET status = 'Aktif' WHERE vkn = ?", [
-        vkn,
-      ]);
+      await pool.query(
+        "UPDATE tenants SET status = 'Aktif', expirationDate = DATE_ADD(NOW(), INTERVAL ? MONTH) WHERE vkn = ?",
+        [approvalMonths, vkn]
+      );
       res.json({ success: true });
     } catch (e) {
       res.status(500).json({ error: String(e) });

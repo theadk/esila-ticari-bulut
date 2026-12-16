@@ -205,7 +205,7 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
               <Receipt size={13} />
               {MODULE_LABELS[payment.module] || 'Online Ödeme'}
             </span>
-            {payment.testMode && (
+            {Boolean(payment.testMode) && (
               <span className="block text-[11px] text-amber-600 font-medium mt-1">Test Modu Aktif</span>
             )}
           </div>

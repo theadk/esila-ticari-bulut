@@ -1426,7 +1426,7 @@ export const SuperAdminDashboard: React.FC<{
                             <div className="min-w-0">
                               <div className="font-semibold text-slate-900">
                                 {t.name}
-                                {t.isEsilaCustomer && (
+                                {Boolean(t.isEsilaCustomer) && (
                                   <span className="ml-2 text-[11px] font-medium text-emerald-700">· Esila Müşteri</span>
                                 )}
                               </div>
@@ -1515,15 +1515,15 @@ export const SuperAdminDashboard: React.FC<{
                               <div className="flex justify-between text-[11px]">
                                 <span>SMS</span>
                                 <span className="font-semibold text-slate-800">
-                                  {t.smsCount || 0}/{t.smsLimit && t.smsLimit > 0 ? t.smsLimit : '∞'}
+                                  {t.smsCount || 0}/{Number(t.smsLimit) > 0 ? t.smsLimit : '∞'}
                                 </span>
                               </div>
-                              {t.smsLimit && t.smsLimit > 0 ? (
+                              {Number(t.smsLimit) > 0 ? (
                                 <div className="h-1 bg-slate-100 rounded-full overflow-hidden mt-0.5">
                                   <div
                                     className="h-full bg-emerald-600 rounded-full"
                                     style={{
-                                      width: `${Math.min(100, Math.round(((t.smsCount || 0) / t.smsLimit) * 100))}%`,
+                                      width: `${Math.min(100, Math.round(((t.smsCount || 0) / Number(t.smsLimit)) * 100))}%`,
                                     }}
                                   />
                                 </div>
@@ -1533,10 +1533,10 @@ export const SuperAdminDashboard: React.FC<{
                               <div className="flex justify-between text-[11px]">
                                 <span>Mail</span>
                                 <span className="font-semibold text-slate-800">
-                                  {t.emailCount || 0}/{t.emailLimit && t.emailLimit > 0 ? t.emailLimit : '∞'}
+                                  {t.emailCount || 0}/{Number(t.emailLimit) > 0 ? t.emailLimit : '∞'}
                                 </span>
                               </div>
-                              {t.emailLimit && t.emailLimit > 0 ? (
+                              {Number(t.emailLimit) > 0 ? (
                                 <div className="h-1 bg-slate-100 rounded-full overflow-hidden mt-0.5">
                                   <div
                                     className="h-full bg-blue-600 rounded-full"

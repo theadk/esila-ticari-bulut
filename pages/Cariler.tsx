@@ -1965,7 +1965,7 @@ export const Cariler: React.FC = () => {
                         <span className={`font-semibold ${customer.balance > 0 ? 'text-emerald-600' : customer.balance < 0 ? 'text-red-600' : 'text-gray-500'}`}>
                           {Number(customer.balance).toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
                         </span>
-                        {customer.riskLimit && customer.balance > customer.riskLimit && (
+                        {Number(customer.riskLimit) > 0 && Number(customer.balance) > Number(customer.riskLimit) && (
                            <span className="text-[10px] bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-medium whitespace-nowrap">
                              Risk Limiti Aşıldı
                            </span>

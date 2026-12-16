@@ -295,12 +295,17 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen bg-gray-50 overflow-hidden print:block">
+    <div className="flex h-screen supports-[height:100dvh]:h-[100dvh] bg-gray-50 overflow-hidden print:block">
       <Toaster position="top-right" />
       <ToastSpeaker />
       {/* Sidebar - Hidden on print */}
-      <div className={`fixed inset-y-0 left-0 z-50 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition duration-200 ease-in-out print:hidden`}>
-        <Sidebar activePage={activePage} setActivePage={(page) => { setActivePage(page); setIsMobileMenuOpen(false); }} tenantInfo={tenantInfo} />
+      <div className={`fixed inset-y-0 left-0 z-50 h-full max-h-[100dvh] transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition duration-200 ease-in-out print:hidden`}>
+        <Sidebar
+          activePage={activePage}
+          setActivePage={(page) => { setActivePage(page); setIsMobileMenuOpen(false); }}
+          tenantInfo={tenantInfo}
+          onCloseMobile={() => setIsMobileMenuOpen(false)}
+        />
       </div>
 
       {/* Mobile overlay */}

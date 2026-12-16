@@ -409,7 +409,7 @@ Sipariş No: #${order.id.substring(0,8).toUpperCase()}`,
                     <td className="px-6 py-4">
                        <div className={`font-medium ${note.isCompleted ? 'line-through text-gray-500' : 'text-gray-900'}`}>
                           {note.title}
-                          {note.amount && (
+                          {Number(note.amount) > 0 && (
                              <span className="ml-2 font-bold text-sm bg-gray-100 text-gray-700 px-2.5 py-0.5 rounded-full border border-gray-200">
                                 {(note.amount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL
                              </span>

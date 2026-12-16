@@ -275,8 +275,12 @@ export const Urunler: React.FC = () => {
   const loadData = async () => {
     try {
       const [prds, whs, cats, brs] = await Promise.all([api.getProducts(), api.getWarehouses(), api.getCategories(), api.getBrands()]);
-      setProducts(prds);
-      store.hydrateProducts(prds);
+      const normalizedPrds = (prds || []).map((p: any) => ({
+        ...p,
+        showInQuickSale: Boolean(p.showInQuickSale),
+      }));
+      setProducts(normalizedPrds);
+      store.hydrateProducts(normalizedPrds);
       setWarehouses(whs);
       store.hydrateWarehouses(whs);
       setCategories(cats);
@@ -1413,7 +1417,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                       <div>
                         <div className="font-semibold text-gray-800 flex items-center gap-2">
                           {product.name}
-                          {product.showInQuickSale && <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] rounded-full" title="Hızlı Satışta Listeleniyor">Hızlı</span>}
+                          {Boolean(product.showInQuickSale) && <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] rounded-full" title="Hızlı Satışta Listeleniyor">Hızlı</span>}
                         </div>
                         <div className="text-xs text-gray-500">{product.code}</div>
                       </div>
@@ -1458,7 +1462,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                   <td className="px-6 py-4 font-medium text-gray-800">
                     <div className="flex flex-col gap-1">
                       <span>{Number(product.price).toLocaleString('tr-TR', { style: 'currency', currency: product.currency || 'TRY' })}</span>
-                      {product.supplierPrice && (
+                      {Number(product.supplierPrice) > 0 && (
                         <span className="text-xs text-blue-600 font-medium" title="Tedarikçi Satış Fiyatı">
                           Ted: {Number(product.supplierPrice).toLocaleString('tr-TR', { style: 'currency', currency: product.currency || 'TRY' })}
                         </span>
@@ -1565,7 +1569,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                 <div>
                    <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
                      {selectedProduct.name}
-                     {selectedProduct.showInQuickSale && <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-xs rounded-full" title="Hızlı Satışta Listeleniyor">Hızlı</span>}
+                     {Boolean(selectedProduct.showInQuickSale) && <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-xs rounded-full" title="Hızlı Satışta Listeleniyor">Hızlı</span>}
                    </h2>
                    <p className="text-gray-500">{selectedProduct.code}</p>
                 </div>
@@ -1634,13 +1638,13 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                     <span className="block text-gray-500 mb-1">Satış Fiyatı</span>
                     <span className="font-bold text-emerald-600 text-lg">{Number(selectedProduct.price).toLocaleString('tr-TR', { style: 'currency', currency: selectedProduct.currency || 'TRY' })}</span>
                  </div>
-                 {selectedProduct.supplierPrice && (
+                 {Number(selectedProduct.supplierPrice) > 0 && (
                    <div>
                       <span className="block text-gray-500 mb-1">Tedarikçi Satış Fiyatı</span>
                       <span className="font-bold text-blue-600 text-lg">{Number(selectedProduct.supplierPrice).toLocaleString('tr-TR', { style: 'currency', currency: selectedProduct.currency || 'TRY' })}</span>
                    </div>
                  )}
-                 {selectedProduct.taxRate && (
+                 {Number(selectedProduct.taxRate) > 0 && (
                    <div>
                       <span className="block text-gray-500 mb-1">KDV Oranı</span>
                       <span className="font-medium text-gray-800">%{selectedProduct.taxRate}</span>

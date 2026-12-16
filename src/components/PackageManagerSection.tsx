@@ -572,7 +572,7 @@ export const PackageManagerSection: React.FC<PackageManagerSectionProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-base font-bold text-slate-900 truncate">{pkg.name}</h3>
-                        {pkg.isFeatured && (
+                        {Boolean(pkg.isFeatured) && (
                           <Star size={14} className="text-emerald-700 fill-emerald-700 shrink-0" />
                         )}
                       </div>
@@ -1014,7 +1014,7 @@ export const PackageManagerSection: React.FC<PackageManagerSectionProps> = ({
                             <h4 className="text-base font-bold text-slate-900">
                               {form.name.trim() || 'Yeni Lisans Paketi'}
                             </h4>
-                            {form.isFeatured && (
+                            {Boolean(form.isFeatured) && (
                               <Star size={14} className="text-emerald-700 fill-emerald-700 shrink-0" />
                             )}
                           </div>

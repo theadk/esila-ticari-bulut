@@ -473,7 +473,7 @@ export function buildVerificationCodeEmailHtml(companyName: string, code: string
       Sayın ${safeName},
     </h2>
     <p style="margin-top: 0; margin-bottom: 18px; color: #334155; font-size: 14px;">
-      Esila Ticari firma kaydınızı tamamlamak ve hesabınızı <strong>anında aktif etmek</strong> için aşağıdaki 6 haneli doğrulama kodunu kayıt ekranına giriniz:
+      Esila Ticari firma kaydınızı tamamlamak için aşağıdaki 6 haneli doğrulama kodunu kayıt ekranına giriniz:
     </p>
     <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 22px 16px; text-align: center; margin-bottom: 20px;">
       <div style="font-size: 12px; color: #047857; font-weight: 600; letter-spacing: 0.08em; margin-bottom: 8px;">
@@ -498,30 +498,63 @@ export function buildInstantActivationEmailHtml(params: {
   email: string;
   plainPassword: string;
   packageName: string;
+  isEsilaCustomer?: boolean;
+  trialDays?: number;
+  expirationDate?: string;
 }): string {
   const safeName = escapeEmailHtml(params.companyName);
   const safeVkn = escapeEmailHtml(params.vkn);
   const safeEmail = escapeEmailHtml(params.email);
   const safePass = escapeEmailHtml(params.plainPassword);
   const safePkg = escapeEmailHtml(params.packageName || "Aylık");
+  const isEsila = Boolean(params.isEsilaCustomer);
+  const trialDays = params.trialDays || 14;
+  const formattedExp = params.expirationDate
+    ? escapeEmailHtml(
+        new Date(params.expirationDate).toLocaleDateString("tr-TR", {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+        })
+      )
+    : "";
+
+  const statusLabel = isEsila
+    ? "Aktif (Esila Müşterisi)"
+    : `Onay Bekliyor — ${trialDays} Günlük Deneme Hesabı`;
+  const statusColor = isEsila ? "#059669" : "#d97706";
+
+  const introHtml = isEsila
+    ? `E-posta doğrulamanız başarıyla tamamlandı ve <strong>Esila Ticari</strong> hesabınız <strong>anında aktif edildi</strong>.`
+    : `E-posta doğrulamanız başarıyla tamamlandı. Tam hesap aktivasyonunuz yönetici onayına alınmıştır; bu süre zarfında sistemi kesintisiz deneyebilmeniz için <strong>${trialDays} günlük deneme hesabınız</strong> açılmıştır${
+        formattedExp ? ` (Geçerlilik: <strong>${formattedExp}</strong>)` : ""
+      }.`;
 
   return `
     <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0; margin-bottom: 12px;">
       Hoş Geldiniz, ${safeName}!
     </h2>
     <p style="margin-top: 0; margin-bottom: 16px; color: #334155; font-size: 14px;">
-      E-posta doğrulamanız başarıyla tamamlandı ve <strong>Esila Ticari</strong> hesabınız <strong>anında aktif edildi</strong>.
+      ${introHtml}
     </p>
     <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin-bottom: 20px;">
       <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
         <tr>
           <td style="padding: 6px 0; color: #64748b; width: 42%;">Hesap Durumu</td>
-          <td style="padding: 6px 0; color: #059669; font-weight: 700;">Aktif</td>
+          <td style="padding: 6px 0; color: ${statusColor}; font-weight: 700;">${statusLabel}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; color: #64748b;">Seçilen Paket</td>
           <td style="padding: 6px 0; color: #0f172a; font-weight: 600;">${safePkg}</td>
         </tr>
+        ${
+          formattedExp
+            ? `<tr>
+          <td style="padding: 6px 0; color: #64748b;">${isEsila ? "Lisans Bitiş Tarihi" : "Deneme Bitiş Tarihi"}</td>
+          <td style="padding: 6px 0; color: #0f172a; font-weight: 600;">${formattedExp}</td>
+        </tr>`
+            : ""
+        }
         <tr>
           <td style="padding: 6px 0; color: #64748b;">Kullanıcı Adı (VKN / TCKN)</td>
           <td style="padding: 6px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${safeVkn}</td>
@@ -535,6 +568,9 @@ export function buildInstantActivationEmailHtml(params: {
           <td style="padding: 6px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${safePass}</td>
         </tr>
       </table>
+    </div>
+    <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; font-size: 13px; color: #065f46;">
+      <strong>Ekli Sözleşmeler:</strong> <em>Kullanım Koşulları ve Hizmet Sözleşmesi</em> ile <em>Gizlilik Politikası</em> PDF belgeleri bu e-postanın ekinde tarafınıza iletilmiştir.
     </div>
     <p style="margin: 0; color: #475569; font-size: 13px;">
       Giriş yaptıktan sonra Ayarlar &gt; Kullanıcılar bölümünden şifrenizi dilediğiniz zaman değiştirebilirsiniz.

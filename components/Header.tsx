@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Bell, Search, User, LogOut, Settings as SettingsIcon, Package, ShoppingCart, Users, Menu, LifeBuoy, X, Maximize, Minimize, Command, ChevronRight } from 'lucide-react';
 import { useAppStore } from '../lib/store';
+import { hasPermission } from '../lib/permissions';
 import { toast } from 'react-hot-toast';
 
 const PAGE_TITLES: Record<string, string> = {
@@ -251,6 +252,12 @@ export const Header: React.FC<HeaderProps> = ({
   const currentPageTitle = PAGE_TITLES[activePage] || 'Yönetim Paneli';
   const displayUserName = currentUser?.name || store.settings?.companyName || 'Yönetici';
   const displayUserEmail = currentUser?.email || store.settings?.email || '';
+  const normalizedRole = String(currentUser?.role || '').toLowerCase();
+  const canViewSettings =
+    normalizedRole === 'admin' ||
+    normalizedRole === 'superadmin' ||
+    !currentUser?.permissions ||
+    hasPermission(currentUser, 'ayarlar', 'view');
 
   return (
     <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-4 md:px-8 print:hidden relative z-30 gap-4">
@@ -371,7 +378,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
       
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-2 sm:gap-4 shrink-0">
          {/* Fullscreen Toggle */}
          <button 
            onClick={toggleFullscreen}
@@ -380,6 +387,23 @@ export const Header: React.FC<HeaderProps> = ({
          >
            {isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
          </button>
+
+         {/* Mobile Quick Settings Button */}
+         {canViewSettings && (
+           <button
+             type="button"
+             onClick={() => setActivePage('ayarlar')}
+             className={`md:hidden p-2 rounded-lg transition-colors flex items-center justify-center ${
+               activePage === 'ayarlar'
+                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                 : 'text-slate-600 hover:bg-slate-100'
+             }`}
+             title="Ayarlar"
+             aria-label="Ayarlar"
+           >
+             <SettingsIcon size={20} />
+           </button>
+         )}
 
          {/* Notifications */}
          <div className="relative" ref={notifRef}>

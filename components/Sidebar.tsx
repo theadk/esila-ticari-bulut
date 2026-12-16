@@ -26,6 +26,7 @@ import {
   ChevronDown,
   ChevronRight,
   BarChart3,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
@@ -35,6 +36,7 @@ interface SidebarProps {
   activePage: string;
   setActivePage: (page: string) => void;
   tenantInfo?: any;
+  onCloseMobile?: () => void;
 }
 
 interface MenuItem {
@@ -56,7 +58,7 @@ const GROUP_LABELS: Record<MenuItem['group'], string> = {
 
 const GROUP_ORDER: MenuItem['group'][] = ['genel', 'ticaret', 'finans', 'stok', 'musteri', 'yonetim'];
 
-export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, tenantInfo }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, tenantInfo, onCloseMobile }) => {
   const store = useAppStore();
   const currentUser =
     store.users.find((u) => String(u.id) === String(localStorage.getItem('esila_user_id'))) ||
@@ -184,28 +186,40 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
   const companyDisplay = store.settings?.companyName || 'Esila Ticari';
 
   return (
-    <aside className="h-screen w-64 bg-gradient-to-b from-emerald-800 via-emerald-900 to-emerald-950 text-white flex flex-col border-r border-emerald-700/60 z-50 select-none">
+    <aside className="h-full max-h-[100dvh] w-64 bg-gradient-to-b from-emerald-800 via-emerald-900 to-emerald-950 text-white flex flex-col border-r border-emerald-700/60 z-50 select-none">
       {/* Brand Header */}
-      <div className="px-5 pt-5 pb-4 border-b border-emerald-700/60">
-        <button
-          type="button"
-          onClick={() => setActivePage('dashboard')}
-          className="w-full text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-lg"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-white/15 border border-white/25 text-white flex items-center justify-center font-bold text-lg shrink-0">
-              E
-            </div>
-            <div className="min-w-0">
-              <div className="text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
-                Esila Ticari
+      <div className="shrink-0 px-5 pt-5 pb-4 border-b border-emerald-700/60">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setActivePage('dashboard')}
+            className="flex-1 min-w-0 text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-lg"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-white/15 border border-white/25 text-white flex items-center justify-center font-bold text-lg shrink-0">
+                E
               </div>
-              <div className="text-xs font-semibold text-white/90 truncate mt-0.5" title={companyDisplay}>
-                {companyDisplay}
+              <div className="min-w-0">
+                <div className="text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
+                  Esila Ticari
+                </div>
+                <div className="text-xs font-semibold text-white/90 truncate mt-0.5" title={companyDisplay}>
+                  {companyDisplay}
+                </div>
               </div>
             </div>
-          </div>
-        </button>
+          </button>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="md:hidden p-1.5 rounded-lg text-white/85 hover:text-white hover:bg-white/15 transition-colors shrink-0"
+              aria-label="Menüyü kapat"
+            >
+              <X size={18} />
+            </button>
+          )}
+        </div>
 
         {/* Quick Menu Filter */}
         <div className="mt-4 relative">
@@ -224,7 +238,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
       </div>
 
       {/* Categorized Navigation */}
-      <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-4">
+      <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-3 pb-8 px-3 space-y-4">
         {GROUP_ORDER.map((group) => {
           const items = visibleMenuItems.filter((i) => i.group === group);
           if (items.length === 0) return null;
@@ -289,7 +303,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
       </nav>
 
       {/* Quiet Footer */}
-      <div className="px-4 py-3 border-t border-emerald-700/60 flex items-center justify-between text-xs font-bold text-white">
+      <div className="shrink-0 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-emerald-700/60 flex items-center justify-between text-xs font-bold text-white">
         <a
           href="https://www.esilaticari.com"
           target="_blank"
