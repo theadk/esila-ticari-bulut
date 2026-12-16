@@ -8102,14 +8102,34 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({
+    let viteMiddleware: express.RequestHandler | null = null;
+    const viteReady = createViteServer({
       server: {
         middlewareMode: true,
         hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
       },
       appType: "spa",
+    })
+      .then((vite) => {
+        viteMiddleware = vite.middlewares;
+        return vite;
+      })
+      .catch((err) => {
+        console.error("Failed to initialize Vite dev server:", err);
+        throw err;
+      });
+
+    app.use(async (req, res, next) => {
+      try {
+        if (!viteMiddleware) {
+          const vite = await viteReady;
+          viteMiddleware = vite.middlewares;
+        }
+        return viteMiddleware(req, res, next);
+      } catch (err) {
+        return next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, "dist");
     app.use(express.static(distPath));
@@ -8131,4 +8151,14 @@ async function startServer() {
   });
 }
 
-startServer();
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Promise Rejection:", reason);
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught Exception:", err);
+});
+
+startServer().catch((err) => {
+  console.error("Fatal error during startServer:", err);
+});
