@@ -276,6 +276,24 @@
       "status": "Başarılı",
       "errorMessage": null,
       "date": "2026-12-14T12:36:34.791Z"
+    },
+    {
+      "id": "1797416596924g8ffa5",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-16T10:23:16.924Z"
+    },
+    {
+      "id": "1797416948412gao0uf",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-16T10:29:08.412Z"
     }
   ],
   "reminder_notes": [],
@@ -438,5 +456,8 @@
       "createdAt": "2026-12-14T12:38:03.414Z",
       "updatedAt": "2026-12-14T12:38:03.414Z"
     }
-  ]
+  ],
+  "registration_otps": [],
+  "bank_excel_transactions": [],
+  "bank_excel_imports": []
 }

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -21,15 +21,14 @@ import { useAppStore } from '../lib/store';
 import type { BankAccount, CashTransaction, CustomerTransaction } from '../types';
 import { formatIbanDisplay, normalizeIbanClient } from '../lib/ziraatMt940';
 import {
-  appendImportedExcelFingerprints,
   buildSampleBankExcelFile,
+  commitExcelReconciliationToServer,
   exportReconciliationReportToExcel,
-  loadExcelReconciliationHistory,
-  loadImportedExcelFingerprints,
+  fetchExcelFingerprintsFromServer,
+  fetchExcelReconciliationHistoryFromServer,
   parseExcelRowsWithMapping,
   readBankExcelWorkbook,
   reconcileExcelStatement,
-  saveExcelReconciliationHistory,
   type ExcelColumnMapping,
   type ExcelReconciliationHistoryItem,
   type RawExcelSheetData,
@@ -113,12 +112,35 @@ export const BankExcelReconciliationPanel: React.FC<BankExcelReconciliationPanel
   const [syncClosingBalance, setSyncClosingBalance] = useState(true);
   const [syncCustomerLedger, setSyncCustomerLedger] = useState(true);
 
-  const [importedFingerprints, setImportedFingerprints] = useState<Set<string>>(() =>
-    loadImportedExcelFingerprints()
-  );
-  const [history, setHistory] = useState<ExcelReconciliationHistoryItem[]>(() =>
-    loadExcelReconciliationHistory()
-  );
+  const [importedFingerprints, setImportedFingerprints] = useState<Set<string>>(new Set());
+  const [history, setHistory] = useState<ExcelReconciliationHistoryItem[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+
+  const refreshServerReconciliationData = async () => {
+    setLoadingHistory(true);
+    try {
+      const [serverHistory, serverFps] = await Promise.all([
+        fetchExcelReconciliationHistoryFromServer(),
+        fetchExcelFingerprintsFromServer(),
+      ]);
+      setHistory(serverHistory);
+      setImportedFingerprints(serverFps);
+    } catch {
+      // keep current state on transient network errors
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshServerReconciliationData();
+  }, []);
+
+  useEffect(() => {
+    if (subTab === 'history') {
+      void refreshServerReconciliationData();
+    }
+  }, [subTab]);
 
   const [rowEdits, setRowEdits] = useState<Record<string, RowEditState>>({});
   const [statusFilter, setStatusFilter] = useState<
@@ -501,27 +523,45 @@ export const BankExcelReconciliationPanel: React.FC<BankExcelReconciliationPanel
         );
       }
 
-      // 4. Persist imported fingerprints & reconciliation history
-      const nextFps = appendImportedExcelFingerprints(committedFps);
-      setImportedFingerprints(nextFps);
-
-      const historyItem: ExcelReconciliationHistoryItem = {
-        id: `REC-XLS-${baseTs}`,
+      // 4. Persist imported fingerprints & reconciliation history to tenant-scoped server database
+      const commitRes = await commitExcelReconciliationToServer({
         fileName: sheetData.fileName,
         bankName: sheetData.detectedBankName,
         iban: sheetData.detectedIban,
         bankAccountId: targetAccountId || 'KASA',
+        currency: sheetData.detectedCurrency || 'TRY',
         totalRows: parsedAndReconciled.summary.totalRows,
-        importedCount: newCashRows.length,
-        matchedKasaCount: parsedAndReconciled.summary.matchedKasaCount,
+        matchedCount: parsedAndReconciled.summary.matchedKasaCount,
         matchedCariCount: linkedCustomerCount,
-        totalInflow: selectedTotals.inflow,
-        totalOutflow: selectedTotals.outflow,
+        openingBalance: parsedAndReconciled.summary.openingBalance,
         closingBalance: statementClosing,
         balanceVariance,
-        createdAt: new Date().toISOString(),
-      };
-      setHistory(saveExcelReconciliationHistory(historyItem));
+        transactions: selectedRows.map((row, idx) => {
+          const edit = rowEdits[row.fingerprint] || {
+            selected: true,
+            category: row.suggestedCategory,
+            customerId: row.matchedCustomerId || '',
+          };
+          return {
+            fingerprint: row.fingerprint,
+            cashTransactionId: newCashRows[idx]?.id || '',
+            customerId: edit.customerId || '',
+            date: row.date,
+            direction: row.direction,
+            amount: row.amount,
+            category: edit.category,
+            reference: row.reference,
+            description: newCashRows[idx]?.description || row.description,
+          };
+        }),
+      });
+
+      setImportedFingerprints((prev) => {
+        const next = new Set(prev);
+        for (const fp of committedFps) next.add(fp);
+        return next;
+      });
+      setHistory((prev) => [commitRes.importRecord, ...prev.filter((h) => h.id !== commitRes.importRecord.id)]);
 
       // Deselect committed rows
       setRowEdits((prev) => {
@@ -1326,15 +1366,16 @@ export const BankExcelReconciliationPanel: React.FC<BankExcelReconciliationPanel
                 Excel Ekstre & Mutabakat Geçmişi
               </h4>
               <p className="text-xs text-slate-500 mt-0.5">
-                İçe aktarılan her Excel satırının parmak izi saklanır; tekrar yüklenen ekstrelerde mükerrer kayıt oluşmaz.
+                İçe aktarılan her Excel satırının parmak izi firma veritabanında saklanır; farklı cihazlardan da görünür ve mükerrer kayıt oluşmaz.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setHistory(loadExcelReconciliationHistory())}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5"
+              disabled={loadingHistory}
+              onClick={() => void refreshServerReconciliationData()}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
             >
-              <RefreshCw size={13} />
+              <RefreshCw size={13} className={loadingHistory ? 'animate-spin' : ''} />
               Yenile
             </button>
           </div>

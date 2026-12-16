@@ -1,22 +1,29 @@
 import crypto from "crypto";
+import { getPool, isMysqlConnected, isMysqlFailoverError } from "./db.js";
+import {
+  getFallbackTable,
+  insertFallbackRow,
+  updateFallbackRow,
+  deleteFallbackRow,
+} from "./fallbackDb.js";
 
 export interface OtpRecord {
+  id?: string;
   email: string;
   vkn: string;
+  codeSalt: string;
   codeHash: string;
   expiresAt: number;
   createdAt: number;
   lastSentAt: number;
   attempts: number;
   maxAttempts: number;
+  consumedAt?: number | null;
 }
 
 interface RateLimitBucket {
   timestamps: number[];
 }
-
-// Per-process secret used only to HMAC-hash short-lived in-memory OTP codes
-const OTP_HMAC_SECRET = crypto.randomBytes(32);
 
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
@@ -25,24 +32,33 @@ const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const RATE_LIMIT_MAX_PER_EMAIL = 5;
 const RATE_LIMIT_MAX_PER_IP = 15;
 
+// Warm in-memory cache backed by persistent DB (MySQL or fallbackDb)
 const otpStore = new Map<string, OtpRecord>();
 const emailRateBuckets = new Map<string, RateLimitBucket>();
 const ipRateBuckets = new Map<string, RateLimitBucket>();
 
-function normalizeEmail(email: string): string {
-  return String(email || "").trim().toLowerCase();
+let otpTableEnsured = false;
+
+export function normalizeRegistrationEmail(email: string): string {
+  return String(email || "")
+    .trim()
+    .replace(/İ/g, "i")
+    .replace(/I/g, "i")
+    .replace(/ı/g, "i")
+    .toLowerCase()
+    .replace(/\u0307/g, "");
 }
 
-function hmacOtp(email: string, code: string): string {
+function hashOtpWithSalt(email: string, code: string, salt: string): string {
   return crypto
-    .createHmac("sha256", OTP_HMAC_SECRET)
-    .update(`${normalizeEmail(email)}:${String(code).trim()}`)
+    .createHash("sha256")
+    .update(`${salt}:${normalizeRegistrationEmail(email)}:${String(code).replace(/\D/g, "")}`)
     .digest("hex");
 }
 
 function pruneExpiredRecords(now: number) {
   for (const [key, record] of otpStore.entries()) {
-    if (record.expiresAt <= now) {
+    if (record.expiresAt <= now || record.consumedAt) {
       otpStore.delete(key);
     }
   }
@@ -55,6 +71,181 @@ function pruneExpiredRecords(now: number) {
     const fresh = bucket.timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
     if (fresh.length === 0) ipRateBuckets.delete(key);
     else bucket.timestamps = fresh;
+  }
+}
+
+async function ensureOtpTableMysql(): Promise<void> {
+  if (otpTableEnsured || !isMysqlConnected()) return;
+  try {
+    const pool = getPool();
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS registration_otps (
+        email VARCHAR(255) PRIMARY KEY,
+        vkn VARCHAR(50),
+        codeSalt VARCHAR(64) NOT NULL,
+        codeHash VARCHAR(128) NOT NULL,
+        expiresAt BIGINT NOT NULL,
+        createdAt BIGINT NOT NULL,
+        lastSentAt BIGINT NOT NULL,
+        attempts INT DEFAULT 0,
+        maxAttempts INT DEFAULT 5,
+        consumedAt BIGINT NULL,
+        INDEX idx_reg_otp_expires (expiresAt)
+      )
+    `);
+    otpTableEnsured = true;
+  } catch (err) {
+    if (!isMysqlFailoverError(err)) {
+      console.warn("[registration_otps] ensureTable warning:", err);
+    }
+  }
+}
+
+async function loadOtpRecord(email: string): Promise<OtpRecord | null> {
+  const norm = normalizeRegistrationEmail(email);
+
+  if (isMysqlConnected()) {
+    try {
+      await ensureOtpTableMysql();
+      const pool = getPool();
+      const [rows]: any = await pool.query(
+        "SELECT email, vkn, codeSalt, codeHash, expiresAt, createdAt, lastSentAt, attempts, maxAttempts, consumedAt FROM registration_otps WHERE email = ? LIMIT 1",
+        [norm]
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const r = rows[0];
+        const rec: OtpRecord = {
+          id: norm,
+          email: String(r.email),
+          vkn: String(r.vkn || ""),
+          codeSalt: String(r.codeSalt || ""),
+          codeHash: String(r.codeHash || ""),
+          expiresAt: Number(r.expiresAt || 0),
+          createdAt: Number(r.createdAt || 0),
+          lastSentAt: Number(r.lastSentAt || 0),
+          attempts: Number(r.attempts || 0),
+          maxAttempts: Number(r.maxAttempts || OTP_MAX_ATTEMPTS),
+          consumedAt: r.consumedAt ? Number(r.consumedAt) : null,
+        };
+        otpStore.set(norm, rec);
+        return rec;
+      }
+    } catch (err) {
+      if (!isMysqlFailoverError(err)) {
+        console.warn("[registration_otps] MySQL read fallback:", err);
+      }
+    }
+  }
+
+  // Check fallbackDb (survives dev/container restarts when MySQL is offline)
+  try {
+    const fbRows = getFallbackTable("registration_otps") || [];
+    const found = fbRows.find(
+      (r: any) => normalizeRegistrationEmail(r?.email || r?.id || "") === norm
+    );
+    if (found) {
+      const rec: OtpRecord = {
+        id: norm,
+        email: norm,
+        vkn: String(found.vkn || ""),
+        codeSalt: String(found.codeSalt || ""),
+        codeHash: String(found.codeHash || ""),
+        expiresAt: Number(found.expiresAt || 0),
+        createdAt: Number(found.createdAt || 0),
+        lastSentAt: Number(found.lastSentAt || 0),
+        attempts: Number(found.attempts || 0),
+        maxAttempts: Number(found.maxAttempts || OTP_MAX_ATTEMPTS),
+        consumedAt: found.consumedAt ? Number(found.consumedAt) : null,
+      };
+      otpStore.set(norm, rec);
+      return rec;
+    }
+  } catch {
+    // ignore fallback read errors
+  }
+
+  return otpStore.get(norm) || null;
+}
+
+async function saveOtpRecord(record: OtpRecord): Promise<void> {
+  const norm = normalizeRegistrationEmail(record.email);
+  const cleanRec: OtpRecord = { ...record, id: norm, email: norm };
+  otpStore.set(norm, cleanRec);
+
+  if (isMysqlConnected()) {
+    try {
+      await ensureOtpTableMysql();
+      const pool = getPool();
+      await pool.query(
+        `INSERT INTO registration_otps
+          (email, vkn, codeSalt, codeHash, expiresAt, createdAt, lastSentAt, attempts, maxAttempts, consumedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+          vkn = VALUES(vkn),
+          codeSalt = VALUES(codeSalt),
+          codeHash = VALUES(codeHash),
+          expiresAt = VALUES(expiresAt),
+          createdAt = VALUES(createdAt),
+          lastSentAt = VALUES(lastSentAt),
+          attempts = VALUES(attempts),
+          maxAttempts = VALUES(maxAttempts),
+          consumedAt = VALUES(consumedAt)`,
+        [
+          cleanRec.email,
+          cleanRec.vkn,
+          cleanRec.codeSalt,
+          cleanRec.codeHash,
+          cleanRec.expiresAt,
+          cleanRec.createdAt,
+          cleanRec.lastSentAt,
+          cleanRec.attempts,
+          cleanRec.maxAttempts,
+          cleanRec.consumedAt ?? null,
+        ]
+      );
+      return;
+    } catch (err) {
+      if (!isMysqlFailoverError(err)) {
+        console.warn("[registration_otps] MySQL save fallback:", err);
+      }
+    }
+  }
+
+  try {
+    const fbRows = getFallbackTable("registration_otps") || [];
+    const exists = fbRows.find(
+      (r: any) => normalizeRegistrationEmail(r?.email || r?.id || "") === norm
+    );
+    if (exists) {
+      updateFallbackRow("registration_otps", exists.id || norm, "", cleanRec);
+    } else {
+      insertFallbackRow("registration_otps", cleanRec);
+    }
+  } catch (err) {
+    console.warn("[registration_otps] fallback save warning:", err);
+  }
+}
+
+async function deleteOtpRecord(email: string): Promise<void> {
+  const norm = normalizeRegistrationEmail(email);
+  otpStore.delete(norm);
+
+  if (isMysqlConnected()) {
+    try {
+      await ensureOtpTableMysql();
+      const pool = getPool();
+      await pool.query("DELETE FROM registration_otps WHERE email = ?", [norm]);
+    } catch (err) {
+      if (!isMysqlFailoverError(err)) {
+        console.warn("[registration_otps] MySQL delete warning:", err);
+      }
+    }
+  }
+
+  try {
+    deleteFallbackRow("registration_otps", norm, "");
+  } catch {
+    // ignore
   }
 }
 
@@ -95,11 +286,11 @@ export function verifyUserPassword(plainPassword: string, storedHash: string): b
   return crypto.timingSafeEqual(a, b);
 }
 
-export function createRegistrationOtp(
+export async function createRegistrationOtp(
   rawEmail: string,
   vkn: string,
   clientIp: string
-):
+): Promise<
   | {
       ok: true;
       code: string;
@@ -111,13 +302,19 @@ export function createRegistrationOtp(
       statusCode: number;
       error: string;
       retryAfterSeconds?: number;
-    } {
+    }
+> {
   const now = Date.now();
   pruneExpiredRecords(now);
 
-  const email = normalizeEmail(rawEmail);
-  const existing = otpStore.get(email);
-  if (existing && now - existing.lastSentAt < OTP_RESEND_COOLDOWN_MS) {
+  const email = normalizeRegistrationEmail(rawEmail);
+  const existing = await loadOtpRecord(email);
+  if (
+    existing &&
+    !existing.consumedAt &&
+    existing.expiresAt > now &&
+    now - existing.lastSentAt < OTP_RESEND_COOLDOWN_MS
+  ) {
     const waitSec = Math.max(
       1,
       Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000)
@@ -156,17 +353,20 @@ export function createRegistrationOtp(
   }
 
   const code = String(crypto.randomInt(100000, 1000000));
-  const codeHash = hmacOtp(email, code);
+  const codeSalt = crypto.randomBytes(16).toString("hex");
+  const codeHash = hashOtpWithSalt(email, code, codeSalt);
 
-  otpStore.set(email, {
+  await saveOtpRecord({
     email,
     vkn: String(vkn || "").trim(),
+    codeSalt,
     codeHash,
     expiresAt: now + OTP_TTL_MS,
     createdAt: now,
     lastSentAt: now,
     attempts: 0,
     maxAttempts: OTP_MAX_ATTEMPTS,
+    consumedAt: null,
   });
 
   emailBucket.timestamps.push(now);
@@ -182,22 +382,27 @@ export function createRegistrationOtp(
   };
 }
 
-export function clearRegistrationOtp(rawEmail: string): void {
-  const email = normalizeEmail(rawEmail);
-  otpStore.delete(email);
+export async function clearRegistrationOtp(rawEmail: string): Promise<void> {
+  await deleteOtpRecord(rawEmail);
 }
 
-export function verifyRegistrationOtp(
+export async function consumeRegistrationOtp(rawEmail: string): Promise<void> {
+  await deleteOtpRecord(rawEmail);
+}
+
+export async function verifyRegistrationOtp(
   rawEmail: string,
-  rawCode: string
-):
+  rawCode: string,
+  options?: { consumeImmediately?: boolean }
+): Promise<
   | { ok: true }
-  | { ok: false; statusCode: number; error: string; remainingAttempts?: number } {
+  | { ok: false; statusCode: number; error: string; remainingAttempts?: number }
+> {
   const now = Date.now();
   pruneExpiredRecords(now);
 
-  const email = normalizeEmail(rawEmail);
-  const cleanCode = String(rawCode || "").replace(/\s+/g, "");
+  const email = normalizeRegistrationEmail(rawEmail);
+  const cleanCode = String(rawCode || "").replace(/\D/g, "");
 
   if (!/^\d{6}$/.test(cleanCode)) {
     return {
@@ -207,8 +412,8 @@ export function verifyRegistrationOtp(
     };
   }
 
-  const record = otpStore.get(email);
-  if (!record) {
+  const record = await loadOtpRecord(email);
+  if (!record || record.consumedAt) {
     return {
       ok: false,
       statusCode: 400,
@@ -217,7 +422,7 @@ export function verifyRegistrationOtp(
   }
 
   if (record.expiresAt <= now) {
-    otpStore.delete(email);
+    await deleteOtpRecord(email);
     return {
       ok: false,
       statusCode: 400,
@@ -225,7 +430,7 @@ export function verifyRegistrationOtp(
     };
   }
 
-  const candidateHash = hmacOtp(email, cleanCode);
+  const candidateHash = hashOtpWithSalt(email, cleanCode, record.codeSalt);
   const expectedBuf = Buffer.from(record.codeHash, "hex");
   const candidateBuf = Buffer.from(candidateHash, "hex");
   const isMatch =
@@ -236,7 +441,7 @@ export function verifyRegistrationOtp(
     record.attempts += 1;
     const remaining = Math.max(0, record.maxAttempts - record.attempts);
     if (remaining === 0) {
-      otpStore.delete(email);
+      await deleteOtpRecord(email);
       return {
         ok: false,
         statusCode: 429,
@@ -244,7 +449,7 @@ export function verifyRegistrationOtp(
         remainingAttempts: 0,
       };
     }
-    otpStore.set(email, record);
+    await saveOtpRecord(record);
     return {
       ok: false,
       statusCode: 400,
@@ -253,15 +458,15 @@ export function verifyRegistrationOtp(
     };
   }
 
-  // Single-use: consume OTP immediately on valid match
-  otpStore.delete(email);
+  if (options?.consumeImmediately !== false) {
+    await deleteOtpRecord(email);
+  }
   return { ok: true };
 }
 
 export function buildVerificationCodeEmailHtml(companyName: string, code: string): string {
   const safeName = escapeEmailHtml(companyName || "Değerli Kullanıcımız");
   const safeCode = escapeEmailHtml(code);
-  const spacedCode = safeCode.split("").join(" ");
 
   return `
     <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0; margin-bottom: 12px;">
@@ -274,8 +479,8 @@ export function buildVerificationCodeEmailHtml(companyName: string, code: string
       <div style="font-size: 12px; color: #047857; font-weight: 600; letter-spacing: 0.08em; margin-bottom: 8px;">
         E-POSTA DOĞRULAMA KODUNUZ
       </div>
-      <div style="font-family: 'Courier New', Courier, monospace; font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #064e3b;">
-        ${spacedCode}
+      <div style="font-family: 'Courier New', Courier, monospace; font-size: 34px; font-weight: 800; letter-spacing: 10px; padding-left: 10px; color: #064e3b;">
+        ${safeCode}
       </div>
     </div>
     <p style="margin-top: 0; margin-bottom: 10px; color: #475569; font-size: 13px;">

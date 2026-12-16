@@ -1121,59 +1121,108 @@ export function exportReconciliationReportToExcel(params: {
   XLSX.writeFile(wb, `mutabakat-${safeSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
-function getHistoryStorageKey(): string {
-  const vkn = localStorage.getItem('esila_tenant_id') || '1111111111';
-  return `esila_bank_excel_reconciliations_${vkn}`;
+function getExcelTenantHeaders(): Record<string, string> {
+  const vkn =
+    typeof window !== 'undefined'
+      ? localStorage.getItem('esila_tenant_id') || '1111111111'
+      : '1111111111';
+  return {
+    'Content-Type': 'application/json',
+    'x-tenant-id': vkn,
+  };
 }
 
-function getFingerprintsStorageKey(): string {
-  const vkn = localStorage.getItem('esila_tenant_id') || '1111111111';
-  return `esila_bank_excel_fingerprints_${vkn}`;
+function mapServerHistoryRow(r: any): ExcelReconciliationHistoryItem {
+  return {
+    id: String(r.id),
+    fileName: String(r.fileName || ''),
+    bankName: String(r.bankName || ''),
+    iban: String(r.iban || ''),
+    bankAccountId: String(r.bankAccountId || 'KASA'),
+    totalRows: Number(r.totalRows || 0),
+    importedCount: Number(r.importedCount || 0),
+    matchedKasaCount: Number(r.matchedCount || 0),
+    matchedCariCount: Number(r.matchedCariCount || 0),
+    totalInflow: Number(r.totalInflow || 0),
+    totalOutflow: Number(r.totalOutflow || 0),
+    closingBalance:
+      r.closingBalance !== null && r.closingBalance !== undefined
+        ? Number(r.closingBalance)
+        : null,
+    balanceVariance:
+      r.balanceVariance !== null && r.balanceVariance !== undefined
+        ? Number(r.balanceVariance)
+        : null,
+    createdAt: String(r.createdAt || new Date().toISOString()),
+  };
 }
 
-export function loadExcelReconciliationHistory(): ExcelReconciliationHistoryItem[] {
-  try {
-    const raw = localStorage.getItem(getHistoryStorageKey());
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+export async function fetchExcelReconciliationHistoryFromServer(): Promise<
+  ExcelReconciliationHistoryItem[]
+> {
+  const res = await fetch('/api/bank-excel/history', {
+    headers: getExcelTenantHeaders(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !Array.isArray(data.imports)) {
+    throw new Error(data.error || 'Excel mutabakat geçmişi sunucudan yüklenemedi.');
   }
+  return data.imports.map(mapServerHistoryRow);
 }
 
-export function saveExcelReconciliationHistory(item: ExcelReconciliationHistoryItem): ExcelReconciliationHistoryItem[] {
-  const existing = loadExcelReconciliationHistory();
-  const next = [item, ...existing].slice(0, 60);
-  try {
-    localStorage.setItem(getHistoryStorageKey(), JSON.stringify(next));
-  } catch {
-    // ignore storage quota errors
+export async function fetchExcelFingerprintsFromServer(): Promise<Set<string>> {
+  const res = await fetch('/api/bank-excel/fingerprints', {
+    headers: getExcelTenantHeaders(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !Array.isArray(data.fingerprints)) {
+    throw new Error(data.error || 'Mükerrer kontrol izleri sunucudan yüklenemedi.');
   }
-  return next;
+  return new Set(data.fingerprints.map(String));
 }
 
-export function loadImportedExcelFingerprints(): Set<string> {
-  try {
-    const raw = localStorage.getItem(getFingerprintsStorageKey());
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-  } catch {
-    return new Set();
+export async function commitExcelReconciliationToServer(payload: {
+  fileName: string;
+  bankName: string;
+  iban: string;
+  bankAccountId: string;
+  currency: string;
+  totalRows: number;
+  matchedCount: number;
+  matchedCariCount: number;
+  openingBalance: number | null;
+  closingBalance: number | null;
+  balanceVariance: number | null;
+  transactions: Array<{
+    fingerprint: string;
+    cashTransactionId?: string;
+    customerId?: string;
+    date: string;
+    direction: string;
+    amount: number;
+    category?: string;
+    reference?: string;
+    description?: string;
+  }>;
+}): Promise<{
+  importRecord: ExcelReconciliationHistoryItem;
+  insertedCount: number;
+  skippedDuplicates: number;
+}> {
+  const res = await fetch('/api/bank-excel/commit', {
+    method: 'POST',
+    headers: getExcelTenantHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success || !data.importRecord) {
+    throw new Error(data.error || 'Excel mutabakat kaydı veritabanına yazılamadı.');
   }
+  return {
+    importRecord: mapServerHistoryRow(data.importRecord),
+    insertedCount: Number(data.insertedCount || 0),
+    skippedDuplicates: Number(data.skippedDuplicates || 0),
+  };
 }
 
-export function appendImportedExcelFingerprints(fingerprints: string[]): Set<string> {
-  const current = loadImportedExcelFingerprints();
-  for (const fp of fingerprints) {
-    if (fp) current.add(fp);
-  }
-  const trimmed = Array.from(current).slice(-5000);
-  try {
-    localStorage.setItem(getFingerprintsStorageKey(), JSON.stringify(trimmed));
-  } catch {
-    // ignore
-  }
-  return new Set(trimmed);
-}
+

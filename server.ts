@@ -35,7 +35,7 @@ if (fs.existsSync(".env")) {
   dotenvConfig({ override: true });
 }
 
-import { getPool, initDb, getConfiguredDatabaseUrl, getLastDbError, resetPool, testMysqlConnection } from "./server/db.js";
+import { getPool, initDb, getConfiguredDatabaseUrl, getLastDbError, resetPool, testMysqlConnection, isMysqlConnected, isMysqlFailoverError } from "./server/db.js";
 import cors from "cors";
 import { sendMail, notifyAdminDbDisconnect, getDbAlertStatus, getAdminNotificationEmails } from "./server/mailer.js";
 import { startMailScheduler } from "./server/mailScheduler.js";
@@ -57,7 +57,9 @@ import {
 import {
   createRegistrationOtp,
   clearRegistrationOtp,
+  consumeRegistrationOtp,
   verifyRegistrationOtp,
+  normalizeRegistrationEmail,
   hashUserPassword,
   verifyUserPassword,
   buildVerificationCodeEmailHtml,
@@ -134,6 +136,11 @@ import {
   generateSampleEnparaMT940,
   generateSampleEnparaCSV,
 } from "./server/enparaMt940.js";
+import {
+  listBankExcelImports,
+  listBankExcelFingerprints,
+  commitBankExcelImport,
+} from "./server/bankExcelReconciliation.js";
 import {
   buildEscPosBuffer,
   validatePrinterEndpoint,
@@ -2271,6 +2278,62 @@ async function startServer() {
           ? generateSampleEnparaCSV(iban)
           : generateSampleEnparaMT940(iban);
       return res.json({ success: true, content, format });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // =========================================================================
+  // EVRENSEL BANKA EXCEL EKSTRE & MUTABAKAT VERİTABANI UÇLARI (Tenant İzolasyonlu)
+  // =========================================================================
+
+  app.get("/api/bank-excel/history", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const limit = Number(req.query.limit) || 50;
+      const imports = await listBankExcelImports(vkn, limit);
+      return res.json({ success: true, imports });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, imports: [], error: String(error?.message || error) });
+    }
+  });
+
+  app.get("/api/bank-excel/fingerprints", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const fingerprints = await listBankExcelFingerprints(vkn);
+      return res.json({ success: true, fingerprints });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, fingerprints: [], error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/bank-excel/commit", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const body = req.body || {};
+      const transactions = Array.isArray(body.transactions) ? body.transactions : [];
+      if (transactions.length === 0) {
+        return res.status(400).json({ success: false, error: "Kaydedilecek en az bir hareket bulunmalıdır." });
+      }
+      if (transactions.length > 5000) {
+        return res.status(400).json({ success: false, error: "Tek seferde en fazla 5000 hareket kaydedilebilir." });
+      }
+      const result = await commitBankExcelImport(vkn, {
+        fileName: String(body.fileName || "banka-ekstresi.xlsx"),
+        bankName: String(body.bankName || ""),
+        iban: String(body.iban || ""),
+        bankAccountId: String(body.bankAccountId || "KASA"),
+        currency: String(body.currency || "TRY"),
+        totalRows: Number(body.totalRows || transactions.length),
+        matchedCount: Number(body.matchedCount || 0),
+        matchedCariCount: Number(body.matchedCariCount || 0),
+        openingBalance: body.openingBalance !== null && body.openingBalance !== undefined ? Number(body.openingBalance) : null,
+        closingBalance: body.closingBalance !== null && body.closingBalance !== undefined ? Number(body.closingBalance) : null,
+        balanceVariance: body.balanceVariance !== null && body.balanceVariance !== undefined ? Number(body.balanceVariance) : null,
+        transactions,
+      });
+      return res.json({ success: true, ...result });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
     }
@@ -5457,39 +5520,49 @@ async function startServer() {
 
   // --- E-Posta Doğrulama Kodu Gönderme & Anlık Hesap Aktivasyonu ---
   const checkDuplicateRegistration = async (cleanVkn: string, cleanEmail: string): Promise<string | null> => {
-    const lowerEmail = cleanEmail.toLowerCase();
-    const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
-    if (!useMysql) {
+    const lowerEmail = normalizeRegistrationEmail(cleanEmail);
+    const checkInFallback = (): string | null => {
       const fbTenants = getFallbackTable("tenants") || [];
       if (cleanVkn && fbTenants.some((t: any) => String(t.vkn) === cleanVkn)) {
         return "Bu VKN / T.C. Kimlik Numarası ile kayıtlı bir firma zaten mevcut.";
       }
-      if (fbTenants.some((t: any) => String(t.email || "").trim().toLowerCase() === lowerEmail)) {
+      if (fbTenants.some((t: any) => normalizeRegistrationEmail(t.email || "") === lowerEmail)) {
         return "Bu e-posta adresi ile kayıtlı bir hesap zaten mevcut.";
       }
       const fbUsers = getFallbackTable("users") || [];
-      if (fbUsers.some((u: any) => String(u.email || "").trim().toLowerCase() === lowerEmail)) {
+      if (fbUsers.some((u: any) => normalizeRegistrationEmail(u.email || "") === lowerEmail)) {
         return "Bu e-posta adresi ile kayıtlı bir kullanıcı zaten mevcut.";
       }
       return null;
+    };
+
+    if (!isMysqlConnected()) {
+      return checkInFallback();
     }
 
-    const pool = getPool();
-    if (cleanVkn) {
-      const [tVknRows]: any = await pool.query("SELECT vkn FROM tenants WHERE vkn = ? LIMIT 1", [cleanVkn]);
-      if (Array.isArray(tVknRows) && tVknRows.length > 0) {
-        return "Bu VKN / T.C. Kimlik Numarası ile kayıtlı bir firma zaten mevcut.";
+    try {
+      const pool = getPool();
+      if (cleanVkn) {
+        const [tVknRows]: any = await pool.query("SELECT vkn FROM tenants WHERE vkn = ? LIMIT 1", [cleanVkn]);
+        if (Array.isArray(tVknRows) && tVknRows.length > 0) {
+          return "Bu VKN / T.C. Kimlik Numarası ile kayıtlı bir firma zaten mevcut.";
+        }
       }
+      const [tEmailRows]: any = await pool.query("SELECT vkn FROM tenants WHERE LOWER(email) = ? LIMIT 1", [lowerEmail]);
+      if (Array.isArray(tEmailRows) && tEmailRows.length > 0) {
+        return "Bu e-posta adresi ile kayıtlı bir hesap zaten mevcut.";
+      }
+      const [uEmailRows]: any = await pool.query("SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1", [lowerEmail]);
+      if (Array.isArray(uEmailRows) && uEmailRows.length > 0) {
+        return "Bu e-posta adresi ile kayıtlı bir kullanıcı zaten mevcut.";
+      }
+      return null;
+    } catch (err) {
+      if (isMysqlFailoverError(err)) {
+        return checkInFallback();
+      }
+      throw err;
     }
-    const [tEmailRows]: any = await pool.query("SELECT vkn FROM tenants WHERE LOWER(email) = ? LIMIT 1", [lowerEmail]);
-    if (Array.isArray(tEmailRows) && tEmailRows.length > 0) {
-      return "Bu e-posta adresi ile kayıtlı bir hesap zaten mevcut.";
-    }
-    const [uEmailRows]: any = await pool.query("SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1", [lowerEmail]);
-    if (Array.isArray(uEmailRows) && uEmailRows.length > 0) {
-      return "Bu e-posta adresi ile kayıtlı bir kullanıcı zaten mevcut.";
-    }
-    return null;
   };
 
   const recordVerificationLog = async (entry: {
@@ -5518,12 +5591,11 @@ async function startServer() {
       date: dateIso,
     };
 
+    if (!isMysqlConnected()) {
+      insertFallbackRow("verification_logs", record);
+      return;
+    }
     try {
-      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
-      if (!useMysql) {
-        insertFallbackRow("verification_logs", record);
-        return;
-      }
       const pool = getPool();
       await pool.query(
         "INSERT INTO verification_logs (id, vkn, tenantName, email, code, action, status, ipAddress, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -5540,45 +5612,59 @@ async function startServer() {
         ]
       );
     } catch (logErr) {
-      console.warn("[Verification Log Insert Warning]:", logErr);
+      if (isMysqlFailoverError(logErr)) {
+        insertFallbackRow("verification_logs", record);
+      } else {
+        console.warn("[Verification Log Insert Warning]:", logErr);
+      }
     }
   };
 
   app.get("/api/verification-logs", requireSuperAdminAuth, async (req, res) => {
     try {
       const filterVkn = typeof req.query.vkn === "string" ? req.query.vkn.trim() : "";
-      const filterEmail = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
-      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      const filterEmail = typeof req.query.email === "string" ? normalizeRegistrationEmail(req.query.email) : "";
 
-      if (!useMysql) {
+      const readFallbackLogs = () => {
         let logs = [...(getFallbackTable("verification_logs") || [])];
         if (filterVkn) {
           logs = logs.filter((l: any) => String(l.vkn || "") === filterVkn);
         }
         if (filterEmail) {
-          logs = logs.filter((l: any) => String(l.email || "").toLowerCase() === filterEmail);
+          logs = logs.filter((l: any) => normalizeRegistrationEmail(l.email || "") === filterEmail);
         }
         logs.sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-        return res.json(logs);
+        return logs;
+      };
+
+      if (!isMysqlConnected()) {
+        return res.json(readFallbackLogs());
       }
 
-      const pool = getPool();
-      const conditions: string[] = [];
-      const params: any[] = [];
-      if (filterVkn) {
-        conditions.push("vkn = ?");
-        params.push(filterVkn);
+      try {
+        const pool = getPool();
+        const conditions: string[] = [];
+        const params: any[] = [];
+        if (filterVkn) {
+          conditions.push("vkn = ?");
+          params.push(filterVkn);
+        }
+        if (filterEmail) {
+          conditions.push("LOWER(email) = ?");
+          params.push(filterEmail);
+        }
+        const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+        const [rows]: any = await pool.query(
+          `SELECT * FROM verification_logs ${whereClause} ORDER BY date DESC LIMIT 500`,
+          params
+        );
+        return res.json(Array.isArray(rows) ? rows : []);
+      } catch (dbErr) {
+        if (isMysqlFailoverError(dbErr)) {
+          return res.json(readFallbackLogs());
+        }
+        throw dbErr;
       }
-      if (filterEmail) {
-        conditions.push("LOWER(email) = ?");
-        params.push(filterEmail);
-      }
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-      const [rows]: any = await pool.query(
-        `SELECT * FROM verification_logs ${whereClause} ORDER BY date DESC LIMIT 500`,
-        params
-      );
-      return res.json(Array.isArray(rows) ? rows : []);
     } catch (e: any) {
       console.error("[GET /api/verification-logs Error]:", e);
       return res.status(500).json({ error: "Doğrulama logları yüklenirken hata oluştu." });
@@ -5610,7 +5696,7 @@ async function startServer() {
         .split(",")[0]
         .trim();
 
-      const otpResult = createRegistrationOtp(email, cleanVkn, clientIp);
+      const otpResult = await createRegistrationOtp(email, cleanVkn, clientIp);
       if ("error" in otpResult) {
         return res.status(otpResult.statusCode).json({
           error: otpResult.error,
@@ -5629,7 +5715,7 @@ async function startServer() {
       );
 
       if (!mailRes?.success) {
-        clearRegistrationOtp(email);
+        await clearRegistrationOtp(email);
         await recordVerificationLog({
           vkn: cleanVkn,
           tenantName: name,
@@ -5704,8 +5790,10 @@ async function startServer() {
         return res.status(409).json({ error: duplicateErr });
       }
 
-      const cleanSubmittedCode = code.replace(/\s+/g, "").slice(0, 20);
-      const otpCheck = verifyRegistrationOtp(email, cleanSubmittedCode);
+      const cleanSubmittedCode = code.replace(/\D/g, "").slice(0, 6);
+      const otpCheck = await verifyRegistrationOtp(email, cleanSubmittedCode, {
+        consumeImmediately: false,
+      });
       if ("error" in otpCheck) {
         await recordVerificationLog({
           vkn: cleanVkn,
@@ -5773,8 +5861,7 @@ async function startServer() {
       const verifiedAtIso = createdAtIso;
       const adminUserId = "admin-" + cleanVkn;
 
-      const useMysql = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
-      if (!useMysql) {
+      const saveActivationInFallback = () => {
         insertFallbackRow("tenants", {
           vkn: cleanVkn,
           name,
@@ -5825,32 +5912,17 @@ async function startServer() {
           details: `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
           date: verifiedAtIso,
         });
+      };
+
+      if (!isMysqlConnected()) {
+        saveActivationInFallback();
       } else {
-        const pool = getPool();
         try {
-          await pool.query(
-            `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, verificationCode, verifiedEmail, emailVerifiedAt, createdAt)
-             VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, ?, ?, NOW(), NOW())`,
-            [
-              cleanVkn,
-              name,
-              email,
-              JSON.stringify(finalModules),
-              finalPackageName,
-              durationMonths,
-              sector,
-              Boolean(data.isEsilaCustomer),
-              finalSmsLimit,
-              finalEmailLimit,
-              cleanSubmittedCode,
-              email,
-            ]
-          );
-        } catch (colErr: any) {
-          if (colErr?.code === "ER_BAD_FIELD_ERROR" || colErr?.errno === 1054) {
+          const pool = getPool();
+          try {
             await pool.query(
-              `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, createdAt)
-               VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, NOW())`,
+              `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, verificationCode, verifiedEmail, emailVerifiedAt, createdAt)
+               VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, ?, ?, NOW(), NOW())`,
               [
                 cleanVkn,
                 name,
@@ -5862,39 +5934,69 @@ async function startServer() {
                 Boolean(data.isEsilaCustomer),
                 finalSmsLimit,
                 finalEmailLimit,
+                cleanSubmittedCode,
+                email,
               ]
             );
+          } catch (colErr: any) {
+            if (colErr?.code === "ER_BAD_FIELD_ERROR" || colErr?.errno === 1054) {
+              await pool.query(
+                `INSERT INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount, createdAt)
+                 VALUES (?, ?, ?, ?, 'Aktif', ?, DATE_ADD(NOW(), INTERVAL ? MONTH), ?, ?, ?, ?, 0, 0, NOW())`,
+                [
+                  cleanVkn,
+                  name,
+                  email,
+                  JSON.stringify(finalModules),
+                  finalPackageName,
+                  durationMonths,
+                  sector,
+                  Boolean(data.isEsilaCustomer),
+                  finalSmsLimit,
+                  finalEmailLimit,
+                ]
+              );
+            } else {
+              throw colErr;
+            }
+          }
+
+          await pool.query(
+            "INSERT INTO users (id, vkn, name, username, email, passwordHash, role, status) VALUES (?, ?, ?, ?, ?, ?, 'Admin', 'Aktif')",
+            [adminUserId, cleanVkn, `${name} Admin`, cleanVkn, email, hashedPassword]
+          );
+
+          await pool.query(
+            "INSERT INTO settings (vkn, id, companyName, email, phone, address) VALUES (?, 1, ?, ?, ?, ?)",
+            [cleanVkn, name, email, phone, fullAddress]
+          );
+
+          try {
+            await pool.query(
+              "INSERT INTO activation_logs (id, vkn, tenantName, action, status, details) VALUES (?, ?, ?, ?, ?, ?)",
+              [
+                Date.now().toString() + Math.random().toString(36).substring(7),
+                cleanVkn,
+                name,
+                "Anlık E-Posta Doğrulamalı Aktivasyon",
+                "Başarılı",
+                `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
+              ]
+            );
+          } catch {
+            // Non-critical log insert
+          }
+        } catch (mysqlErr) {
+          if (isMysqlFailoverError(mysqlErr)) {
+            saveActivationInFallback();
           } else {
-            throw colErr;
+            throw mysqlErr;
           }
         }
-
-        await pool.query(
-          "INSERT INTO users (id, vkn, name, username, email, passwordHash, role, status) VALUES (?, ?, ?, ?, ?, ?, 'Admin', 'Aktif')",
-          [adminUserId, cleanVkn, `${name} Admin`, cleanVkn, email, hashedPassword]
-        );
-
-        await pool.query(
-          "INSERT INTO settings (vkn, id, companyName, email, phone, address) VALUES (?, 1, ?, ?, ?, ?)",
-          [cleanVkn, name, email, phone, fullAddress]
-        );
-
-        try {
-          await pool.query(
-            "INSERT INTO activation_logs (id, vkn, tenantName, action, status, details) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-              Date.now().toString() + Math.random().toString(36).substring(7),
-              cleanVkn,
-              name,
-              "Anlık E-Posta Doğrulamalı Aktivasyon",
-              "Başarılı",
-              `E-posta doğrulaması (${email} · Kod: ${cleanSubmittedCode}) sonrası hesap anında aktif edildi.`,
-            ]
-          );
-        } catch {
-          // Non-critical log insert
-        }
       }
+
+      // Account persisted — consume single-use OTP now
+      await consumeRegistrationOtp(email);
 
       await recordVerificationLog({
         vkn: cleanVkn,

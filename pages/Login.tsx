@@ -302,6 +302,35 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
       });
       return;
     }
+
+    // Full 6-digit paste or OS autofill into any box -> always fill boxes 0..5
+    if (onlyDigits.length >= 6) {
+      const chars = onlyDigits.slice(0, 6).split('');
+      setOtpDigits(chars);
+      otpInputRefs.current[5]?.focus();
+      return;
+    }
+
+    // User typed a new digit over an already-filled box (e.g. '4' -> '47' or '74')
+    const currentDigit = otpDigits[index];
+    if (currentDigit && onlyDigits.length === 2) {
+      const replacement =
+        onlyDigits[0] === currentDigit
+          ? onlyDigits[1]
+          : onlyDigits[1] === currentDigit
+          ? onlyDigits[0]
+          : onlyDigits[onlyDigits.length - 1];
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[index] = replacement;
+        return next;
+      });
+      if (index < 5) {
+        otpInputRefs.current[index + 1]?.focus();
+      }
+      return;
+    }
+
     if (onlyDigits.length > 1) {
       const chars = onlyDigits.slice(0, 6).split('');
       setOtpDigits((prev) => {
@@ -315,6 +344,7 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
       otpInputRefs.current[nextFocus]?.focus();
       return;
     }
+
     setOtpDigits((prev) => {
       const next = [...prev];
       next[index] = onlyDigits[0];
@@ -344,7 +374,7 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
       next[i] = ch;
     });
     setOtpDigits(next);
-    otpInputRefs.current[Math.min(5, pasted.length)]?.focus();
+    otpInputRefs.current[Math.min(5, pasted.length - 1)]?.focus();
   };
 
   const handleVerifyAndActivate = async (e: React.FormEvent) => {
@@ -1313,8 +1343,9 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
                     type="text"
                     inputMode="numeric"
                     autoComplete={idx === 0 ? 'one-time-code' : 'off'}
-                    maxLength={6}
+                    maxLength={16}
                     value={digit}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => handleOtpChange(idx, e.target.value)}
                     onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                     onPaste={handleOtpPaste}

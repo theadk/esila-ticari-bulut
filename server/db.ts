@@ -701,6 +701,75 @@ export async function initDb() {
       },
 
       {
+        name: '025_create_bank_excel_reconciliation_tables',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS bank_excel_imports (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              fileName VARCHAR(255) NOT NULL,
+              bankName VARCHAR(120),
+              iban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              currency VARCHAR(12) DEFAULT 'TRY',
+              totalRows INT DEFAULT 0,
+              importedCount INT DEFAULT 0,
+              matchedCount INT DEFAULT 0,
+              matchedCariCount INT DEFAULT 0,
+              totalInflow DECIMAL(15,2) DEFAULT 0,
+              totalOutflow DECIMAL(15,2) DEFAULT 0,
+              openingBalance DECIMAL(15,2) NULL,
+              closingBalance DECIMAL(15,2) NULL,
+              balanceVariance DECIMAL(15,2) NULL,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              INDEX idx_bx_imp_vkn_created (vkn, createdAt)
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS bank_excel_transactions (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              importId VARCHAR(100) NOT NULL,
+              fingerprint VARCHAR(64) NOT NULL,
+              bankAccountId VARCHAR(100),
+              cashTransactionId VARCHAR(100),
+              customerId VARCHAR(100),
+              txDate VARCHAR(20),
+              direction VARCHAR(20),
+              amount DECIMAL(15,2) DEFAULT 0,
+              category VARCHAR(80),
+              reference VARCHAR(120),
+              description TEXT,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE KEY uniq_bx_tx_vkn_fp (vkn, fingerprint),
+              INDEX idx_bx_tx_vkn_date (vkn, txDate)
+            )
+          `);
+        }
+      },
+
+      {
+        name: '024_create_registration_otps_table',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS registration_otps (
+              email VARCHAR(255) PRIMARY KEY,
+              vkn VARCHAR(50),
+              codeSalt VARCHAR(64) NOT NULL,
+              codeHash VARCHAR(128) NOT NULL,
+              expiresAt BIGINT NOT NULL,
+              createdAt BIGINT NOT NULL,
+              lastSentAt BIGINT NOT NULL,
+              attempts INT DEFAULT 0,
+              maxAttempts INT DEFAULT 5,
+              consumedAt BIGINT NULL,
+              INDEX idx_reg_otp_expires (expiresAt)
+            )
+          `);
+        }
+      },
+
+      {
         name: '023_create_enpara_mt940_tables',
         up: async () => {
           await client.query(`
