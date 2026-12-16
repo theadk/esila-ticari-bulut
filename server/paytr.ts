@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from './db.js';
+import { getPool, isMysqlConnected, isMysqlFailoverError } from './db.js';
 import { getFallbackTable, insertFallbackRow, updateFallbackRow } from './fallbackDb.js';
 
 export type PaytrModule = 'teklif' | 'hizlisatis' | 'ariza' | 'cari' | 'genel';
@@ -64,7 +64,7 @@ const PAYTR_IFRAME_ENDPOINT = 'https://www.paytr.com/odeme/api/get-token';
 const PAYTR_LINK_CREATE_ENDPOINT = 'https://www.paytr.com/odeme/api/link/create';
 
 function isMysqlActive(): boolean {
-  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql'));
+  return isMysqlConnected();
 }
 
 export function maskPaytrSecret(secret: string): string {
@@ -274,7 +274,9 @@ export async function savePaytrConfig(
         ]
       );
     } catch (err) {
-      console.error('savePaytrConfig MySQL error:', err);
+      if (!isMysqlFailoverError(err)) {
+        console.error('savePaytrConfig MySQL error:', err);
+      }
     }
   }
 
@@ -411,7 +413,9 @@ export async function savePaytrPayment(record: PaytrPaymentRecord): Promise<Payt
         ]
       );
     } catch (err) {
-      console.error('savePaytrPayment MySQL error:', err);
+      if (!isMysqlFailoverError(err)) {
+        console.error('savePaytrPayment MySQL error:', err);
+      }
     }
   }
 
@@ -465,7 +469,9 @@ export async function listPaytrPayments(
         return dbRows.map(normalizePaymentRow);
       }
     } catch (err) {
-      console.error('listPaytrPayments MySQL error:', err);
+      if (!isMysqlFailoverError(err)) {
+        console.error('listPaytrPayments MySQL error:', err);
+      }
     }
   }
 
@@ -864,7 +870,9 @@ export async function applyVerifiedPaytrPaymentEffects(
         ]
       );
     } catch (err) {
-      console.error('PayTR cash_transactions insert error:', err);
+      if (!isMysqlFailoverError(err)) {
+        console.error('PayTR cash_transactions insert error:', err);
+      }
     }
   }
   const existingCashFb = getFallbackTable('cash_transactions', vkn).some(
@@ -910,7 +918,9 @@ export async function applyVerifiedPaytrPaymentEffects(
           );
         }
       } catch (err) {
-        console.error('PayTR customer balance update error:', err);
+        if (!isMysqlFailoverError(err)) {
+          console.error('PayTR customer balance update error:', err);
+        }
       }
     }
 
@@ -943,7 +953,9 @@ export async function applyVerifiedPaytrPaymentEffects(
           [nowIso, payment.entityId, vkn]
         );
       } catch (err) {
-        console.error('PayTR proposal status update error:', err);
+        if (!isMysqlFailoverError(err)) {
+          console.error('PayTR proposal status update error:', err);
+        }
       }
     }
     const propFb = getFallbackTable('proposals', vkn).find(
@@ -974,7 +986,9 @@ export async function applyVerifiedPaytrPaymentEffects(
           }
         }
       } catch (err) {
-        console.error('PayTR service_ticket note update error:', err);
+        if (!isMysqlFailoverError(err)) {
+          console.error('PayTR service_ticket note update error:', err);
+        }
       }
     }
     const tktFb = getFallbackTable('service_tickets', vkn).find(

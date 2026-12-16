@@ -11,9 +11,13 @@ export type Mt940Channel =
   | 'Maaş'
   | 'Kâr Payı'
   | 'Finansman'
+  | 'Enpara Kart'
+  | 'Birikim / Vadeli'
+  | 'Ayın Enparalısı'
+  | 'Fatura'
   | 'Diğer';
 
-export type Mt940BankKey = 'ziraat' | 'vakifkatilim';
+export type Mt940BankKey = 'ziraat' | 'vakifkatilim' | 'enpara';
 
 export interface Mt940Balance {
   mark: 'C' | 'D';
@@ -55,6 +59,7 @@ export interface ParsedMt940Statement {
   accountNumber: string;
   isZiraatBank?: boolean;
   isVakifKatilim?: boolean;
+  isEnpara?: boolean;
   statementNo: string;
   currency: string;
   openingBalance: Mt940Balance | null;
@@ -83,6 +88,7 @@ export interface ParseMt940Result {
     primaryIban: string;
     isZiraatDetected?: boolean;
     isVakifKatilimDetected?: boolean;
+    isEnparaDetected?: boolean;
   };
   warnings: string[];
 }
@@ -152,6 +158,22 @@ export async function readMt940FileWithTurkishEncoding(file: File): Promise<stri
       return new TextDecoder('iso-8859-9').decode(buffer);
     }
   }
+}
+
+export async function readBankStatementFile(file: File): Promise<string> {
+  const lowerName = (file.name || '').toLowerCase();
+  if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+    const XLSX = await import('xlsx');
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, { type: 'array', raw: false });
+    const firstSheetName = workbook.SheetNames[0];
+    if (!firstSheetName) {
+      throw new Error('Excel dosyasında geçerli çalışma sayfası bulunamadı.');
+    }
+    const sheet = workbook.Sheets[firstSheetName];
+    return XLSX.utils.sheet_to_csv(sheet, { FS: ';', RS: '\n', blankrows: false });
+  }
+  return readMt940FileWithTurkishEncoding(file);
 }
 
 function normalizeForMatch(str: string): string {
@@ -334,8 +356,14 @@ export function createBankMt940Api(apiPrefix: string) {
       return res.json();
     },
 
-    async getSample(iban?: string): Promise<{ success: boolean; content?: string; error?: string }> {
-      const q = iban ? `?iban=${encodeURIComponent(iban)}` : '';
+    async getSample(
+      iban?: string,
+      format?: 'mt940' | 'csv'
+    ): Promise<{ success: boolean; content?: string; format?: string; error?: string }> {
+      const qs = new URLSearchParams();
+      if (iban) qs.set('iban', iban);
+      if (format) qs.set('format', format);
+      const q = qs.toString() ? `?${qs.toString()}` : '';
       const res = await fetch(`${apiPrefix}/sample${q}`, {
         headers: getTenantHeaders(),
       });
@@ -346,3 +374,4 @@ export function createBankMt940Api(apiPrefix: string) {
 
 export const ziraatMt940Api = createBankMt940Api('/api/ziraat/mt940');
 export const vakifKatilimMt940Api = createBankMt940Api('/api/vakifkatilim/mt940');
+export const enparaMt940Api = createBankMt940Api('/api/enpara/mt940');

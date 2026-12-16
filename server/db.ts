@@ -10,6 +10,7 @@ if (!process.env.DATABASE_URL || process.env.DATABASE_URL.includes('esilayazilim
 
 let pool: mysql.Pool | null = null;
 let isDummyPool = false;
+let mysqlInitialized = false;
 let configuredDatabaseUrl: string = process.env.DATABASE_URL || DEFAULT_MYSQL_URI;
 let lastDbError: { code?: string; message: string; timestamp: string; hint?: string } | null = null;
 let reconnectTimer: ReturnType<typeof setInterval> | null = null;
@@ -73,6 +74,33 @@ export function getLastDbError() {
   return lastDbError;
 }
 
+export function isMysqlConnected(): boolean {
+  return Boolean(
+    mysqlInitialized &&
+      !isDummyPool &&
+      !lastDbError &&
+      process.env.DATABASE_URL &&
+      process.env.DATABASE_URL.startsWith('mysql')
+  );
+}
+
+export function isMysqlFailoverError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return (
+    code === 'ER_ACCESS_DENIED_ERROR' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'ECONNRESET' ||
+    code === 'PROTOCOL_CONNECTION_LOST' ||
+    code === 'EPIPE' ||
+    msg.includes('Access denied') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ECONNREFUSED')
+  );
+}
+
 function buildErrorHint(err: any): string {
   const code = err?.code || '';
   const msg = String(err?.message || '');
@@ -112,6 +140,7 @@ export async function resetPool(newDatabaseUrl?: string) {
     pool = null;
     isDummyPool = false;
   }
+  mysqlInitialized = false;
   lastDbError = null;
 }
 
@@ -182,6 +211,8 @@ export function ensureAutoReconnect() {
         } catch {
           // ignore sync errors
         }
+        mysqlInitialized = true;
+        lastDbError = null;
         console.log('Connected to live MySQL (185.81.155.36:3306 / esilayaz_esilaticari) successfully.');
       }
     } finally {
@@ -224,6 +255,9 @@ export function getPool() {
       });
 
       (pool as any).on?.('error', (err: any) => {
+        if (isMysqlFailoverError(err)) {
+          mysqlInitialized = false;
+        }
         lastDbError = {
           code: err?.code,
           message: err?.message || String(err),
@@ -255,6 +289,7 @@ export function getPool() {
                                       (error.message && error.message.includes('ETIMEDOUT'));
 
             if (error.code === 'ER_ACCESS_DENIED_ERROR') {
+              mysqlInitialized = false;
               lastDbError = {
                 code: error.code,
                 message: error.message || String(error),
@@ -271,6 +306,7 @@ export function getPool() {
               const duration = Date.now() - startTime;
               retries--;
               if (retries === 0) {
+                 mysqlInitialized = false;
                  lastDbError = {
                    code: error.code,
                    message: error.message || String(error),
@@ -319,18 +355,33 @@ export function getPool() {
                                       error.code === 'ENOTFOUND' ||
                                       (error.message && error.message.includes('ETIMEDOUT'));
                                       
+            if (error.code === 'ER_ACCESS_DENIED_ERROR') {
+              mysqlInitialized = false;
+              lastDbError = {
+                code: error.code,
+                message: error.message || String(error),
+                timestamp: new Date().toISOString(),
+                hint: buildErrorHint(error),
+              };
+              process.env.DATABASE_URL = '';
+              ensureAutoReconnect();
+              notifyAdminDbDisconnect(error, 'MySQL Erişim Reddedildi (ER_ACCESS_DENIED_ERROR)').catch(() => {});
+              throw error;
+            }
+
             if (isConnectionError) {
               const duration = Date.now() - startTime;
               console.warn(`[DB GetConnection] Bağlantı hatası (${duration}ms). Hata: ${error.code}. Kalan deneme: ${retries - 1}`);
               retries--;
               if (retries === 0) {
+                 mysqlInitialized = false;
                  lastDbError = {
                    code: error.code,
                    message: error.message || String(error),
                    timestamp: new Date().toISOString(),
                    hint: buildErrorHint(error),
                  };
-                 notifyAdminDbDisconnect(error, `Bağlantı Havuzundan Bağlantı Alınamadı (${duration}ms)`).catch(console.error);
+                 notifyAdminDbDisconnect(error, `Bağlantı Havuzundan Bağlantı Alınamadı (${duration}ms)`).catch(() => {});
                  throw new Error(`Veritabanına bağlanılamadı (${error.code} - ${duration}ms). Lütfen hosting panelinizden 'Uzak MySQL' erişimine izin verin.`);
               }
               await new Promise(res => setTimeout(res, 400));
@@ -646,6 +697,71 @@ export async function initDb() {
               }
             }
           }
+        }
+      },
+
+      {
+        name: '023_create_enpara_mt940_tables',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS enpara_mt940_config (
+              vkn VARCHAR(50) PRIMARY KEY,
+              enabled BOOLEAN DEFAULT FALSE,
+              customerNo VARCHAR(100),
+              institutionCode VARCHAR(100),
+              username VARCHAR(150),
+              password TEXT,
+              defaultIban VARCHAR(40),
+              defaultBankAccountId VARCHAR(100),
+              endpointUrl VARCHAR(500),
+              autoSyncBalance BOOLEAN DEFAULT TRUE,
+              autoMatchCustomers BOOLEAN DEFAULT TRUE,
+              lastSyncAt VARCHAR(50),
+              updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS enpara_mt940_imports (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              source VARCHAR(30) NOT NULL DEFAULT 'file',
+              fileName VARCHAR(255),
+              accountIban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              statementNo VARCHAR(80),
+              openingBalance DECIMAL(15,2) NULL,
+              closingBalance DECIMAL(15,2) NULL,
+              totalRows INT DEFAULT 0,
+              importedCount INT DEFAULT 0,
+              skippedCount INT DEFAULT 0,
+              totalInflow DECIMAL(15,2) DEFAULT 0,
+              totalOutflow DECIMAL(15,2) DEFAULT 0,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              INDEX idx_enp_imp_vkn_created (vkn, createdAt)
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS enpara_mt940_transactions (
+              id VARCHAR(100) PRIMARY KEY,
+              vkn VARCHAR(50) NOT NULL,
+              importId VARCHAR(100) NOT NULL,
+              fingerprint VARCHAR(64) NOT NULL,
+              accountIban VARCHAR(40),
+              bankAccountId VARCHAR(100),
+              cashTransactionId VARCHAR(100),
+              customerId VARCHAR(100),
+              valueDate VARCHAR(20),
+              direction VARCHAR(20),
+              amount DECIMAL(15,2) DEFAULT 0,
+              category VARCHAR(80),
+              channel VARCHAR(40),
+              bankRef VARCHAR(120),
+              narrative TEXT,
+              createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE KEY uniq_enp_tx_vkn_fp (vkn, fingerprint),
+              INDEX idx_enp_tx_vkn_date (vkn, valueDate)
+            )
+          `);
         }
       },
 
@@ -1596,8 +1712,10 @@ export async function initDb() {
     await syncMissingDataToMysql(client);
 
     console.log("Database initialized successfully (185.81.155.36:3306 / esilayaz_esilaticari).");
+    mysqlInitialized = true;
     lastDbError = null;
   } catch (err: any) {
+    mysqlInitialized = false;
     lastDbError = {
       code: err?.code,
       message: err?.message || String(err),

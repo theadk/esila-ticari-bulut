@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from './db.js';
+import { getPool, isMysqlConnected } from './db.js';
 import { getFallbackTable, insertFallbackRow, updateFallbackRow } from './fallbackDb.js';
 
 export type KasaCategory =
@@ -139,7 +139,7 @@ const MAX_MT940_CONTENT_BYTES = 5 * 1024 * 1024; // 5 MB
 let tablesInitialized = false;
 
 function isMysqlActive(): boolean {
-  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql'));
+  return isMysqlConnected();
 }
 
 export function maskSecret(value: string): string {

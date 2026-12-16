@@ -101,7 +101,77 @@ const mapUblUnit = (unitCode?: string): string => {
   return unitCode || 'Adet';
 };
 
-const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): any | null => {
+const extractUblPartyInfo = (partyWrapper: any, fallbackName: string) => {
+  const partyNode = getXmlNode(partyWrapper, 'Party') || partyWrapper;
+
+  let name = getXmlVal(getXmlNode(getXmlNode(partyNode, 'PartyName'), 'Name'));
+  if (!name) {
+    name = getXmlVal(getXmlNode(getXmlNode(partyNode, 'PartyLegalEntity'), 'RegistrationName'));
+  }
+  if (!name) {
+    const person = getXmlNode(partyNode, 'Person');
+    if (person) {
+      const firstName = getXmlVal(getXmlNode(person, 'FirstName'));
+      const familyName = getXmlVal(getXmlNode(person, 'FamilyName'));
+      name = `${firstName} ${familyName}`.trim();
+    }
+  }
+  if (!name) name = fallbackName;
+
+  let taxNumber = '';
+  const partyIdentifications = toArray(getXmlNode(partyNode, 'PartyIdentification'));
+  for (const pid of partyIdentifications) {
+    const idNode = getXmlNode(pid, 'ID');
+    const scheme = String(idNode?.['@_schemeID'] || '').toUpperCase();
+    const idVal = getXmlVal(idNode);
+    if (idVal && (scheme === 'VKN' || scheme === 'TCKN' || /^\d{10,11}$/.test(idVal))) {
+      taxNumber = idVal;
+      break;
+    }
+  }
+  if (!taxNumber) {
+    const partyTaxSchemes = toArray(getXmlNode(partyNode, 'PartyTaxScheme'));
+    for (const pts of partyTaxSchemes) {
+      const cmpId = getXmlVal(getXmlNode(pts, 'CompanyID'));
+      if (cmpId) {
+        taxNumber = cmpId;
+        break;
+      }
+    }
+  }
+
+  let taxOffice = '';
+  const taxSchemesInfo = toArray(getXmlNode(partyNode, 'PartyTaxScheme'));
+  for (const pts of taxSchemesInfo) {
+    const tOffice = getXmlVal(getXmlNode(getXmlNode(pts, 'TaxScheme'), 'Name'));
+    if (tOffice) {
+      taxOffice = tOffice;
+      break;
+    }
+  }
+
+  const postalAddress = getXmlNode(partyNode, 'PostalAddress');
+  const city = getXmlVal(getXmlNode(postalAddress, 'CityName'));
+  const district = getXmlVal(getXmlNode(postalAddress, 'CitySubdivisionName'));
+  const streetParts = [
+    getXmlVal(getXmlNode(postalAddress, 'StreetName')),
+    getXmlVal(getXmlNode(postalAddress, 'BuildingName')),
+    getXmlVal(getXmlNode(postalAddress, 'BuildingNumber')),
+    getXmlVal(getXmlNode(postalAddress, 'Room')),
+  ].filter(Boolean);
+  const address = streetParts.join(' ').trim();
+  const contactNode = getXmlNode(partyNode, 'Contact');
+  const phone = getXmlVal(getXmlNode(contactNode, 'Telephone'));
+  const email = getXmlVal(getXmlNode(contactNode, 'ElectronicMail'));
+
+  return { name, taxNumber, taxOffice, city, district, address, phone, email };
+};
+
+const parseUblXmlToInvoice = (
+  xmlText: string,
+  existingProducts: any[] = [],
+  direction: 'incoming' | 'outgoing' = 'incoming'
+): any | null => {
   const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
@@ -117,7 +187,8 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
   }
   if (!invoiceData || typeof invoiceData !== 'object') return null;
 
-  const invId = getXmlVal(getXmlNode(invoiceData, 'ID')) || `GELEN-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const defaultPrefix = direction === 'outgoing' ? 'GIDEN' : 'GELEN';
+  const invId = getXmlVal(getXmlNode(invoiceData, 'ID')) || `${defaultPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const issueDate = getXmlVal(getXmlNode(invoiceData, 'IssueDate')) || new Date().toISOString().split('T')[0];
 
   let dueDate = getXmlVal(getXmlNode(invoiceData, 'DueDate'));
@@ -138,81 +209,111 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
   const currency = getXmlVal(getXmlNode(invoiceData, 'DocumentCurrencyCode')) || 'TRY';
   const exchangeRate = parseXmlNumber(getXmlNode(getXmlNode(invoiceData, 'PricingExchangeRate'), 'CalculationRate'), 1) || 1;
 
-  const supplierPartyWrapper = getXmlNode(invoiceData, 'AccountingSupplierParty');
-  const supplierNode = getXmlNode(supplierPartyWrapper, 'Party') || supplierPartyWrapper;
+  const supplierInfo = extractUblPartyInfo(getXmlNode(invoiceData, 'AccountingSupplierParty'), 'Bilinmeyen Satıcı');
+  const customerInfo = extractUblPartyInfo(getXmlNode(invoiceData, 'AccountingCustomerParty'), 'Bilinmeyen Alıcı');
+  const counterparty = direction === 'outgoing' ? customerInfo : supplierInfo;
 
-  let supplierName = getXmlVal(getXmlNode(getXmlNode(supplierNode, 'PartyName'), 'Name'));
-  if (!supplierName) {
-    supplierName = getXmlVal(getXmlNode(getXmlNode(supplierNode, 'PartyLegalEntity'), 'RegistrationName'));
-  }
-  if (!supplierName) {
-    const person = getXmlNode(supplierNode, 'Person');
-    if (person) {
-      const firstName = getXmlVal(getXmlNode(person, 'FirstName'));
-      const familyName = getXmlVal(getXmlNode(person, 'FamilyName'));
-      supplierName = `${firstName} ${familyName}`.trim();
-    }
-  }
-  if (!supplierName) supplierName = 'Bilinmeyen Satıcı';
+  const rawProfileId = (getXmlVal(getXmlNode(invoiceData, 'ProfileID')) || '').trim().toUpperCase();
+  const rawInvoiceType = (getXmlVal(getXmlNode(invoiceData, 'InvoiceTypeCode')) || 'SATIS').trim().toUpperCase();
 
-  let supplierTaxNumber = '';
-  const partyIdentifications = toArray(getXmlNode(supplierNode, 'PartyIdentification'));
-  for (const pid of partyIdentifications) {
-    const idNode = getXmlNode(pid, 'ID');
-    const scheme = String(idNode?.['@_schemeID'] || '').toUpperCase();
-    const idVal = getXmlVal(idNode);
-    if (idVal && (scheme === 'VKN' || scheme === 'TCKN' || /^\d{10,11}$/.test(idVal))) {
-      supplierTaxNumber = idVal;
-      break;
-    }
-  }
-  if (!supplierTaxNumber) {
-    const partyTaxSchemes = toArray(getXmlNode(supplierNode, 'PartyTaxScheme'));
-    for (const pts of partyTaxSchemes) {
-      const cmpId = getXmlVal(getXmlNode(pts, 'CompanyID'));
-      if (cmpId) {
-        supplierTaxNumber = cmpId;
-        break;
-      }
-    }
-  }
+  const isEArsivOutgoing =
+    direction === 'outgoing' &&
+    (rawProfileId.includes('ARSIV') || /^EA[RP]/i.test(invId));
 
-  let supplierTaxOffice = '';
-  const taxSchemesInfo = toArray(getXmlNode(supplierNode, 'PartyTaxScheme'));
-  for (const pts of taxSchemesInfo) {
-    const tOffice = getXmlVal(getXmlNode(getXmlNode(pts, 'TaxScheme'), 'Name'));
-    if (tOffice) {
-      supplierTaxOffice = tOffice;
-      break;
-    }
-  }
+  const resolvedChannelType =
+    direction === 'incoming'
+      ? 'Gelen Fatura'
+      : isEArsivOutgoing
+      ? 'E-Arşiv Fatura'
+      : 'E-Fatura';
 
-  const postalAddress = getXmlNode(supplierNode, 'PostalAddress');
-  const supplierCity = getXmlVal(getXmlNode(postalAddress, 'CityName'));
-  const supplierDistrict = getXmlVal(getXmlNode(postalAddress, 'CitySubdivisionName'));
-  const streetParts = [
-    getXmlVal(getXmlNode(postalAddress, 'StreetName')),
-    getXmlVal(getXmlNode(postalAddress, 'BuildingName')),
-    getXmlVal(getXmlNode(postalAddress, 'BuildingNumber')),
-    getXmlVal(getXmlNode(postalAddress, 'Room')),
-  ].filter(Boolean);
-  const supplierAddress = streetParts.join(' ').trim();
-  const contactNode = getXmlNode(supplierNode, 'Contact');
-  const supplierPhone = getXmlVal(getXmlNode(contactNode, 'Telephone'));
-  const supplierEmail = getXmlVal(getXmlNode(contactNode, 'ElectronicMail'));
+  const resolvedScenario =
+    rawProfileId || (isEArsivOutgoing ? 'EARSIVFATURA' : direction === 'outgoing' ? 'TICARIFATURA' : 'TEMELFATURA');
 
   const legalTotalNode = getXmlNode(invoiceData, 'LegalMonetaryTotal');
   const payableAmount = parseXmlNumber(getXmlNode(legalTotalNode, 'PayableAmount'), 0);
   const taxExclusiveAmount = parseXmlNumber(getXmlNode(legalTotalNode, 'TaxExclusiveAmount'), 0);
   const taxInclusiveAmount = parseXmlNumber(getXmlNode(legalTotalNode, 'TaxInclusiveAmount'), payableAmount);
 
+  // Separate KDV (0015) and Konaklama Vergisi (0059), plus extract exemption codes
   let taxTotal = 0;
+  let kdvTaxTotal = 0;
+  let accommodationTaxAmount = 0;
+  let accommodationTaxRate = 0;
+  let exemptionCode = '';
+  let exemptionReason = '';
+
   const taxTotals = toArray(getXmlNode(invoiceData, 'TaxTotal'));
-  if (taxTotals.length > 0) {
-    taxTotal = parseXmlNumber(getXmlNode(taxTotals[0], 'TaxAmount'), 0);
+  for (const tt of taxTotals) {
+    const subs = toArray(getXmlNode(tt, 'TaxSubtotal'));
+    if (subs.length === 0) {
+      const amt = parseXmlNumber(getXmlNode(tt, 'TaxAmount'), 0);
+      if (amt > 0 && !taxTotal) taxTotal = amt;
+      continue;
+    }
+    for (const sub of subs) {
+      const cat = getXmlNode(sub, 'TaxCategory');
+      const scheme = getXmlNode(cat, 'TaxScheme');
+      const taxCode = getXmlVal(getXmlNode(scheme, 'TaxTypeCode')).trim();
+      const subAmt = parseXmlNumber(getXmlNode(sub, 'TaxAmount'), 0);
+      const subPercent = parseXmlNumber(getXmlNode(sub, 'Percent'), parseXmlNumber(getXmlNode(cat, 'Percent'), 0));
+      const exCode = getXmlVal(getXmlNode(cat, 'TaxExemptionReasonCode'));
+      const exReason = getXmlVal(getXmlNode(cat, 'TaxExemptionReason'));
+      if (exCode && !exemptionCode) exemptionCode = exCode;
+      if (exReason && !exemptionReason) exemptionReason = exReason;
+
+      if (taxCode === '0059') {
+        accommodationTaxAmount += subAmt;
+        if (subPercent > 0) accommodationTaxRate = subPercent;
+      } else if (taxCode === '0015' || !taxCode) {
+        kdvTaxTotal += subAmt;
+      }
+    }
   }
-  if (!taxTotal && taxInclusiveAmount && taxExclusiveAmount) {
-    taxTotal = Math.max(0, Number((taxInclusiveAmount - taxExclusiveAmount).toFixed(2)));
+  if (kdvTaxTotal > 0) {
+    taxTotal = Number(kdvTaxTotal.toFixed(2));
+  } else if (!taxTotal && taxTotals.length > 0) {
+    const firstAmt = parseXmlNumber(getXmlNode(taxTotals[0], 'TaxAmount'), 0);
+    taxTotal = Math.max(0, Number((firstAmt - accommodationTaxAmount).toFixed(2)));
+  }
+  if (!taxTotal && rawInvoiceType !== 'ISTISNA' && rawInvoiceType !== 'YATIRIMTESVIK' && taxInclusiveAmount && taxExclusiveAmount) {
+    taxTotal = Math.max(0, Number((taxInclusiveAmount - taxExclusiveAmount - accommodationTaxAmount).toFixed(2)));
+  }
+
+  // Withholding Tax (Tevkifat)
+  let withholdingAmount = 0;
+  let withholdingCode = '';
+  let withholdingRate = 0;
+  const withholdingNodes = toArray(getXmlNode(invoiceData, 'WithholdingTaxTotal'));
+  for (const wn of withholdingNodes) {
+    withholdingAmount += parseXmlNumber(getXmlNode(wn, 'TaxAmount'), 0);
+    const wSubs = toArray(getXmlNode(wn, 'TaxSubtotal'));
+    for (const ws of wSubs) {
+      const wCat = getXmlNode(ws, 'TaxCategory');
+      const wScheme = getXmlNode(wCat, 'TaxScheme');
+      const wCode =
+        getXmlVal(getXmlNode(wScheme, 'TaxTypeCode')) ||
+        getXmlVal(getXmlNode(wCat, 'TaxExemptionReasonCode'));
+      const wPercent = parseXmlNumber(getXmlNode(ws, 'Percent'), parseXmlNumber(getXmlNode(wCat, 'Percent'), 0));
+      if (wCode && !withholdingCode) withholdingCode = wCode;
+      if (wPercent > 0 && !withholdingRate) withholdingRate = wPercent;
+    }
+  }
+  withholdingAmount = Number(withholdingAmount.toFixed(2));
+
+  // Return Invoice Reference (İade / Tevkifat İade)
+  let returnInvoiceNumber = '';
+  let returnInvoiceDate = '';
+  const billingRefs = toArray(getXmlNode(invoiceData, 'BillingReference'));
+  for (const br of billingRefs) {
+    const docRef = getXmlNode(br, 'InvoiceDocumentReference');
+    const refId = getXmlVal(getXmlNode(docRef, 'ID'));
+    const refDate = getXmlVal(getXmlNode(docRef, 'IssueDate'));
+    if (refId) {
+      returnInvoiceNumber = refId;
+      returnInvoiceDate = refDate;
+      break;
+    }
   }
 
   const invoiceLines = toArray(getXmlNode(invoiceData, 'InvoiceLine'));
@@ -245,7 +346,16 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
     for (const ltt of lineTaxTotals) {
       const taxSubtotals = toArray(getXmlNode(ltt, 'TaxSubtotal'));
       for (const sub of taxSubtotals) {
-        const percent = parseXmlNumber(getXmlNode(getXmlNode(sub, 'TaxCategory'), 'Percent'), NaN);
+        const cat = getXmlNode(sub, 'TaxCategory');
+        const scheme = getXmlNode(cat, 'TaxScheme');
+        const tCode = getXmlVal(getXmlNode(scheme, 'TaxTypeCode')).trim();
+        if (tCode === '0059') continue;
+        const exCode = getXmlVal(getXmlNode(cat, 'TaxExemptionReasonCode'));
+        const exReason = getXmlVal(getXmlNode(cat, 'TaxExemptionReason'));
+        if (exCode && !exemptionCode) exemptionCode = exCode;
+        if (exReason && !exemptionReason) exemptionReason = exReason;
+
+        const percent = parseXmlNumber(getXmlNode(cat, 'Percent'), NaN);
         const directPercent = parseXmlNumber(getXmlNode(sub, 'Percent'), NaN);
         const resolved = Number.isFinite(percent) ? percent : directPercent;
         if (Number.isFinite(resolved) && resolved >= 0) {
@@ -272,6 +382,7 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
       productName: name,
       quantity: qty,
       unit,
+      unitPrice: Number(netPrice.toFixed(4)),
       netPrice: Number(netPrice.toFixed(4)),
       price: Number.isFinite(taxInclusivePrice) ? taxInclusivePrice : 0,
       taxRate,
@@ -279,6 +390,7 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
   });
 
   const finalAmount = payableAmount || taxInclusiveAmount || 0;
+  const payableTaxTotal = Math.max(0, Number((taxTotal - withholdingAmount).toFixed(2)));
 
   return {
     id: invId,
@@ -287,18 +399,25 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
     note,
     currency,
     exchangeRate,
-    customerName: supplierName,
-    supplierTaxNumber,
-    supplierTaxOffice,
-    supplierAddress,
-    supplierCity,
-    supplierDistrict,
-    supplierPhone,
-    supplierEmail,
+    customerName: counterparty.name,
+    customerTaxNumber: direction === 'outgoing' ? counterparty.taxNumber : undefined,
+    customerTaxOffice: direction === 'outgoing' ? counterparty.taxOffice : undefined,
+    customerAddress: direction === 'outgoing' ? counterparty.address : undefined,
+    customerCity: direction === 'outgoing' ? counterparty.city : undefined,
+    customerDistrict: direction === 'outgoing' ? counterparty.district : undefined,
+    customerPhone: direction === 'outgoing' ? counterparty.phone : undefined,
+    customerEmail: direction === 'outgoing' ? counterparty.email : undefined,
+    supplierTaxNumber: supplierInfo.taxNumber,
+    supplierTaxOffice: supplierInfo.taxOffice,
+    supplierAddress: supplierInfo.address,
+    supplierCity: supplierInfo.city,
+    supplierDistrict: supplierInfo.district,
+    supplierPhone: supplierInfo.phone,
+    supplierEmail: supplierInfo.email,
     amount: finalAmount,
-    type: 'Gelen Fatura',
-    scenario: getXmlVal(getXmlNode(invoiceData, 'ProfileID')) || 'TEMELFATURA',
-    invoiceType: getXmlVal(getXmlNode(invoiceData, 'InvoiceTypeCode')) || 'SATIS',
+    type: resolvedChannelType,
+    scenario: resolvedScenario,
+    invoiceType: rawInvoiceType,
     date: issueDate,
     dueDate,
     status: 'Onaylandı',
@@ -307,6 +426,18 @@ const parseUblXmlToInvoice = (xmlText: string, existingProducts: any[] = []): an
     items: parsedItems,
     subTotal: taxExclusiveAmount,
     taxTotal,
+    payableTaxTotal,
+    withholdingAmount: withholdingAmount > 0 ? withholdingAmount : undefined,
+    withholdingCode: withholdingCode || undefined,
+    withholdingRate: withholdingRate > 0 ? withholdingRate : undefined,
+    accommodationTaxAmount: accommodationTaxAmount > 0 ? Number(accommodationTaxAmount.toFixed(2)) : undefined,
+    accommodationTaxRate: accommodationTaxRate > 0 ? accommodationTaxRate : undefined,
+    returnInvoiceNumber: returnInvoiceNumber || undefined,
+    returnInvoiceDate: returnInvoiceDate || undefined,
+    exceptionCode: (rawInvoiceType === 'ISTISNA' || rawInvoiceType === 'YATIRIMTESVIK') ? (exemptionCode || undefined) : undefined,
+    exceptionReason: (rawInvoiceType === 'ISTISNA' || rawInvoiceType === 'YATIRIMTESVIK') ? (exemptionReason || undefined) : undefined,
+    exportRegisteredCode: rawInvoiceType === 'IHRACKAYITLI' ? (exemptionCode || undefined) : undefined,
+    specialBaseCode: rawInvoiceType === 'OZELMATRAH' ? (exemptionCode || undefined) : undefined,
     total: finalAmount,
   };
 };
@@ -1480,6 +1611,12 @@ export const EFatura: React.FC = () => {
   const [targetWarehouseName, setTargetWarehouseName] = useState<string>('Gelen Fatura');
   const [isProcessingIncoming, setIsProcessingIncoming] = useState<boolean>(false);
 
+  const [pendingOutgoingInvoices, setPendingOutgoingInvoices] = useState<any[]>([]);
+  const [isProcessingOutgoingXml, setIsProcessingOutgoingXml] = useState<boolean>(false);
+  const [outgoingImportStatus, setOutgoingImportStatus] = useState<'Onaylandı' | 'Gönderildi' | 'Taslak'>('Onaylandı');
+  const [outgoingImportCreateCustomers, setOutgoingImportCreateCustomers] = useState<boolean>(true);
+  const [outgoingImportPostBalance, setOutgoingImportPostBalance] = useState<boolean>(false);
+
   const outboxInvoices = invoices.filter((inv) => inv.status !== "Taslak" && inv.type !== "Gelen Fatura");
   const outboxStats = {
     total: outboxInvoices.length,
@@ -1532,6 +1669,249 @@ export const EFatura: React.FC = () => {
       toast.error('Geçerli bir e-Fatura formatında XML dosyası bulunamadı.');
     }
     e.target.value = '';
+  };
+
+  const handleOutgoingXmlUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []) as File[];
+    if (!files.length) return;
+
+    const parsedInvoices: any[] = [];
+    for (const file of files) {
+      try {
+        const xmlText = await file.text();
+        const parsed = parseUblXmlToInvoice(xmlText, store.products || [], 'outgoing');
+        if (parsed) {
+          parsedInvoices.push(parsed);
+        }
+      } catch (err) {
+        console.error('Giden XML ayrıştırma hatası:', err);
+      }
+    }
+
+    if (parsedInvoices.length > 0) {
+      setOutgoingImportStatus('Onaylandı');
+      setPendingOutgoingInvoices(parsedInvoices);
+    } else {
+      toast.error('Geçerli bir UBL-TR e-Fatura / e-Arşiv XML dosyası bulunamadı.');
+    }
+    e.target.value = '';
+  };
+
+  const handleConfirmOutgoingXmlImport = async () => {
+    if (pendingOutgoingInvoices.length === 0) return;
+
+    setIsProcessingOutgoingXml(true);
+    const loadingToast = toast.loading('Giden XML faturaları içe aktarılıyor...');
+
+    try {
+      const existingInvoices = [...(store.eInvoices || [])];
+      const existingIds = new Set(existingInvoices.map((i: any) => String(i.id)));
+      const existingUuids = new Set(
+        existingInvoices.map((i: any) => String(i.uuid || '').trim()).filter(Boolean)
+      );
+
+      const toAdd = pendingOutgoingInvoices.filter((inv) => {
+        const idExists = existingIds.has(String(inv.id));
+        const uuidExists = inv.uuid && existingUuids.has(String(inv.uuid).trim());
+        return !idExists && !uuidExists;
+      });
+
+      const skippedCount = pendingOutgoingInvoices.length - toAdd.length;
+      if (toAdd.length === 0) {
+        toast.dismiss(loadingToast);
+        toast.error('Seçili XML faturalarının tamamı sistemde zaten kayıtlı.');
+        setPendingOutgoingInvoices([]);
+        return;
+      }
+
+      let workingCustomers: any[] = [...(store.customers || [])];
+      let workingTransactions: any[] = [...(store.transactions || [])];
+      let customersMutated = false;
+      let transactionsMutated = false;
+      let createdCustomersCount = 0;
+
+      if (outgoingImportCreateCustomers || outgoingImportPostBalance) {
+        try {
+          invalidateApiCache('/api/customers');
+          const custRes = await apiFetch('/api/customers');
+          if (custRes.ok) {
+            const freshCust = await custRes.json();
+            if (Array.isArray(freshCust)) {
+              workingCustomers = freshCust.map((c: any) => ({ ...c, balance: Number(c.balance) || 0 }));
+            }
+          }
+        } catch {
+          // fallback to current store customers
+        }
+      }
+
+      const savedInvoices: any[] = [];
+
+      for (let idx = 0; idx < toAdd.length; idx++) {
+        const rawInv = toAdd[idx];
+        const isEArsiv = rawInv.type === 'E-Arşiv Fatura';
+        const invToSave: any = {
+          ...rawInv,
+          type: isEArsiv ? 'E-Arşiv Fatura' : 'E-Fatura',
+          scenario: isEArsiv ? 'EARSIVFATURA' : (rawInv.scenario || 'TICARIFATURA'),
+          status: outgoingImportStatus,
+          gibStatusExplanation:
+            outgoingImportStatus === 'Onaylandı'
+              ? 'XML ile Giden Kutusuna içe aktarıldı.'
+              : outgoingImportStatus === 'Gönderildi'
+              ? 'XML ile içe aktarıldı (Gönderildi).'
+              : 'XML ile taslak olarak içe aktarıldı.',
+        };
+
+        const rawAmount = Number(invToSave.total) || Number(invToSave.amount) || 0;
+        const rate =
+          invToSave.currency && invToSave.currency !== 'TRY' && Number(invToSave.exchangeRate) > 0
+            ? Number(invToSave.exchangeRate)
+            : 1;
+        const invoiceAmountTry = Number((rawAmount * rate).toFixed(2));
+        const isReturn =
+          invToSave.invoiceType === 'IADE' || invToSave.invoiceType === 'TEVKIFATIADE';
+        const balanceDelta = isReturn ? -invoiceAmountTry : invoiceAmountTry;
+        const invDate = invToSave.date
+          ? String(invToSave.date).slice(0, 10)
+          : new Date().toISOString().split('T')[0];
+
+        if (outgoingImportCreateCustomers || outgoingImportPostBalance) {
+          const normTax = String(invToSave.customerTaxNumber || '').replace(/\D/g, '');
+          const normName = String(invToSave.customerName || '').trim().toLowerCase();
+
+          const existingCustIdx = workingCustomers.findIndex((c: any) => {
+            const cTax = String(c.taxNumber || c.tcNo || '').replace(/\D/g, '');
+            const cName = String(c.name || '').trim().toLowerCase();
+            const cComp = String(c.companyName || '').trim().toLowerCase();
+            if (normTax && cTax && normTax === cTax) return true;
+            if (normName && (cName === normName || cComp === normName)) return true;
+            return false;
+          });
+
+          let customerId = '';
+          if (existingCustIdx >= 0) {
+            const existingCust = workingCustomers[existingCustIdx];
+            customerId = existingCust.id;
+            if (outgoingImportPostBalance) {
+              const updatedCustomer = {
+                ...existingCust,
+                balance: Number(((Number(existingCust.balance) || 0) + balanceDelta).toFixed(2)),
+                taxNumber: existingCust.taxNumber || invToSave.customerTaxNumber || '',
+                taxOffice: existingCust.taxOffice || invToSave.customerTaxOffice || '',
+                address: existingCust.address || invToSave.customerAddress || '',
+                city: existingCust.city || invToSave.customerCity || '',
+                district: existingCust.district || invToSave.customerDistrict || '',
+                phone: existingCust.phone || invToSave.customerPhone || '',
+                email: existingCust.email || invToSave.customerEmail || '',
+              };
+              const custPutRes = await apiFetch(`/api/customers/${encodeURIComponent(customerId)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(updatedCustomer),
+              });
+              if (custPutRes.ok) {
+                workingCustomers[existingCustIdx] = updatedCustomer;
+                customersMutated = true;
+              }
+            }
+          } else if (outgoingImportCreateCustomers) {
+            customerId = `CUS-${Date.now()}-${idx}`;
+            const newCustomer = {
+              id: customerId,
+              customerType: normTax.length === 11 ? ('Şahıs' as const) : ('Tüzel' as const),
+              name: invToSave.customerName || 'Bilinmeyen Alıcı',
+              companyName: invToSave.customerName || 'Bilinmeyen Alıcı',
+              email: invToSave.customerEmail || '',
+              phone: invToSave.customerPhone || '',
+              address: invToSave.customerAddress || '',
+              city: invToSave.customerCity || '',
+              district: invToSave.customerDistrict || '',
+              taxNumber: invToSave.customerTaxNumber || '',
+              taxOffice: invToSave.customerTaxOffice || '',
+              balance: outgoingImportPostBalance ? balanceDelta : 0,
+              type: 'Alıcı' as const,
+              status: 'Aktif' as const,
+            };
+            const custPostRes = await apiFetch('/api/customers', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(newCustomer),
+            });
+            if (custPostRes.ok) {
+              workingCustomers.push(newCustomer);
+              customersMutated = true;
+              createdCustomersCount++;
+            }
+          }
+
+          if (customerId && outgoingImportPostBalance) {
+            const existingTx = workingTransactions.find(
+              (t: any) =>
+                String(t.customerId) === String(customerId) &&
+                (t.documentNo === invToSave.id || t.description?.includes(`(${invToSave.id})`))
+            );
+            if (!existingTx) {
+              const newTransaction = {
+                id: `TR-${Date.now()}-${idx}`,
+                customerId,
+                date: invDate,
+                type: 'Satış' as const,
+                amount: balanceDelta,
+                documentNo: invToSave.id,
+                description: isReturn
+                  ? `Giden İade Faturası XML İçe Aktarım (${invToSave.id})`
+                  : `Giden ${invToSave.type} XML İçe Aktarım (${invToSave.id})`,
+              };
+              const txRes = await apiFetch('/api/customer_transactions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(newTransaction),
+              });
+              if (txRes.ok) {
+                workingTransactions.push(newTransaction);
+                transactionsMutated = true;
+              }
+            }
+          }
+        }
+
+        await persistInvoiceRecord(invToSave);
+        savedInvoices.push(invToSave);
+      }
+
+      if (customersMutated) {
+        store.hydrateCustomers(workingCustomers);
+      }
+      if (transactionsMutated) {
+        store.hydrateTransactions(workingTransactions);
+      }
+
+      store.hydrateEInvoices([...savedInvoices, ...existingInvoices]);
+      invalidateApiCache();
+      setPendingOutgoingInvoices([]);
+      toast.dismiss(loadingToast);
+
+      const extras: string[] = [];
+      if (createdCustomersCount > 0) extras.push(`${createdCustomersCount} yeni cari oluşturuldu`);
+      if (outgoingImportPostBalance) extras.push('cari bakiyelerine işlendi');
+      if (skippedCount > 0) extras.push(`${skippedCount} mevcut fatura atlandı`);
+
+      toast.success(
+        `${savedInvoices.length} adet giden fatura XML ile içe aktarıldı.${extras.length > 0 ? ` (${extras.join(', ')})` : ''}`
+      );
+
+      if (outgoingImportStatus === 'Taslak') {
+        setActiveTab('Taslak');
+      } else {
+        setActiveTab('Giden');
+      }
+    } catch (err: any) {
+      toast.dismiss(loadingToast);
+      toast.error(`Giden XML içe aktarma hatası: ${err?.message || 'Bilinmeyen hata'}`);
+    } finally {
+      setIsProcessingOutgoingXml(false);
+    }
   };
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -2468,6 +2848,17 @@ const handleBulkPrint = () => {
                       className="rounded text-indigo-600 focus:ring-indigo-500"
                     />
                     <span>Otomatik Kontrol (60 sn)</span>
+                  </label>
+                  <label className="px-3 py-1.5 bg-emerald-600 text-white hover:bg-emerald-700 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer">
+                    <Upload size={14} />
+                    <span>XML İçe Aktar</span>
+                    <input
+                      type="file"
+                      accept=".xml"
+                      multiple
+                      className="hidden"
+                      onChange={handleOutgoingXmlUpload}
+                    />
                   </label>
                   <button
                     onClick={handleSyncOutboxFromKolay}
@@ -3830,6 +4221,236 @@ const handleBulkPrint = () => {
           </div>
         </div>
       )}
+
+      {/* Giden Faturalar Toplu XML İçe Aktarma Onay Modalı */}
+      {pendingOutgoingInvoices.length > 0 && (() => {
+        const existingIdSet = new Set((store.eInvoices || []).map((i: any) => String(i.id)));
+        const existingUuidSet = new Set(
+          (store.eInvoices || []).map((i: any) => String(i.uuid || '').trim()).filter(Boolean)
+        );
+        const newOnly = pendingOutgoingInvoices.filter(
+          (inv) =>
+            !existingIdSet.has(String(inv.id)) &&
+            !(inv.uuid && existingUuidSet.has(String(inv.uuid).trim()))
+        );
+        const totalKdvSum = newOnly.reduce((s, inv) => s + (Number(inv.taxTotal) || 0), 0);
+        const totalGrandSum = newOnly.reduce((s, inv) => s + (Number(inv.total || inv.amount) || 0), 0);
+
+        return (
+          <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between p-4 border-b border-gray-200">
+                <div>
+                  <h2 className="text-lg font-bold text-gray-900">
+                    Giden Fatura XML İçe Aktarma Onayı
+                  </h2>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    UBL-TR e-Fatura ve e-Arşiv XML dosyalarından alıcı, kalem, KDV ve GİB vergi detayları otomatik ayrıştırıldı.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setPendingOutgoingInvoices([])}
+                  disabled={isProcessingOutgoingXml}
+                  className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="px-4 py-3 bg-emerald-50/70 border-b border-emerald-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-950">
+                    <span>Kayıt Durumu:</span>
+                    <select
+                      value={outgoingImportStatus}
+                      onChange={(e) =>
+                        setOutgoingImportStatus(e.target.value as 'Onaylandı' | 'Gönderildi' | 'Taslak')
+                      }
+                      disabled={isProcessingOutgoingXml}
+                      className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded-lg text-xs font-medium text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value="Onaylandı">GİB Onaylı (Onaylandı)</option>
+                      <option value="Gönderildi">Gönderildi (Bekliyor)</option>
+                      <option value="Taslak">Taslak Olarak Kaydet</option>
+                    </select>
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={outgoingImportCreateCustomers}
+                      onChange={(e) => setOutgoingImportCreateCustomers(e.target.checked)}
+                      disabled={isProcessingOutgoingXml}
+                      className="rounded text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Olmayan Alıcı Carileri Otomatik Oluştur</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={outgoingImportPostBalance}
+                      onChange={(e) => setOutgoingImportPostBalance(e.target.checked)}
+                      disabled={isProcessingOutgoingXml}
+                      className="rounded text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Cari Bakiyesine Satış Olarak İşle</span>
+                  </label>
+                </div>
+
+                <div className="text-xs font-semibold text-emerald-800 tabular-nums">
+                  {newOnly.length} yeni fatura · Toplam:{' '}
+                  {totalGrandSum.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}
+                </div>
+              </div>
+
+              <div className="p-4 flex-1 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-gray-50 border-b border-gray-200 uppercase text-gray-500">
+                      <th className="p-2.5">Fatura No</th>
+                      <th className="p-2.5">Tarih</th>
+                      <th className="p-2.5">Kanal</th>
+                      <th className="p-2.5">GİB Tip</th>
+                      <th className="p-2.5">Alıcı VKN/TCKN</th>
+                      <th className="p-2.5">Alıcı Ünvan</th>
+                      <th className="p-2.5 text-center">Kalem</th>
+                      <th className="p-2.5 text-right">KDV</th>
+                      <th className="p-2.5 text-right">Genel Toplam</th>
+                      <th className="p-2.5 text-center">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pendingOutgoingInvoices.map((inv, idx) => {
+                      const isDuplicate =
+                        existingIdSet.has(String(inv.id)) ||
+                        Boolean(inv.uuid && existingUuidSet.has(String(inv.uuid).trim()));
+                      return (
+                        <tr
+                          key={`${inv.id}-${idx}`}
+                          className={`border-b last:border-0 border-gray-100 ${
+                            isDuplicate ? 'bg-amber-50/60 opacity-75' : 'hover:bg-gray-50'
+                          }`}
+                        >
+                          <td className="p-2.5 font-mono font-semibold text-gray-900 whitespace-nowrap">
+                            {inv.id}
+                            {isDuplicate && (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-sans font-semibold bg-amber-100 text-amber-800 rounded">
+                                Mevcut
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-gray-600 whitespace-nowrap tabular-nums">
+                            {inv.date ? new Date(inv.date).toLocaleDateString('tr-TR') : '-'}
+                          </td>
+                          <td className="p-2.5 whitespace-nowrap">
+                            <select
+                              value={inv.type}
+                              disabled={isDuplicate || isProcessingOutgoingXml}
+                              onChange={(e) => {
+                                const nextChannel = e.target.value;
+                                setPendingOutgoingInvoices((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          type: nextChannel,
+                                          scenario:
+                                            nextChannel === 'E-Arşiv Fatura'
+                                              ? 'EARSIVFATURA'
+                                              : item.scenario === 'EARSIVFATURA'
+                                              ? 'TICARIFATURA'
+                                              : item.scenario,
+                                        }
+                                      : item
+                                  )
+                                );
+                              }}
+                              className="px-2 py-1 border border-gray-200 rounded bg-white text-xs font-medium text-gray-800"
+                            >
+                              <option value="E-Fatura">E-Fatura</option>
+                              <option value="E-Arşiv Fatura">E-Arşiv Fatura</option>
+                            </select>
+                          </td>
+                          <td className="p-2.5 text-gray-700 whitespace-nowrap font-medium">
+                            {getInvoiceTypeDef(inv.invoiceType).shortLabel}
+                            {inv.withholdingAmount > 0 && (
+                              <span className="block text-[10px] text-amber-700">
+                                Tevkifat: {Number(inv.withholdingAmount).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-gray-600 font-mono whitespace-nowrap">
+                            {inv.customerTaxNumber || '-'}
+                          </td>
+                          <td className="p-2.5 text-gray-800 font-medium max-w-[200px] truncate">
+                            {inv.customerName}
+                          </td>
+                          <td className="p-2.5 text-center text-gray-600 tabular-nums">
+                            {inv.items?.length || 0}
+                          </td>
+                          <td className="p-2.5 text-right text-gray-700 tabular-nums whitespace-nowrap">
+                            {Number(inv.taxTotal || 0).toLocaleString('tr-TR', {
+                              style: 'currency',
+                              currency: inv.currency || 'TRY',
+                            })}
+                          </td>
+                          <td className="p-2.5 text-right font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                            {Number(inv.total || inv.amount || 0).toLocaleString('tr-TR', {
+                              style: 'currency',
+                              currency: inv.currency || 'TRY',
+                            })}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <button
+                              type="button"
+                              disabled={isProcessingOutgoingXml}
+                              onClick={() =>
+                                setPendingOutgoingInvoices((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="p-1 text-gray-400 hover:text-red-600 rounded transition-colors"
+                              title="Listeden çıkar"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-gray-200 bg-gray-50">
+                <div className="text-xs text-gray-600 tabular-nums">
+                  Toplam KDV: <strong className="text-gray-900">{totalKdvSum.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}</strong>
+                  {' · '}
+                  Genel Toplam: <strong className="text-emerald-700">{totalGrandSum.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })}</strong>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setPendingOutgoingInvoices([])}
+                    disabled={isProcessingOutgoingXml}
+                    className="px-4 py-2 border border-gray-300 text-gray-700 hover:bg-gray-100 rounded-lg text-sm font-medium transition-colors"
+                  >
+                    İptal
+                  </button>
+                  <button
+                    onClick={handleConfirmOutgoingXmlImport}
+                    disabled={isProcessingOutgoingXml || newOnly.length === 0}
+                    className="px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm"
+                  >
+                    <Check size={16} />
+                    {isProcessingOutgoingXml
+                      ? 'İçe Aktarılıyor...'
+                      : `${newOnly.length} Giden Faturayı İçe Aktar`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* GİB Mükellef & PK Etiket Sorgulama Modalı */}
       {isTaxpayerModalOpen && (

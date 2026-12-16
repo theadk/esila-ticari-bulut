@@ -123,6 +123,18 @@ import {
   generateSampleVakifKatilimMT940,
 } from "./server/vakifKatilimMt940.js";
 import {
+  parseEnparaMT940,
+  markEnparaDuplicates,
+  getEnparaConfig,
+  saveEnparaConfig,
+  sanitizeEnparaConfigForClient,
+  commitEnparaImportBatch,
+  listEnparaImports,
+  syncEnparaWebService,
+  generateSampleEnparaMT940,
+  generateSampleEnparaCSV,
+} from "./server/enparaMt940.js";
+import {
   buildEscPosBuffer,
   validatePrinterEndpoint,
   testNetworkPrinterConnection,
@@ -2142,6 +2154,123 @@ async function startServer() {
       const iban = req.query.iban ? String(req.query.iban) : undefined;
       const content = generateSampleVakifKatilimMT940(iban);
       return res.json({ success: true, content });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // =========================================================================
+  // ENPARA.COM / ENPARA BANK A.Ş. ENTEGRASYONU (MT940, Excel/CSV, Web Servisi)
+  // =========================================================================
+
+  app.get("/api/enpara/mt940/config", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const cfg = await getEnparaConfig(vkn);
+      return res.json({
+        success: true,
+        config: sanitizeEnparaConfigForClient(cfg),
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/enpara/mt940/config", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const saved = await saveEnparaConfig(vkn, req.body || {});
+      return res.json({
+        success: true,
+        config: sanitizeEnparaConfigForClient(saved),
+      });
+    } catch (error: any) {
+      return res.status(400).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/enpara/mt940/parse", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const content = typeof req.body?.content === "string" ? req.body.content : "";
+      if (!content.trim()) {
+        return res.status(400).json({ success: false, error: "Ayrıştırılacak Enpara ekstre içeriği boş." });
+      }
+      if (Buffer.byteLength(content, "utf8") > 5 * 1024 * 1024) {
+        return res.status(413).json({ success: false, error: "Ekstre dosya boyutu en fazla 5 MB olabilir." });
+      }
+      const parsed = parseEnparaMT940(content, vkn);
+      const enriched = await markEnparaDuplicates(vkn, parsed);
+      return res.json({ success: true, parsed: enriched });
+    } catch (error: any) {
+      return res.status(400).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/enpara/mt940/sync-webservice", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const { startDate, endDate, iban } = req.body || {};
+      const result = await syncEnparaWebService(vkn, {
+        startDate: String(startDate || ""),
+        endDate: String(endDate || ""),
+        iban: iban ? String(iban) : undefined,
+      });
+      return res.status(result.success ? 200 : result.needsConfig ? 400 : 502).json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.post("/api/enpara/mt940/commit", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const body = req.body || {};
+      const transactions = Array.isArray(body.transactions) ? body.transactions : [];
+      if (transactions.length === 0) {
+        return res.status(400).json({ success: false, error: "Aktarılacak en az bir hareket seçmelisiniz." });
+      }
+      if (transactions.length > 5000) {
+        return res.status(400).json({ success: false, error: "Tek seferde en fazla 5000 hareket aktarılabilir." });
+      }
+      const result = await commitEnparaImportBatch(vkn, {
+        source: body.source || "file",
+        fileName: String(body.fileName || "enpara-ekstre.mt940"),
+        accountIban: String(body.accountIban || ""),
+        bankAccountId: String(body.bankAccountId || "KASA"),
+        statementNo: String(body.statementNo || ""),
+        openingBalance: body.openingBalance !== null && body.openingBalance !== undefined ? Number(body.openingBalance) : null,
+        closingBalance: body.closingBalance !== null && body.closingBalance !== undefined ? Number(body.closingBalance) : null,
+        totalRows: Number(body.totalRows || transactions.length),
+        skippedCount: Number(body.skippedCount || 0),
+        transactions,
+      });
+      return res.json({ success: true, ...result });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  app.get("/api/enpara/mt940/history", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+      const limit = Number(req.query.limit) || 30;
+      const imports = await listEnparaImports(vkn, limit);
+      return res.json({ success: true, imports });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, imports: [], error: String(error?.message || error) });
+    }
+  });
+
+  app.get("/api/enpara/mt940/sample", async (req, res) => {
+    try {
+      const iban = req.query.iban ? String(req.query.iban) : undefined;
+      const format = String(req.query.format || "mt940").toLowerCase();
+      const content =
+        format === "csv" || format === "excel"
+          ? generateSampleEnparaCSV(iban)
+          : generateSampleEnparaMT940(iban);
+      return res.json({ success: true, content, format });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
     }

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { getPool } from "./db.js";
+import { getPool, isMysqlConnected } from "./db.js";
 import { getFallbackTable } from "./fallbackDb.js";
 import {
   buildUblTrInvoiceXml,
@@ -47,7 +47,7 @@ let workerRunning = false;
 let workerTimer: ReturnType<typeof setInterval> | null = null;
 
 function isMySqlActive(): boolean {
-  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+  return isMysqlConnected();
 }
 
 function toMysqlDatetime(d: Date): string {

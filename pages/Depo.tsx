@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map, Navigation, Layers, CheckSquare, Camera } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter } from 'lucide-react';
 import { Product, Warehouse, StockTransfer, OrderStatus, Order } from '../types';
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
@@ -7,6 +7,10 @@ import { useAppStore } from '../lib/store';
 import { isProductActive, getActiveProducts, PASSIVE_PRODUCT_MESSAGE } from '../lib/statusUtils';
 import { hasPermission } from '../lib/permissions';
 import { Html5QrcodeScanner } from 'html5-qrcode';
+import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
+import toast from 'react-hot-toast';
 
 export const Depo: React.FC = () => {
   const store = useAppStore();
@@ -20,6 +24,11 @@ export const Depo: React.FC = () => {
   const [allWarehouses, setAllWarehouses] = useState<Warehouse[]>([]);
   const [activeWarehouse, setActiveWarehouse] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [stockLevelFilter, setStockLevelFilter] = useState<'ALL' | 'IN_STOCK' | 'LOW' | 'OUT'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Aktif' | 'Pasif'>('ALL');
+  const [transferSearchTerm, setTransferSearchTerm] = useState<string>('');
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [products, setProducts] = useState<Product[]>([]);
   
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -349,30 +358,139 @@ export const Depo: React.FC = () => {
     }
   };
 
+  const getProductStockInWarehouse = (product: Product, warehouseName: string): number => {
+    if (warehouseName === 'ALL') {
+      if (product.warehouseStocks && product.warehouseStocks.length > 0) {
+        const allowedNames = new Set((warehouses || []).map((w) => w.name));
+        return product.warehouseStocks
+          .filter((ws) => allowedNames.size === 0 || allowedNames.has(ws.warehouseId))
+          .reduce((sum, ws) => sum + (Number(ws.stock) || 0), 0);
+      }
+      return Number(product.stock) || 0;
+    }
+    if (product.warehouseStocks && product.warehouseStocks.length > 0) {
+      const ws = product.warehouseStocks.find((item) => item.warehouseId === warehouseName);
+      return Number(ws?.stock) || 0;
+    }
+    return product.warehouse === warehouseName ? (Number(product.stock) || 0) : 0;
+  };
+
+  const getProductLocationInWarehouse = (product: Product, warehouseName: string): string => {
+    if (warehouseName !== 'ALL' && product.warehouseStocks && product.warehouseStocks.length > 0) {
+      const ws = product.warehouseStocks.find((item) => item.warehouseId === warehouseName);
+      if (ws?.aisle || ws?.shelf) {
+        return [ws.aisle, ws.shelf].filter(Boolean).join('-');
+      }
+    }
+    if (product.aisle || product.shelf) {
+      return [product.aisle, product.shelf].filter(Boolean).join('-');
+    }
+    return '-';
+  };
+
   const warehouseStats = (warehouses || []).map(wh => {
     const whProducts = (products || []).filter(p => 
       p.warehouse === wh.name || 
       (p.warehouseStocks && p.warehouseStocks.some(ws => ws.warehouseId === wh.name))
     );
     const uniqueItems = whProducts.length;
-    const totalStock = whProducts.reduce((sum, p) => {
-       if (p.warehouseStocks && p.warehouseStocks.length > 0) {
-          const ws = p.warehouseStocks.find(ws => ws.warehouseId === wh.name);
-          return sum + (ws ? ws.stock : 0);
-       }
-       return sum + p.stock;
-    }, 0);
+    const totalStock = whProducts.reduce((sum, p) => sum + getProductStockInWarehouse(p, wh.name), 0);
     return { name: wh.name, uniqueItems, totalStock };
   });
 
-  const filteredProducts = (products || []).filter(p => {
-    const isInWh = p.warehouse === activeWarehouse || (p.warehouseStocks && p.warehouseStocks.some(ws => ws.warehouseId === activeWarehouse));
-    if (!isInWh) return false;
-    const searchMatch = p.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                    p.code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                    (p.barcode && p.barcode.includes(searchTerm));
-    return searchMatch;
-  });
+  const warehouseBaseProducts = useMemo(() => {
+    const allowedWhNames = new Set((warehouses || []).map((w) => w.name));
+    return (products || []).filter((p) => {
+      if (activeWarehouse === 'ALL') {
+        if (allowedWhNames.size === 0) return true;
+        return (
+          (p.warehouse && allowedWhNames.has(p.warehouse)) ||
+          (p.warehouseStocks && p.warehouseStocks.some((ws) => allowedWhNames.has(ws.warehouseId)))
+        );
+      }
+      return (
+        p.warehouse === activeWarehouse ||
+        (p.warehouseStocks && p.warehouseStocks.some((ws) => ws.warehouseId === activeWarehouse))
+      );
+    });
+  }, [products, warehouses, activeWarehouse]);
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    warehouseBaseProducts.forEach((p) => {
+      if (p.category && String(p.category).trim()) {
+        set.add(String(p.category).trim());
+      }
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [warehouseBaseProducts]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return warehouseBaseProducts.filter((p) => {
+      if (q) {
+        const searchMatch =
+          p.name?.toLowerCase().includes(q) ||
+          p.code?.toLowerCase().includes(q) ||
+          (p.barcode && String(p.barcode).toLowerCase().includes(q)) ||
+          (p.category && p.category.toLowerCase().includes(q)) ||
+          (p.brand && p.brand.toLowerCase().includes(q));
+        if (!searchMatch) return false;
+      }
+
+      if (categoryFilter !== 'ALL' && (p.category || '') !== categoryFilter) {
+        return false;
+      }
+
+      const active = isProductActive(p);
+      if (statusFilter === 'Aktif' && !active) return false;
+      if (statusFilter === 'Pasif' && active) return false;
+
+      const stock = getProductStockInWarehouse(p, activeWarehouse);
+      if (stockLevelFilter === 'IN_STOCK' && stock <= 0) return false;
+      if (stockLevelFilter === 'LOW' && (stock <= 0 || stock >= 10)) return false;
+      if (stockLevelFilter === 'OUT' && stock !== 0) return false;
+
+      return true;
+    });
+  }, [warehouseBaseProducts, searchTerm, categoryFilter, statusFilter, stockLevelFilter, activeWarehouse]);
+
+  const filteredSummary = useMemo(() => {
+    let totalStock = 0;
+    let totalSalesValue = 0;
+    const byUnit = new Map<string, number>();
+
+    filteredProducts.forEach((p) => {
+      const stock = getProductStockInWarehouse(p, activeWarehouse);
+      totalStock += stock;
+      totalSalesValue += stock * (Number(p.price) || 0);
+      const unitLabel = (p.unit || 'Adet').trim() || 'Adet';
+      byUnit.set(unitLabel, (byUnit.get(unitLabel) || 0) + stock);
+    });
+
+    return {
+      uniqueCount: filteredProducts.length,
+      totalStock,
+      totalSalesValue,
+      unitBreakdown: Array.from(byUnit.entries()),
+    };
+  }, [filteredProducts, activeWarehouse]);
+
+  const filteredTransfers = useMemo(() => {
+    const q = transferSearchTerm.trim().toLowerCase();
+    if (!q) return transfers || [];
+    return (transfers || []).filter((t) =>
+      String(t.productName || '').toLowerCase().includes(q) ||
+      String(t.sourceWarehouse || '').toLowerCase().includes(q) ||
+      String(t.targetWarehouse || '').toLowerCase().includes(q) ||
+      String(t.personnelName || '').toLowerCase().includes(q)
+    );
+  }, [transfers, transferSearchTerm]);
+
+  const filteredTransferTotalQty = useMemo(
+    () => filteredTransfers.reduce((sum, t) => sum + (Number(t.quantity) || 0), 0),
+    [filteredTransfers]
+  );
 
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(50);
@@ -381,9 +499,410 @@ export const Depo: React.FC = () => {
   const startIndex = (currentPage - 1) * itemsPerPage;
   const paginatedProducts = itemsPerPage === -1 ? filteredProducts : filteredProducts.slice(startIndex, startIndex + itemsPerPage);
 
+  const pageTotalStock = useMemo(
+    () => paginatedProducts.reduce((sum, p) => sum + getProductStockInWarehouse(p, activeWarehouse), 0),
+    [paginatedProducts, activeWarehouse]
+  );
+
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, activeWarehouse]);
+  }, [searchTerm, activeWarehouse, categoryFilter, stockLevelFilter, statusFilter]);
+
+  const activeWarehouseLabel = activeWarehouse === 'ALL' ? 'Tüm Depolar' : (activeWarehouse || 'Depo');
+  const hasActiveProductFilters =
+    searchTerm.trim().length > 0 ||
+    categoryFilter !== 'ALL' ||
+    stockLevelFilter !== 'ALL' ||
+    statusFilter !== 'ALL';
+
+  const escapeHtml = (val: any): string =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const handleExportWarehouseExcel = () => {
+    try {
+      if (filteredProducts.length === 0) {
+        toast.error('Dışa aktarılacak filtrelenmiş ürün bulunamadı.');
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
+      const rows = filteredProducts.map((p) => {
+        const stock = getProductStockInWarehouse(p, activeWarehouse);
+        const unitPrice = Number(p.price) || 0;
+        const lineValue = Number((stock * unitPrice).toFixed(2));
+        return {
+          'Depo': activeWarehouseLabel,
+          'Ürün Kodu': p.code || '-',
+          'Barkod': p.barcode || '-',
+          'Ürün Adı': p.name || '-',
+          'Kategori': p.category || '-',
+          'Marka': p.brand || '-',
+          'Raf / Konum': getProductLocationInWarehouse(p, activeWarehouse),
+          'Durum': isProductActive(p) ? 'Aktif' : 'Pasif',
+          'Birim': p.unit || 'Adet',
+          'Mevcut Stok': stock,
+          'Birim Fiyat (TL)': unitPrice,
+          'Stok Değeri (TL)': lineValue,
+        };
+      });
+
+      rows.push({
+        'Depo': 'TOPLAM',
+        'Ürün Kodu': `${filteredSummary.uniqueCount} Çeşit`,
+        'Barkod': '',
+        'Ürün Adı': 'FİLTRELENEN GENEL TOPLAM',
+        'Kategori': '',
+        'Marka': '',
+        'Raf / Konum': '',
+        'Durum': '',
+        'Birim': '',
+        'Mevcut Stok': filteredSummary.totalStock,
+        'Birim Fiyat (TL)': 0,
+        'Stok Değeri (TL)': Number(filteredSummary.totalSalesValue.toFixed(2)),
+      });
+
+      const ws = XLSX.utils.json_to_sheet(rows);
+      ws['!cols'] = [
+        { wch: 18 },
+        { wch: 14 },
+        { wch: 16 },
+        { wch: 32 },
+        { wch: 16 },
+        { wch: 14 },
+        { wch: 12 },
+        { wch: 10 },
+        { wch: 10 },
+        { wch: 14 },
+        { wch: 16 },
+        { wch: 18 },
+      ];
+      XLSX.utils.book_append_sheet(wb, ws, 'Depo_Stok_Listesi');
+
+      const summarySheet = XLSX.utils.json_to_sheet([
+        { Alan: 'Firma', Değer: store.settings?.companyName || '-' },
+        { Alan: 'Seçili Depo', Değer: activeWarehouseLabel },
+        { Alan: 'Arama Filtresi', Değer: searchTerm.trim() || 'Tümü' },
+        { Alan: 'Kategori Filtresi', Değer: categoryFilter === 'ALL' ? 'Tüm Kategoriler' : categoryFilter },
+        {
+          Alan: 'Stok Durumu Filtresi',
+          Değer:
+            stockLevelFilter === 'ALL'
+              ? 'Tümü'
+              : stockLevelFilter === 'IN_STOCK'
+              ? 'Stokta Olanlar (>0)'
+              : stockLevelFilter === 'LOW'
+              ? 'Kritik Stok (<10)'
+              : 'Tükenenler (=0)',
+        },
+        { Alan: 'Ürün Durumu', Değer: statusFilter === 'ALL' ? 'Tümü' : statusFilter },
+        { Alan: 'Filtrelenen Ürün Çeşidi', Değer: filteredSummary.uniqueCount },
+        { Alan: 'Filtrelenen Toplam Stok Adedi', Değer: filteredSummary.totalStock },
+        { Alan: 'Toplam Stok Satış Değeri (TL)', Değer: Number(filteredSummary.totalSalesValue.toFixed(2)) },
+        { Alan: 'Rapor Tarihi', Değer: new Date().toLocaleString('tr-TR') },
+      ]);
+      XLSX.utils.book_append_sheet(wb, summarySheet, 'Rapor_Ozeti');
+
+      const safeWh = activeWarehouseLabel.replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ_-]/g, '_');
+      XLSX.writeFile(wb, `Depo_Stok_${safeWh}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success(`${filteredSummary.uniqueCount} ürün (${filteredSummary.totalStock.toLocaleString('tr-TR')} adet) Excel olarak indirildi.`);
+    } catch (err: any) {
+      toast.error(`Excel aktarımı başarısız: ${err?.message || 'Bilinmeyen hata'}`);
+    }
+  };
+
+  const handleExportWarehousePdf = async () => {
+    if (filteredProducts.length === 0) {
+      toast.error('PDF olarak aktarılacak filtrelenmiş ürün bulunamadı.');
+      return;
+    }
+
+    setIsExportingPdf(true);
+    const loadingToast = toast.loading('Depo stok raporu PDF olarak hazırlanıyor...');
+
+    try {
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const rowsPerPage = 24;
+      const totalPdfPages = Math.max(1, Math.ceil(filteredProducts.length / rowsPerPage));
+      const companyTitle = store.settings?.companyName || 'Depo Stok Raporu';
+      const nowStr = new Date().toLocaleString('tr-TR', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      const activeFilterLabels: string[] = [];
+      if (searchTerm.trim()) activeFilterLabels.push(`Arama: "${searchTerm.trim()}"`);
+      if (categoryFilter !== 'ALL') activeFilterLabels.push(`Kategori: ${categoryFilter}`);
+      if (stockLevelFilter === 'IN_STOCK') activeFilterLabels.push('Stokta (>0)');
+      if (stockLevelFilter === 'LOW') activeFilterLabels.push('Kritik (<10)');
+      if (stockLevelFilter === 'OUT') activeFilterLabels.push('Tükendi (=0)');
+      if (statusFilter !== 'ALL') activeFilterLabels.push(`Durum: ${statusFilter}`);
+      const filterLine = activeFilterLabels.length > 0 ? activeFilterLabels.join(' · ') : 'Filtre Yok (Tüm Ürünler)';
+
+      const container = document.createElement('div');
+      container.style.position = 'fixed';
+      container.style.left = '-10000px';
+      container.style.top = '0';
+      container.style.width = '794px';
+      container.style.backgroundColor = '#ffffff';
+      container.style.fontFamily = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      container.style.color = '#0f172a';
+      document.body.appendChild(container);
+
+      try {
+        for (let pageIdx = 0; pageIdx < totalPdfPages; pageIdx++) {
+          const chunk = filteredProducts.slice(pageIdx * rowsPerPage, (pageIdx + 1) * rowsPerPage);
+          const isLastPage = pageIdx === totalPdfPages - 1;
+
+          const rowsHtml = chunk
+            .map((p, idx) => {
+              const stock = getProductStockInWarehouse(p, activeWarehouse);
+              const unit = p.unit || 'Adet';
+              const price = Number(p.price) || 0;
+              const lineVal = stock * price;
+              const bg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+              const stockColor = stock === 0 ? '#dc2626' : stock < 10 ? '#d97706' : '#047857';
+              return `
+                <tr style="background:${bg}; border-bottom:1px solid #e2e8f0;">
+                  <td style="padding:7px 8px; font-size:11px; color:#475569; font-family:monospace;">${escapeHtml(p.code || '-')}</td>
+                  <td style="padding:7px 8px; font-size:11px; color:#475569; font-family:monospace;">${escapeHtml(p.barcode || '-')}</td>
+                  <td style="padding:7px 8px; font-size:11px; font-weight:600; color:#0f172a;">${escapeHtml(p.name || '-')}</td>
+                  <td style="padding:7px 8px; font-size:11px; color:#475569;">${escapeHtml(p.category || '-')}</td>
+                  <td style="padding:7px 8px; font-size:11px; color:#475569; text-align:center;">${escapeHtml(getProductLocationInWarehouse(p, activeWarehouse))}</td>
+                  <td style="padding:7px 8px; font-size:11px; font-weight:700; color:${stockColor}; text-align:right;">${stock.toLocaleString('tr-TR')} ${escapeHtml(unit)}</td>
+                  <td style="padding:7px 8px; font-size:11px; color:#334155; text-align:right;">${lineVal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</td>
+                </tr>
+              `;
+            })
+            .join('');
+
+          const footerSummaryHtml = isLastPage
+            ? `
+              <div style="margin-top:16px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; padding:12px 16px; display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                  <div style="font-size:11px; color:#64748b; text-transform:uppercase; font-weight:600;">Filtrelenen Ürün Çeşidi</div>
+                  <div style="font-size:16px; font-weight:700; color:#0f172a; margin-top:2px;">${filteredSummary.uniqueCount.toLocaleString('tr-TR')} Ürün</div>
+                </div>
+                <div style="text-align:center;">
+                  <div style="font-size:11px; color:#64748b; text-transform:uppercase; font-weight:600;">Filtrelenen Toplam Stok Adedi</div>
+                  <div style="font-size:18px; font-weight:800; color:#047857; margin-top:2px;">${filteredSummary.totalStock.toLocaleString('tr-TR')} Adet</div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:11px; color:#64748b; text-transform:uppercase; font-weight:600;">Toplam Stok Değeri</div>
+                  <div style="font-size:16px; font-weight:700; color:#0f172a; margin-top:2px;">${filteredSummary.totalSalesValue.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</div>
+                </div>
+              </div>
+            `
+            : '';
+
+          container.innerHTML = `
+            <div style="padding:28px 30px; min-height:1100px; display:flex; flex-direction:column; justify-content:space-between; box-sizing:border-box;">
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #059669; padding-bottom:12px; margin-bottom:14px;">
+                  <div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a;">${escapeHtml(companyTitle)}</div>
+                    <div style="font-size:13px; font-weight:600; color:#059669; margin-top:2px;">Depo Stok Listesi · ${escapeHtml(activeWarehouseLabel)}</div>
+                  </div>
+                  <div style="text-align:right; font-size:11px; color:#475569;">
+                    <div>Tarih: ${escapeHtml(nowStr)}</div>
+                    <div style="margin-top:2px;">Sayfa ${pageIdx + 1} / ${totalPdfPages}</div>
+                  </div>
+                </div>
+
+                <div style="font-size:11px; color:#475569; background:#f1f5f9; padding:7px 10px; border-radius:6px; margin-bottom:12px;">
+                  <strong>Aktif Filtre:</strong> ${escapeHtml(filterLine)}
+                </div>
+
+                <table style="width:100%; border-collapse:collapse;">
+                  <thead>
+                    <tr style="background:#0f172a; color:#ffffff;">
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Kod</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Barkod</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Ürün Adı</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Kategori</th>
+                      <th style="padding:8px; font-size:10px; text-align:center; text-transform:uppercase;">Raf</th>
+                      <th style="padding:8px; font-size:10px; text-align:right; text-transform:uppercase;">Mevcut Stok</th>
+                      <th style="padding:8px; font-size:10px; text-align:right; text-transform:uppercase;">Stok Değeri</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${rowsHtml}
+                  </tbody>
+                </table>
+                ${footerSummaryHtml}
+              </div>
+
+              <div style="border-top:1px solid #e2e8f0; padding-top:8px; margin-top:16px; display:flex; justify-content:space-between; font-size:10px; color:#94a3b8;">
+                <span>${escapeHtml(companyTitle)} · ${escapeHtml(activeWarehouseLabel)}</span>
+                <span>Sayfa ${pageIdx + 1} / ${totalPdfPages}</span>
+              </div>
+            </div>
+          `;
+
+          const canvas = await html2canvas(container, {
+            scale: 2,
+            useCORS: true,
+            logging: false,
+            backgroundColor: '#ffffff',
+          });
+
+          const imgData = canvas.toDataURL('image/jpeg', 0.95);
+          const pdfWidth = pdf.internal.pageSize.getWidth();
+          const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+
+          if (pageIdx > 0) pdf.addPage();
+          pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, Math.min(pdfHeight, pdf.internal.pageSize.getHeight()));
+        }
+      } finally {
+        document.body.removeChild(container);
+      }
+
+      const safeWh = activeWarehouseLabel.replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ_-]/g, '_');
+      pdf.save(`Depo_Stok_${safeWh}_${new Date().toISOString().slice(0, 10)}.pdf`);
+      toast.dismiss(loadingToast);
+      toast.success('Depo stok raporu PDF olarak indirildi.');
+    } catch (err: any) {
+      toast.dismiss(loadingToast);
+      toast.error(`PDF oluşturma hatası: ${err?.message || 'Bilinmeyen hata'}`);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleExportTransfersExcel = () => {
+    if (filteredTransfers.length === 0) {
+      toast.error('Dışa aktarılacak transfer kaydı bulunamadı.');
+      return;
+    }
+    const wb = XLSX.utils.book_new();
+    const rows = filteredTransfers.map((t) => ({
+      'Tarih': new Date(t.date).toLocaleString('tr-TR'),
+      'Ürün': t.productName,
+      'Kaynak Depo': t.sourceWarehouse,
+      'Hedef Depo': t.targetWarehouse,
+      'Miktar': Number(t.quantity) || 0,
+      'İşlemi Yapan': t.personnelName || '-',
+    }));
+    rows.push({
+      'Tarih': 'TOPLAM',
+      'Ürün': `${filteredTransfers.length} İşlem`,
+      'Kaynak Depo': '',
+      'Hedef Depo': '',
+      'Miktar': filteredTransferTotalQty,
+      'İşlemi Yapan': '',
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Stok_Transferleri');
+    XLSX.writeFile(wb, `Depo_Stok_Transferleri_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    toast.success('Stok transferleri Excel olarak indirildi.');
+  };
+
+  const handleExportTransfersPdf = async () => {
+    if (filteredTransfers.length === 0) {
+      toast.error('PDF olarak aktarılacak transfer kaydı bulunamadı.');
+      return;
+    }
+    setIsExportingPdf(true);
+    const loadingToast = toast.loading('Stok transferleri PDF hazırlanıyor...');
+    try {
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const rowsPerPage = 24;
+      const totalPdfPages = Math.max(1, Math.ceil(filteredTransfers.length / rowsPerPage));
+      const companyTitle = store.settings?.companyName || 'Stok Transfer Raporu';
+      const nowStr = new Date().toLocaleString('tr-TR');
+
+      const container = document.createElement('div');
+      container.style.position = 'fixed';
+      container.style.left = '-10000px';
+      container.style.top = '0';
+      container.style.width = '794px';
+      container.style.backgroundColor = '#ffffff';
+      container.style.fontFamily = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      document.body.appendChild(container);
+
+      try {
+        for (let pageIdx = 0; pageIdx < totalPdfPages; pageIdx++) {
+          const chunk = filteredTransfers.slice(pageIdx * rowsPerPage, (pageIdx + 1) * rowsPerPage);
+          const isLastPage = pageIdx === totalPdfPages - 1;
+          const rowsHtml = chunk
+            .map((t, idx) => `
+              <tr style="background:${idx % 2 === 1 ? '#f8fafc' : '#ffffff'}; border-bottom:1px solid #e2e8f0;">
+                <td style="padding:7px 8px; font-size:11px; color:#475569;">${escapeHtml(new Date(t.date).toLocaleString('tr-TR'))}</td>
+                <td style="padding:7px 8px; font-size:11px; font-weight:600; color:#0f172a;">${escapeHtml(t.productName)}</td>
+                <td style="padding:7px 8px; font-size:11px; color:#b91c1c;">${escapeHtml(t.sourceWarehouse)}</td>
+                <td style="padding:7px 8px; font-size:11px; color:#047857;">${escapeHtml(t.targetWarehouse)}</td>
+                <td style="padding:7px 8px; font-size:11px; font-weight:700; color:#1d4ed8; text-align:right;">${Number(t.quantity || 0).toLocaleString('tr-TR')}</td>
+                <td style="padding:7px 8px; font-size:11px; color:#475569;">${escapeHtml(t.personnelName || '-')}</td>
+              </tr>
+            `)
+            .join('');
+
+          container.innerHTML = `
+            <div style="padding:28px 30px; min-height:1100px; display:flex; flex-direction:column; justify-content:space-between; box-sizing:border-box;">
+              <div>
+                <div style="display:flex; justify-content:space-between; border-bottom:2px solid #2563eb; padding-bottom:12px; margin-bottom:14px;">
+                  <div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a;">${escapeHtml(companyTitle)}</div>
+                    <div style="font-size:13px; font-weight:600; color:#2563eb; margin-top:2px;">Depo Stok Transferleri Raporu</div>
+                  </div>
+                  <div style="text-align:right; font-size:11px; color:#475569;">
+                    <div>Tarih: ${escapeHtml(nowStr)}</div>
+                    <div>Sayfa ${pageIdx + 1} / ${totalPdfPages}</div>
+                  </div>
+                </div>
+                <table style="width:100%; border-collapse:collapse;">
+                  <thead>
+                    <tr style="background:#0f172a; color:#ffffff;">
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Tarih</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Ürün</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Kaynak Depo</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Hedef Depo</th>
+                      <th style="padding:8px; font-size:10px; text-align:right; text-transform:uppercase;">Miktar</th>
+                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">İşlemi Yapan</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+                ${isLastPage ? `
+                  <div style="margin-top:16px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; padding:12px 16px; display:flex; justify-content:space-between;">
+                    <div style="font-size:12px; font-weight:600; color:#334155;">Toplam Transfer İşlemi: <strong>${filteredTransfers.length}</strong></div>
+                    <div style="font-size:13px; font-weight:800; color:#1d4ed8;">Toplam Transfer Miktarı: ${filteredTransferTotalQty.toLocaleString('tr-TR')} Adet</div>
+                  </div>
+                ` : ''}
+              </div>
+              <div style="border-top:1px solid #e2e8f0; padding-top:8px; display:flex; justify-content:space-between; font-size:10px; color:#94a3b8;">
+                <span>${escapeHtml(companyTitle)}</span>
+                <span>Sayfa ${pageIdx + 1} / ${totalPdfPages}</span>
+              </div>
+            </div>
+          `;
+
+          const canvas = await html2canvas(container, { scale: 2, useCORS: true, logging: false, backgroundColor: '#ffffff' });
+          const imgData = canvas.toDataURL('image/jpeg', 0.95);
+          const pdfWidth = pdf.internal.pageSize.getWidth();
+          const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+          if (pageIdx > 0) pdf.addPage();
+          pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, Math.min(pdfHeight, pdf.internal.pageSize.getHeight()));
+        }
+      } finally {
+        document.body.removeChild(container);
+      }
+
+      pdf.save(`Depo_Stok_Transferleri_${new Date().toISOString().slice(0, 10)}.pdf`);
+      toast.dismiss(loadingToast);
+      toast.success('Stok transferleri PDF olarak indirildi.');
+    } catch (err: any) {
+      toast.dismiss(loadingToast);
+      toast.error(`PDF oluşturma hatası: ${err?.message || 'Bilinmeyen hata'}`);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
 
   if (!canView) {
     return (
@@ -456,6 +975,33 @@ export const Depo: React.FC = () => {
       {activeTab === 'depolar' ? (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {warehouseStats.length > 1 && (
+              <div
+                onClick={() => setActiveWarehouse('ALL')}
+                className={`cursor-pointer rounded-xl p-5 border transition-all duration-200 relative group ${
+                  activeWarehouse === 'ALL'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-md transform -translate-y-1'
+                    : 'bg-white border-gray-200 hover:border-slate-400 hover:shadow-sm text-gray-700'
+                }`}
+              >
+                <div className="flex justify-between items-start mb-4">
+                  <div className={`p-2 rounded-lg ${activeWarehouse === 'ALL' ? 'bg-slate-700 text-white' : 'bg-slate-100 text-slate-700'}`}>
+                    <Layers size={24} />
+                  </div>
+                  {activeWarehouse === 'ALL' && <ArrowRight size={20} className="hidden sm:block opacity-80" />}
+                </div>
+                <h3 className="font-semibold text-lg mb-1">Tüm Depolar</h3>
+                <div className={`text-sm flex gap-4 tabular-nums ${activeWarehouse === 'ALL' ? 'text-slate-300' : 'text-gray-500'}`}>
+                  <div><span className="font-medium">{warehouses.length}</span> Depo</div>
+                  <div>
+                    <span className="font-medium">
+                      {warehouseStats.reduce((s, w) => s + w.totalStock, 0).toLocaleString('tr-TR')}
+                    </span>{' '}
+                    Adet
+                  </div>
+                </div>
+              </div>
+            )}
             {warehouseStats.map((stat) => (
           <div 
             key={stat.name}
@@ -493,87 +1039,221 @@ export const Depo: React.FC = () => {
               </div>
             </div>
             <h3 className="font-semibold text-lg mb-1">{stat.name}</h3>
-            <div className={`text-sm flex gap-4 ${activeWarehouse === stat.name ? 'text-emerald-100' : 'text-gray-500'}`}>
+            <div className={`text-sm flex gap-4 tabular-nums ${activeWarehouse === stat.name ? 'text-emerald-100' : 'text-gray-500'}`}>
                <div><span className="font-medium">{stat.uniqueItems}</span> Çeşit</div>
-               <div><span className="font-medium">{stat.totalStock}</span> Adet</div>
+               <div><span className="font-medium">{stat.totalStock.toLocaleString('tr-TR')}</span> Adet</div>
             </div>
           </div>
         ))}
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden mt-6">
-        <div className="p-4 border-b border-gray-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
-            <Box className="text-emerald-600" size={20} />
-            {activeWarehouse} Ürünleri
-          </h3>
-          <div className="relative w-full max-w-full sm:max-w-md">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
-            <input 
-              type="text" 
-              placeholder="Depoda ara (isim, kod, barkod)..." 
-              className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mt-6">
+        <div className="p-4 border-b border-gray-200 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
+              <Box className="text-emerald-600" size={20} />
+              <span>{activeWarehouseLabel} Ürünleri</span>
+              <span className="text-xs font-semibold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-md tabular-nums">
+                {filteredSummary.uniqueCount} ürün
+              </span>
+            </h3>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportWarehouseExcel}
+                disabled={filteredProducts.length === 0}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+              >
+                <FileSpreadsheet size={15} />
+                <span>Excel İndir</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportWarehousePdf}
+                disabled={isExportingPdf || filteredProducts.length === 0}
+                className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+              >
+                <FileText size={15} />
+                <span>{isExportingPdf ? 'PDF Hazırlanıyor...' : 'PDF İndir'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Filtre Satırı */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 pt-1">
+            <div className="relative lg:col-span-4">
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={16} />
+              <input 
+                type="text" 
+                placeholder="Depoda ara (isim, kod, barkod, marka)..." 
+                className="w-full pl-9 pr-8 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  aria-label="Aramayı temizle"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="lg:col-span-3">
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                <option value="ALL">Tüm Kategoriler</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="lg:col-span-2">
+              <select
+                value={stockLevelFilter}
+                onChange={(e) => setStockLevelFilter(e.target.value as 'ALL' | 'IN_STOCK' | 'LOW' | 'OUT')}
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                <option value="ALL">Tüm Stoklar</option>
+                <option value="IN_STOCK">Stokta Olan (&gt;0)</option>
+                <option value="LOW">Kritik Stok (1-9)</option>
+                <option value="OUT">Tükenen (=0)</option>
+              </select>
+            </div>
+
+            <div className="lg:col-span-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'Aktif' | 'Pasif')}
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                <option value="ALL">Durum: Tümü</option>
+                <option value="Aktif">Sadece Aktif</option>
+                <option value="Pasif">Sadece Pasif</option>
+              </select>
+            </div>
+
+            <div className="lg:col-span-1 flex items-center justify-end">
+              {hasActiveProductFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setCategoryFilter('ALL');
+                    setStockLevelFilter('ALL');
+                    setStatusFilter('ALL');
+                  }}
+                  className="w-full px-2.5 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors flex items-center justify-center gap-1"
+                  title="Filtreleri Temizle"
+                >
+                  <Filter size={13} />
+                  <span>Sıfırla</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        <table className="w-full text-left">
-          <thead className="bg-gray-50 text-gray-600 font-medium text-sm">
-            <tr>
-              <th className="px-6 py-4">Ürün Kodu</th>
-              <th className="px-6 py-4">Barkod</th>
-              <th className="px-6 py-4">Ürün Adı</th>
-              <th className="px-6 py-4">Kategori</th>
-              <th className="px-6 py-4 text-right">Mevcut Stok</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {paginatedProducts.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-6 py-8 text-center text-gray-500">
-                    Bu depoda kayıtlı ürün bulunamadı.
-                  </td>
-                </tr>
-            ) : (
-              paginatedProducts.map((product) => (
-                <tr key={product.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4 text-sm font-medium text-gray-500">
-                    {product.code}
-                  </td>
-                  <td className="px-6 py-4 text-sm text-gray-600">
-                    {product.barcode || '-'}
-                  </td>
-                  <td className="px-6 py-4 font-medium text-gray-800">
-                    {product.name}
-                  </td>
-                  <td className="px-6 py-4 text-sm">
-                    <span className="px-2.5 py-1 bg-gray-100 text-gray-600 rounded-md text-xs font-medium">
-                      {product.category}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-gray-50 text-gray-600 font-medium text-sm border-b border-gray-200">
+              <tr>
+                <th className="px-6 py-3.5">Ürün Kodu</th>
+                <th className="px-6 py-3.5">Barkod</th>
+                <th className="px-6 py-3.5">Ürün Adı</th>
+                <th className="px-6 py-3.5">Kategori</th>
+                <th className="px-6 py-3.5">Raf</th>
+                <th className="px-6 py-3.5 text-right">Mevcut Stok</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {paginatedProducts.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-6 py-8 text-center text-gray-500">
+                      Seçili filtrelere uygun ürün bulunamadı.
+                    </td>
+                  </tr>
+              ) : (
+                paginatedProducts.map((product) => {
+                  const stock = getProductStockInWarehouse(product, activeWarehouse);
+                  const unit = product.unit || 'adet';
+                  return (
+                    <tr key={product.id} className="hover:bg-gray-50 transition-colors">
+                      <td className="px-6 py-3.5 text-sm font-medium text-gray-500 font-mono">
+                        {product.code}
+                      </td>
+                      <td className="px-6 py-3.5 text-sm text-gray-600 font-mono">
+                        {product.barcode || '-'}
+                      </td>
+                      <td className="px-6 py-3.5 font-medium text-gray-800">
+                        <span>{product.name}</span>
+                        {!isProductActive(product) && (
+                          <span className="ml-2 px-1.5 py-0.5 text-[10px] font-semibold bg-gray-100 text-gray-500 rounded">
+                            Pasif
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-3.5 text-sm">
+                        <span className="px-2.5 py-1 bg-gray-100 text-gray-600 rounded-md text-xs font-medium">
+                          {product.category || '-'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-3.5 text-xs text-gray-500 font-mono">
+                        {getProductLocationInWarehouse(product, activeWarehouse)}
+                      </td>
+                      <td className="px-6 py-3.5 text-right tabular-nums">
+                        <div className="inline-flex items-center gap-1.5">
+                          {stock === 0 ? (
+                            <span className="text-red-600 font-semibold">0</span>
+                          ) : stock < 10 ? (
+                            <span className="text-orange-600 font-semibold">{stock.toLocaleString('tr-TR')}</span>
+                          ) : (
+                            <span className="text-emerald-700 font-semibold">{stock.toLocaleString('tr-TR')}</span>
+                          )}
+                          <span className="text-gray-400 text-xs">{unit}</span>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            {filteredProducts.length > 0 && (
+              <tfoot>
+                <tr className="bg-slate-50 border-t-2 border-slate-200 text-sm font-semibold text-slate-800">
+                  <td colSpan={4} className="px-6 py-3">
+                    <span>
+                      {hasActiveProductFilters ? 'Filtrelenen Toplam' : `${activeWarehouseLabel} Toplamı`} ({filteredSummary.uniqueCount.toLocaleString('tr-TR')} ürün çeşidi)
                     </span>
+                    {totalPages > 1 && (
+                      <span className="ml-3 text-xs font-normal text-slate-500 tabular-nums">
+                        (Bu sayfada: {pageTotalStock.toLocaleString('tr-TR')} adet)
+                      </span>
+                    )}
                   </td>
-                  <td className="px-6 py-4 text-right">
-                    <div className="inline-flex items-center gap-2">
-                       {(() => {
-                         const stock = (product.warehouseStocks && product.warehouseStocks.length > 0) ? (product.warehouseStocks.find(ws => ws.warehouseId === activeWarehouse)?.stock || 0) : product.stock;
-                         return stock === 0 ? (
-                           <span className="text-red-500 font-medium">0</span>
-                         ) : stock < 10 ? (
-                           <span className="text-orange-500 font-medium">{stock}</span>
-                         ) : (
-                           <span className="text-emerald-600 font-medium">{stock}</span>
-                         );
-                       })()}
-                       <span className="text-gray-400 text-sm">adet</span>
-                    </div>
+                  <td className="px-6 py-3 text-right text-xs font-medium text-slate-500 whitespace-nowrap">
+                    Toplam Stok:
+                  </td>
+                  <td className="px-6 py-3 text-right text-base font-bold text-emerald-700 tabular-nums whitespace-nowrap">
+                    {filteredSummary.totalStock.toLocaleString('tr-TR')} adet
                   </td>
                 </tr>
-              ))
+              </tfoot>
             )}
-          </tbody>
-        </table>
+          </table>
+        </div>
       </div>
+
       <Pagination 
         currentPage={currentPage}
         totalPages={totalPages}
@@ -582,56 +1262,150 @@ export const Depo: React.FC = () => {
         onItemsPerPageChange={setItemsPerPage}
         totalItems={filteredProducts.length}
       />
+
+      {/* Sayfa Altı Filtreye Göre Stok Adet Toplamı Özeti */}
+      <div className="bg-slate-900 text-white rounded-xl p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-6">
+          <div>
+            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+              Seçili Depo
+            </div>
+            <div className="text-sm font-bold text-white mt-0.5">{activeWarehouseLabel}</div>
+          </div>
+          <div className="h-8 w-px bg-slate-700 hidden sm:block" />
+          <div>
+            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+              Filtrelenen Ürün Çeşidi
+            </div>
+            <div className="text-lg font-bold text-white tabular-nums mt-0.5">
+              {filteredSummary.uniqueCount.toLocaleString('tr-TR')} Çeşit
+            </div>
+          </div>
+          <div className="h-8 w-px bg-slate-700 hidden sm:block" />
+          <div>
+            <div className="text-[11px] uppercase tracking-wider text-emerald-300 font-semibold">
+              Filtrelenen Toplam Stok Adedi
+            </div>
+            <div className="text-2xl font-extrabold text-emerald-400 tabular-nums mt-0.5">
+              {filteredSummary.totalStock.toLocaleString('tr-TR')} Adet
+            </div>
+            {filteredSummary.unitBreakdown.length > 1 && (
+              <div className="text-[11px] text-slate-300 tabular-nums mt-0.5">
+                {filteredSummary.unitBreakdown
+                  .map(([unit, qty]) => `${qty.toLocaleString('tr-TR')} ${unit}`)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="md:text-right border-t md:border-t-0 border-slate-700 pt-3 md:pt-0">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+            Filtrelenen Toplam Stok Değeri
+          </div>
+          <div className="text-lg font-bold text-white tabular-nums mt-0.5">
+            {filteredSummary.totalSalesValue.toLocaleString('tr-TR', {
+              style: 'currency',
+              currency: 'TRY',
+            })}
+          </div>
+        </div>
+      </div>
       </>
       ) : activeTab === 'transferler' ? (
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-          <div className="p-4 border-b border-gray-100">
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+          <div className="p-4 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h3 className="font-bold text-lg text-gray-800">Geçmiş Stok Transferleri</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
+                <input
+                  type="text"
+                  value={transferSearchTerm}
+                  onChange={(e) => setTransferSearchTerm(e.target.value)}
+                  placeholder="Ürün, depo veya personel ara..."
+                  className="pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExportTransfersExcel}
+                disabled={filteredTransfers.length === 0}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileSpreadsheet size={14} />
+                <span>Excel İndir</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportTransfersPdf}
+                disabled={isExportingPdf || filteredTransfers.length === 0}
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileText size={14} />
+                <span>{isExportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}</span>
+              </button>
+            </div>
           </div>
-          <table className="w-full text-left">
-            <thead className="bg-gray-50 text-gray-600 font-medium text-sm">
-              <tr>
-                <th className="px-6 py-4">Tarih</th>
-                <th className="px-6 py-4">Ürün</th>
-                <th className="px-6 py-4">Kaynak Depo</th>
-                <th className="px-6 py-4">Hedef Depo</th>
-                <th className="px-6 py-4">Miktar</th>
-                <th className="px-6 py-4">İşlemi Yapan</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {transfers.length === 0 ? (
-                 <tr>
-                   <td colSpan={6} className="px-6 py-8 text-center text-gray-500">
-                     Kayıtlı transfer işlemi bulunmamaktadır.
-                   </td>
-                 </tr>
-              ) : (
-                transfers.map(t => (
-                  <tr key={t.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-6 py-4 text-sm text-gray-600 whitespace-nowrap">
-                       {new Date(t.date).toLocaleString('tr-TR')}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead className="bg-gray-50 text-gray-600 font-medium text-sm border-b border-gray-200">
+                <tr>
+                  <th className="px-6 py-4">Tarih</th>
+                  <th className="px-6 py-4">Ürün</th>
+                  <th className="px-6 py-4">Kaynak Depo</th>
+                  <th className="px-6 py-4">Hedef Depo</th>
+                  <th className="px-6 py-4 text-right">Miktar</th>
+                  <th className="px-6 py-4">İşlemi Yapan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredTransfers.length === 0 ? (
+                   <tr>
+                     <td colSpan={6} className="px-6 py-8 text-center text-gray-500">
+                       Kayıtlı transfer işlemi bulunmamaktadır.
+                     </td>
+                   </tr>
+                ) : (
+                  filteredTransfers.map(t => (
+                    <tr key={t.id} className="hover:bg-gray-50 transition-colors">
+                      <td className="px-6 py-4 text-sm text-gray-600 whitespace-nowrap tabular-nums">
+                         {new Date(t.date).toLocaleString('tr-TR')}
+                      </td>
+                      <td className="px-6 py-4 font-medium text-gray-800">
+                         {t.productName}
+                      </td>
+                      <td className="px-6 py-4">
+                         <span className="px-2 py-1 bg-red-50 text-red-700 text-xs rounded-md font-medium">{t.sourceWarehouse}</span>
+                      </td>
+                      <td className="px-6 py-4">
+                         <span className="px-2 py-1 bg-emerald-50 text-emerald-700 text-xs rounded-md font-medium">{t.targetWarehouse}</span>
+                      </td>
+                      <td className="px-6 py-4 font-bold text-blue-600 text-right tabular-nums">
+                         {Number(t.quantity || 0).toLocaleString('tr-TR')}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-500">
+                         {t.personnelName}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {filteredTransfers.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-50 border-t-2 border-slate-200 text-sm font-semibold text-slate-800">
+                    <td colSpan={4} className="px-6 py-3">
+                      Toplam Transfer İşlemi: {filteredTransfers.length.toLocaleString('tr-TR')} kayıt
                     </td>
-                    <td className="px-6 py-4 font-medium text-gray-800">
-                       {t.productName}
+                    <td className="px-6 py-3 text-right font-bold text-blue-700 tabular-nums">
+                      {filteredTransferTotalQty.toLocaleString('tr-TR')} adet
                     </td>
-                    <td className="px-6 py-4">
-                       <span className="px-2 py-1 bg-red-50 text-red-700 text-xs rounded-md font-medium">{t.sourceWarehouse}</span>
-                    </td>
-                    <td className="px-6 py-4">
-                       <span className="px-2 py-1 bg-emerald-50 text-emerald-700 text-xs rounded-md font-medium">{t.targetWarehouse}</span>
-                    </td>
-                    <td className="px-6 py-4 font-bold text-blue-600">
-                       {t.quantity}
-                    </td>
-                    <td className="px-6 py-4 text-sm text-gray-500">
-                       {t.personnelName}
-                    </td>
+                    <td className="px-6 py-3" />
                   </tr>
-                ))
+                </tfoot>
               )}
-            </tbody>
-          </table>
+            </table>
+          </div>
         </div>
       ) : activeTab === 'akilli_depo' ? (
         <div className="space-y-6 animate-fade-in">
@@ -810,7 +1584,7 @@ export const Depo: React.FC = () => {
               <div className="lg:col-span-2 bg-white p-6 rounded-xl border border-gray-200 shadow-sm relative overflow-hidden flex flex-col">
                 <div className="flex justify-between items-center mb-6">
                    <h3 className="font-bold text-gray-800 flex items-center gap-2">
-                     <Map className="text-emerald-600" /> Depo Haritası (2D Görünüm)
+                     <MapIcon className="text-emerald-600" /> Depo Haritası (2D Görünüm)
                    </h3>
                    <div className="flex gap-2">
                      <button className="px-3 py-1.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded border border-emerald-200">2D Plan</button>

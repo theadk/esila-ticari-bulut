@@ -23,10 +23,11 @@ import {
 import { useAppStore } from '../lib/store';
 import type { BankAccount, CashTransaction, CustomerTransaction } from '../types';
 import {
+  enparaMt940Api,
   findBestMatchingCustomer,
   formatIbanDisplay,
   normalizeIbanClient,
-  readMt940FileWithTurkishEncoding,
+  readBankStatementFile,
   vakifKatilimMt940Api,
   ziraatMt940Api,
   type Mt940BankKey,
@@ -74,6 +75,9 @@ interface BankProfile {
   setupNoteTitle: string;
   setupNoteManual: string;
   setupNoteWebService: string;
+  supportsExcelCsv?: boolean;
+  fileAccept?: string;
+  fileFormatsHint?: string;
   api: typeof ziraatMt940Api;
 }
 
@@ -157,6 +161,50 @@ const BANK_PROFILES: Record<Mt940BankKey, BankProfile> = {
     setupNoteWebService:
       'Otomatik web servis çekimi için Vakıf Katılım şubenizden Kurumsal Hesap Hareketleri / MT940 servis protokolü ve sunucu IP yetkilendirmesi talep etmeniz gerekir.',
     api: vakifKatilimMt940Api,
+  },
+  enpara: {
+    key: 'enpara',
+    title: 'Enpara.com Banka Entegrasyonu',
+    shortName: 'Enpara',
+    officialBankName: 'Enpara Bank A.Ş.',
+    swiftMeta: 'MT940 · Excel / CSV · Banka Kodu 0157 / 0111 · ENPRTRIS',
+    detectedLabel: 'Enpara Bank A.Ş. (0157)',
+    description:
+      'Enpara.com ve Enpara.com Şirketim MT940, Excel (.xlsx/.xls), CSV ekstrelerini veya kurumsal API hareketlerini (FAST, EFT, POS, Encard, Birikim) Kasa, Banka ve Cari hesaplara aktarın.',
+    accentBg: 'bg-[#8E24AA]',
+    accentHoverBg: 'hover:bg-[#7B1FA2]',
+    accentText: 'text-[#8E24AA]',
+    accentSoftBg: 'bg-purple-50',
+    accentSoftHoverBg: 'hover:bg-purple-100',
+    accentDragBorder: 'border-[#8E24AA]',
+    accentDragBg: 'bg-purple-50/50',
+    ibanBankCodes: ['00157', '00111'],
+    bankNameRegex: /enpara/i,
+    defaultEndpoint: 'https://sirketim.enpara.com/api/v1/hesap-hareketleri/mt940',
+    ibanPlaceholder: 'TR64 0015 7000 0000 0000 0000 01',
+    samplePlaceholder:
+      'Tarih;İşlem Türü;Açıklama;Referans No;İşlem Tutarı;Bakiye\nveya SWIFT MT940 (:20:ENPRTRIS...)',
+    sampleFileName: 'ornek-enpara-ekstre.mt940',
+    wsFilePrefix: 'enpara-ws',
+    cashIdPrefix: 'CSH-ENP',
+    cariIdPrefix: 'TR-ENP',
+    bankAccountIdPrefix: 'BNK-ENP',
+    descPrefix: 'Enpara',
+    fetchButtonLabel: "Enpara'dan Çek",
+    createAccountButtonLabel: 'Bu IBAN ile Enpara Hesabı Oluştur',
+    customerNoLabel: 'Enpara Müşteri No / VKN',
+    endpointLabel: 'Enpara.com Şirketim / Açık Bankacılık Servis Adresi (HTTPS)',
+    allowedDomainsNote:
+      'Yalnızca resmi Enpara / QNB HTTPS servis adreslerine (*.enpara.com, *.enparabank.com, *.qnb.com.tr, *.qnbfinansbank.com) izin verilir.',
+    setupNoteTitle: 'Enpara.com & Enpara.com Şirketim Entegrasyon Notu',
+    setupNoteManual:
+      'Enpara.com veya Enpara.com Şirketim İnternet Şubesi üzerinden Hesaplarım → Hesap Hareketleri → Excel / CSV / MT940 indir adımıyla aldığınız dosyaları web servis yetkisi gerekmeden doğrudan Ekstre Aktarımı sekmesinden yükleyebilirsiniz.',
+    setupNoteWebService:
+      'Otomatik web servis çekimi için Enpara.com Şirketim Kurumsal API / Açık Bankacılık (REST JSON veya SOAP MT940) erişim bilgilerinizi yukarıdaki alanlara girmeniz yeterlidir.',
+    supportsExcelCsv: true,
+    fileAccept: '.xlsx,.xls,.csv,.sta,.mt940,.940,.txt,.swift',
+    fileFormatsHint: '.xlsx, .xls, .csv, .sta, .mt940, .txt (Maks. 5 MB)',
+    api: enparaMt940Api,
   },
 };
 
@@ -336,25 +384,105 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
     }
   }, [bankAccounts, bank]);
 
+  const ensureBankAccountInStore = (opts: {
+    rawIban?: string;
+    branchCode?: string;
+    currency?: string;
+    initialBalance?: number;
+    allowWithoutIban?: boolean;
+  }): { account: BankAccount | null; action: 'existing' | 'created' | 'updated' | 'none' } => {
+    const cleanIban = normalizeIbanClient(opts.rawIban || '');
+    const list = bankAccounts || [];
+
+    if (cleanIban) {
+      const existingByIban = list.find((b) => normalizeIbanClient(b.iban) === cleanIban);
+      if (existingByIban) {
+        return { account: existingByIban, action: 'existing' };
+      }
+
+      const existingEmptyIban = list.find(
+        (b) => profile.bankNameRegex.test(b.bankName || '') && !normalizeIbanClient(b.iban)
+      );
+      if (existingEmptyIban) {
+        const updatedAcc: BankAccount = {
+          ...existingEmptyIban,
+          iban: formatIbanDisplay(cleanIban),
+        };
+        setBankAccounts((prev) =>
+          (prev || []).map((b) => (b.id === existingEmptyIban.id ? updatedAcc : b))
+        );
+        return { account: updatedAcc, action: 'updated' };
+      }
+
+      const branchLabel = opts.branchCode ? `Şube ${opts.branchCode}` : 'Ana Hesap';
+      const newAcc: BankAccount = {
+        id: `${profile.bankAccountIdPrefix}-${Date.now()}`,
+        bankName: profile.officialBankName,
+        accountName: `${branchLabel} (${opts.currency || 'TRY'})`,
+        iban: formatIbanDisplay(cleanIban),
+        balance: Number.isFinite(opts.initialBalance) ? Number(opts.initialBalance) : 0,
+      };
+      setBankAccounts((prev) => {
+        const current = prev || [];
+        if (current.some((b) => normalizeIbanClient(b.iban) === cleanIban)) {
+          return current;
+        }
+        return [...current, newAcc];
+      });
+      return { account: newAcc, action: 'created' };
+    }
+
+    if (opts.allowWithoutIban) {
+      const existingForBank = list.find(
+        (b) =>
+          profile.bankNameRegex.test(b.bankName || '') ||
+          profile.ibanBankCodes.includes(normalizeIbanClient(b.iban).slice(4, 9))
+      );
+      if (existingForBank) {
+        return { account: existingForBank, action: 'existing' };
+      }
+
+      const newAcc: BankAccount = {
+        id: `${profile.bankAccountIdPrefix}-${Date.now()}`,
+        bankName: profile.officialBankName,
+        accountName: `Kurumsal Hesap (${opts.currency || 'TRY'})`,
+        iban: '',
+        balance: Number.isFinite(opts.initialBalance) ? Number(opts.initialBalance) : 0,
+      };
+      setBankAccounts((prev) => [...(prev || []), newAcc]);
+      return { account: newAcc, action: 'created' };
+    }
+
+    return { account: null, action: 'none' };
+  };
+
   const hydrateParsedState = (
     parsed: ParseMt940Result,
     src: 'file' | 'paste' | 'webservice' | 'sample',
     fileName: string
-  ) => {
+  ): { account: BankAccount | null; action: 'existing' | 'created' | 'updated' | 'none' } => {
     setParsedResult(parsed);
     setSourceType(src);
     setSourceFileName(fileName);
 
-    const stmtIban = normalizeIbanClient(parsed.summary.primaryIban);
+    let ensuredResult: { account: BankAccount | null; action: 'existing' | 'created' | 'updated' | 'none' } = {
+      account: null,
+      action: 'none',
+    };
+
+    const stmtIban = normalizeIbanClient(parsed.summary.primaryIban || config?.defaultIban || wsIban);
     if (stmtIban) {
-      const matchedBank = bankAccounts.find(
-        (b) => normalizeIbanClient(b.iban) === stmtIban
-      );
-      if (matchedBank) {
-        setTargetAccountId(matchedBank.id);
-      } else if (config?.defaultBankAccountId && bankAccounts.some((b) => b.id === config.defaultBankAccountId)) {
-        setTargetAccountId(config.defaultBankAccountId);
+      ensuredResult = ensureBankAccountInStore({
+        rawIban: stmtIban,
+        branchCode: parsed.statements[0]?.branchCode,
+        currency: parsed.summary.currency || 'TRY',
+        initialBalance: parsed.summary.openingBalance ?? 0,
+      });
+      if (ensuredResult.account) {
+        setTargetAccountId(ensuredResult.account.id);
       }
+    } else if (config?.defaultBankAccountId && bankAccounts.some((b) => b.id === config.defaultBankAccountId)) {
+      setTargetAccountId(config.defaultBankAccountId);
     }
 
     const autoMatchEnabled = config ? config.autoMatchCustomers : true;
@@ -369,6 +497,7 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
       };
     }
     setRowEdits(nextEdits);
+    return ensuredResult;
   };
 
   const runParseContent = async (
@@ -384,16 +513,20 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
         setFeedback({ type: 'error', message: res.error || 'MT940 dosyası ayrıştırılamadı.' });
         return;
       }
-      hydrateParsedState(res.parsed, src, fileName);
+      const ensured = hydrateParsedState(res.parsed, src, fileName);
+      const bankNote =
+        ensured.account && (ensured.action === 'created' || ensured.action === 'updated')
+          ? ` ${profile.officialBankName} (${ensured.account.iban}) Banka Hesaplarına otomatik eklendi.`
+          : '';
       if (res.parsed.transactions.length === 0) {
         setFeedback({
           type: 'info',
-          message: 'MT940 dosyası okundu ancak içinde aktarılacak :61: hareket satırı bulunamadı.',
+          message: `MT940 dosyası okundu ancak içinde aktarılacak :61: hareket satırı bulunamadı.${bankNote}`,
         });
       } else {
         setFeedback({
           type: 'success',
-          message: `${res.parsed.summary.transactionCount} hareket ayrıştırıldı (${res.parsed.summary.newCount} yeni, ${res.parsed.summary.duplicateCount} daha önce aktarılmış).`,
+          message: `${res.parsed.summary.transactionCount} hareket ayrıştırıldı (${res.parsed.summary.newCount} yeni, ${res.parsed.summary.duplicateCount} daha önce aktarılmış).${bankNote}`,
         });
       }
     } catch (err: any) {
@@ -410,14 +543,19 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
       return;
     }
     try {
-      const text = await readMt940FileWithTurkishEncoding(file);
+      const text = await readBankStatementFile(file);
       await runParseContent(text, 'file', file.name);
     } catch {
-      setFeedback({ type: 'error', message: 'Dosya okunamadı. Lütfen geçerli bir MT940 (.sta, .mt940, .txt) dosyası seçin.' });
+      setFeedback({
+        type: 'error',
+        message: profile.supportsExcelCsv
+          ? 'Dosya okunamadı. Lütfen geçerli bir Enpara Excel (.xlsx, .xls), CSV (.csv) veya MT940 (.sta, .mt940, .txt) dosyası seçin.'
+          : 'Dosya okunamadı. Lütfen geçerli bir MT940 (.sta, .mt940, .txt) dosyası seçin.',
+      });
     }
   };
 
-  const handleLoadSample = async () => {
+  const handleLoadSample = async (format: 'mt940' | 'csv' = 'mt940') => {
     setFeedback(null);
     setParsing(true);
     try {
@@ -426,13 +564,17 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
           profile.bankNameRegex.test(b.bankName) ||
           profile.ibanBankCodes.includes(normalizeIbanClient(b.iban).slice(4, 9))
       );
-      const sampleRes = await api.getSample(existingAcc?.iban);
+      const sampleRes = await api.getSample(existingAcc?.iban, format);
       if (!sampleRes.success || !sampleRes.content) {
-        setFeedback({ type: 'error', message: sampleRes.error || 'Örnek MT940 yüklenemedi.' });
+        setFeedback({ type: 'error', message: sampleRes.error || 'Örnek ekstre yüklenemedi.' });
         return;
       }
       setPasteText(sampleRes.content);
-      await runParseContent(sampleRes.content, 'sample', profile.sampleFileName);
+      const sampleName =
+        format === 'csv'
+          ? profile.sampleFileName.replace(/\.mt940$/i, '.csv')
+          : profile.sampleFileName;
+      await runParseContent(sampleRes.content, 'sample', sampleName);
     } finally {
       setParsing(false);
     }
@@ -457,14 +599,18 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
         }
         return;
       }
-      hydrateParsedState(
+      const ensured = hydrateParsedState(
         res.parsed,
         'webservice',
         `${profile.wsFilePrefix}-${wsStartDate}_${wsEndDate}.mt940`
       );
+      const bankNote =
+        ensured.account && (ensured.action === 'created' || ensured.action === 'updated')
+          ? ` ${profile.officialBankName} (${ensured.account.iban}) Banka Hesaplarına otomatik eklendi.`
+          : '';
       setFeedback({
         type: 'success',
-        message: `${profile.shortName} Web Servisinden ${res.parsed.summary.transactionCount} hareket çekildi (${res.parsed.summary.newCount} yeni).`,
+        message: `${profile.shortName} Web Servisinden ${res.parsed.summary.transactionCount} hareket çekildi (${res.parsed.summary.newCount} yeni).${bankNote}`,
       });
       loadConfig();
     } catch (err: any) {
@@ -476,24 +622,17 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
 
   const handleCreateBankAccount = () => {
     if (!parsedResult?.summary.primaryIban) return;
-    const iban = parsedResult.summary.primaryIban;
-    const stmt = parsedResult.statements[0];
-    const branchLabel = stmt?.branchCode ? `Şube ${stmt.branchCode}` : 'Ana Hesap';
-    const openingBal = parsedResult.summary.openingBalance ?? 0;
-
-    const newAcc: BankAccount = {
-      id: `${profile.bankAccountIdPrefix}-${Date.now()}`,
-      bankName: profile.officialBankName,
-      accountName: `${branchLabel} (${parsedResult.summary.currency || 'TRY'})`,
-      iban: formatIbanDisplay(iban),
-      balance: openingBal,
-    };
-
-    setBankAccounts((prev) => [...(prev || []), newAcc]);
-    setTargetAccountId(newAcc.id);
+    const ensured = ensureBankAccountInStore({
+      rawIban: parsedResult.summary.primaryIban,
+      branchCode: parsedResult.statements[0]?.branchCode,
+      currency: parsedResult.summary.currency || 'TRY',
+      initialBalance: parsedResult.summary.openingBalance ?? 0,
+    });
+    if (!ensured.account) return;
+    setTargetAccountId(ensured.account.id);
     setFeedback({
       type: 'success',
-      message: `${profile.officialBankName} hesabı (${newAcc.iban}) Banka Hesaplarına eklendi ve hedef hesap olarak seçildi.`,
+      message: `${profile.officialBankName} hesabı (${ensured.account.iban}) Banka Hesaplarına eklendi ve hedef hesap olarak seçildi.`,
     });
   };
 
@@ -546,7 +685,9 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
   const isTargetBankDetected = Boolean(
     bank === 'ziraat'
       ? parsedResult?.summary.isZiraatDetected
-      : parsedResult?.summary.isVakifKatilimDetected
+      : bank === 'vakifkatilim'
+      ? parsedResult?.summary.isVakifKatilimDetected
+      : parsedResult?.summary.isEnparaDetected
   );
 
   const toggleSelectAllNew = (checked: boolean) => {
@@ -781,12 +922,50 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
         setFeedback({ type: 'error', message: res.error || 'Ayarlar kaydedilemedi.' });
         return;
       }
-      setConfig(res.config);
-      setConfigForm((prev) => ({ ...prev, password: '' }));
-      setSyncClosingBalance(res.config.autoSyncBalance);
-      if (res.config.defaultIban) setWsIban(res.config.defaultIban);
-      if (res.config.defaultBankAccountId) setTargetAccountId(res.config.defaultBankAccountId);
-      setFeedback({ type: 'success', message: `${profile.officialBankName} MT940 entegrasyon ayarları kaydedildi.` });
+
+      let finalConfig = res.config;
+      const ensured = ensureBankAccountInStore({
+        rawIban: res.config.defaultIban,
+        currency: 'TRY',
+        initialBalance: 0,
+        allowWithoutIban: Boolean(res.config.enabled && !res.config.defaultBankAccountId),
+      });
+
+      if (ensured.account) {
+        setTargetAccountId(ensured.account.id);
+        if (!res.config.defaultBankAccountId) {
+          const linkRes = await api.saveConfig({ defaultBankAccountId: ensured.account.id });
+          if (linkRes.success && linkRes.config) {
+            finalConfig = linkRes.config;
+          }
+          setConfigForm((prev) => ({
+            ...prev,
+            defaultBankAccountId: ensured.account!.id,
+            password: '',
+          }));
+        } else {
+          setConfigForm((prev) => ({ ...prev, password: '' }));
+        }
+      } else {
+        setConfigForm((prev) => ({ ...prev, password: '' }));
+      }
+
+      setConfig(finalConfig);
+      setSyncClosingBalance(finalConfig.autoSyncBalance);
+      if (finalConfig.defaultIban) setWsIban(finalConfig.defaultIban);
+      if (finalConfig.defaultBankAccountId) setTargetAccountId(finalConfig.defaultBankAccountId);
+
+      const bankAccountAddedNote =
+        ensured.account && ensured.action === 'created'
+          ? ` ${profile.officialBankName}${ensured.account.iban ? ` (${ensured.account.iban})` : ''} Banka Hesaplarına otomatik eklendi.`
+          : ensured.account && ensured.action === 'updated'
+          ? ` ${profile.officialBankName} hesabının IBAN bilgisi (${ensured.account.iban}) Banka Hesaplarında güncellendi.`
+          : '';
+
+      setFeedback({
+        type: 'success',
+        message: `${profile.officialBankName} entegrasyon ayarları kaydedildi.${bankAccountAddedNote}`,
+      });
     } catch (err: any) {
       setFeedback({ type: 'error', message: String(err?.message || 'Ayarlar kaydedilirken hata oluştu.') });
     } finally {
@@ -906,13 +1085,17 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div>
                   <h4 className="text-sm font-semibold text-slate-900">
-                    1. MT940 Dosyası Yükle veya Yapıştır
+                    {profile.supportsExcelCsv
+                      ? '1. Enpara Excel / CSV veya MT940 Ekstresi Yükle'
+                      : '1. MT940 Dosyası Yükle veya Yapıştır'}
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    {profile.shortName} Kurumsal İnternet Şubesinden indirilen .sta, .mt940, .940 veya .txt dosyaları (UTF-8 / Türkçe ANSI destekli)
+                    {profile.supportsExcelCsv
+                      ? 'Enpara.com / Şirketim İnternet Şubesinden indirilen .xlsx, .xls, .csv veya .sta, .mt940, .txt dosyaları'
+                      : `${profile.shortName} Kurumsal İnternet Şubesinden indirilen .sta, .mt940, .940 veya .txt dosyaları (UTF-8 / Türkçe ANSI destekli)`}
                   </p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                   <button
                     type="button"
                     onClick={() => setShowPasteBox((v) => !v)}
@@ -921,9 +1104,21 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
                     <ClipboardPaste size={14} />
                     {showPasteBox ? 'Dosya Seç' : 'Metin Yapıştır'}
                   </button>
+                  {profile.supportsExcelCsv && (
+                    <button
+                      type="button"
+                      onClick={() => handleLoadSample('csv')}
+                      disabled={parsing}
+                      className={`px-2.5 py-1.5 text-xs font-medium ${profile.accentText} ${profile.accentSoftBg} ${profile.accentSoftHoverBg} rounded-md transition-colors inline-flex items-center gap-1.5`}
+                      title="Enpara.com Şirketim Excel/CSV formatında örnek ekstre ile test et"
+                    >
+                      <FileCode2 size={14} />
+                      Örnek CSV
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={handleLoadSample}
+                    onClick={() => handleLoadSample('mt940')}
                     disabled={parsing}
                     className={`px-2.5 py-1.5 text-xs font-medium ${profile.accentText} ${profile.accentSoftBg} ${profile.accentSoftHoverBg} rounded-md transition-colors inline-flex items-center gap-1.5`}
                     title={`Gerçek SWIFT MT940 formatında örnek ${profile.shortName} ekstresi ile test et`}
@@ -957,7 +1152,7 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".sta,.mt940,.940,.txt,.swift"
+                    accept={profile.fileAccept || '.sta,.mt940,.940,.txt,.swift'}
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0] || null;
@@ -968,16 +1163,18 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
                   {parsing ? (
                     <div className="flex flex-col items-center gap-2 text-slate-600">
                       <Loader2 size={24} className={`animate-spin ${profile.accentText}`} />
-                      <span className="text-sm font-medium">MT940 ekstresi ayrıştırılıyor...</span>
+                      <span className="text-sm font-medium">Banka ekstresi ayrıştırılıyor...</span>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-1.5">
                       <Upload size={24} className="text-slate-400" />
                       <p className="text-sm font-medium text-slate-700">
-                        {profile.shortName} MT940 dosyasını buraya sürükleyin veya seçin
+                        {profile.supportsExcelCsv
+                          ? 'Enpara Excel / CSV veya MT940 dosyasını buraya sürükleyin veya seçin'
+                          : `${profile.shortName} MT940 dosyasını buraya sürükleyin veya seçin`}
                       </p>
                       <p className="text-xs text-slate-400">
-                        Desteklenen uzantılar: .sta, .mt940, .940, .txt (Maks. 5 MB)
+                        Desteklenen uzantılar: {profile.fileFormatsHint || '.sta, .mt940, .940, .txt (Maks. 5 MB)'}
                       </p>
                     </div>
                   )}

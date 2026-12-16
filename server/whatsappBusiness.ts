@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from './db.js';
+import { getPool, isMysqlConnected } from './db.js';
 import { getFallbackTable, insertFallbackRow, updateFallbackRow } from './fallbackDb.js';
 
 export type WhatsAppModule = 'cari' | 'mutabakat' | 'teklif' | 'ariza' | 'personel' | 'genel';
@@ -68,7 +68,7 @@ const GRAPH_API_HOST = 'https://graph.facebook.com';
 const ALLOWED_API_VERSION_REGEX = /^v\d+\.\d+$/;
 
 function isMysqlActive(): boolean {
-  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql'));
+  return isMysqlConnected();
 }
 
 export function normalizeWhatsAppPhone(rawPhone: string, defaultCountryCode = '90'): string {

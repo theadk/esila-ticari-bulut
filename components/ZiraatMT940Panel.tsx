@@ -12,3 +12,7 @@ export const ZiraatMT940Panel: React.FC<BankPanelWrapperProps> = ({ onNavigateTo
 export const VakifKatilimMT940Panel: React.FC<BankPanelWrapperProps> = ({ onNavigateToKasa }) => (
   <BankMT940Panel bank="vakifkatilim" onNavigateToKasa={onNavigateToKasa} />
 );
+
+export const EnparaMT940Panel: React.FC<BankPanelWrapperProps> = ({ onNavigateToKasa }) => (
+  <BankMT940Panel bank="enpara" onNavigateToKasa={onNavigateToKasa} />
+);

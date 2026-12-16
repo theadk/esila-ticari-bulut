@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppStore } from '../lib/store';
-import { Plus, Search, TrendingUp, TrendingDown, Wallet, X, Save, Printer, FileText, Filter, Calendar, Mic, MicOff, Landmark, Eye, Download } from 'lucide-react';
+import { Plus, Search, TrendingUp, TrendingDown, Wallet, X, Save, Printer, FileText, FileSpreadsheet, Filter, Calendar, Mic, MicOff, Landmark, Eye, Download } from 'lucide-react';
 import { BankAccount, CashTransaction } from '../types';
 import { Pagination } from '../components/Pagination';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
@@ -18,7 +18,8 @@ import toast from 'react-hot-toast';
 import { getActiveCustomers, findPassiveCustomer, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import { CekSenet } from './CekSenet';
 import Taksitler from '../components/Taksitler';
-import { VakifKatilimMT940Panel, ZiraatMT940Panel } from '../components/ZiraatMT940Panel';
+import { EnparaMT940Panel, VakifKatilimMT940Panel, ZiraatMT940Panel } from '../components/ZiraatMT940Panel';
+import { BankExcelReconciliationPanel } from '../components/BankExcelReconciliationPanel';
 
 export const Kasa: React.FC = () => {
   const store = useAppStore();
@@ -29,7 +30,8 @@ export const Kasa: React.FC = () => {
   const canDelete = hasPermission(currentUser, 'kasa', 'delete');
 
   const { settings, cashTransactions, setCashTransactions, customers, setCustomers, transactions, setTransactions, personnel, setPersonnel, bankAccounts, setBankAccounts } = store;
-  const [activeTab, setActiveTab] = useState<'kasa' | 'banka' | 'ziraat_mt940' | 'vakifkatilim_mt940' | 'cek_senet' | 'masraf' | 'taksitler'>('kasa');
+  const [activeTab, setActiveTab] = useState<'kasa' | 'banka' | 'cek_senet' | 'masraf' | 'taksitler' | 'banka_entegrasyonlari'>('kasa');
+  const [activeBankIntegration, setActiveBankIntegration] = useState<'excel_reconciliation' | 'ziraat' | 'vakifkatilim' | 'enpara'>('excel_reconciliation');
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'this_week' | 'this_month'>('all');
   const [accountFilter, setAccountFilter] = useState<string>('all');
@@ -527,20 +529,6 @@ export const Kasa: React.FC = () => {
           Banka Hesapları
         </button>
         <button
-          onClick={() => setActiveTab('ziraat_mt940')}
-          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 inline-flex items-center gap-1.5 ${activeTab === 'ziraat_mt940' ? 'border-[#C8102E] text-[#C8102E]' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
-        >
-          <Landmark size={15} />
-          Ziraat MT940
-        </button>
-        <button
-          onClick={() => setActiveTab('vakifkatilim_mt940')}
-          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 inline-flex items-center gap-1.5 ${activeTab === 'vakifkatilim_mt940' ? 'border-[#007D8A] text-[#007D8A]' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
-        >
-          <Landmark size={15} />
-          Vakıf Katılım MT940
-        </button>
-        <button
           onClick={() => setActiveTab('cek_senet')}
           className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'cek_senet' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
@@ -557,6 +545,13 @@ export const Kasa: React.FC = () => {
           className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === 'taksitler' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
         >
           Taksit Takibi
+        </button>
+        <button
+          onClick={() => setActiveTab('banka_entegrasyonlari')}
+          className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 inline-flex items-center gap-1.5 ${activeTab === 'banka_entegrasyonlari' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+        >
+          <Landmark size={15} />
+          Banka Entegrasyonları
         </button>
       </div>
 
@@ -1418,16 +1413,19 @@ export const Kasa: React.FC = () => {
             <h3 className="text-xl font-bold text-gray-800">Banka Hesapları</h3>
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => setActiveTab('ziraat_mt940')}
-                className="bg-[#C8102E] hover:bg-[#a60d26] text-white px-3.5 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-1.5 text-sm"
+                onClick={() => {
+                  setActiveBankIntegration('excel_reconciliation');
+                  setActiveTab('banka_entegrasyonlari');
+                }}
+                className="bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-1.5 text-sm"
               >
-                <Landmark size={16} /> Ziraat MT940
+                <FileSpreadsheet size={16} /> Excel Ekstre & Mutabakat
               </button>
               <button
-                onClick={() => setActiveTab('vakifkatilim_mt940')}
-                className="bg-[#007D8A] hover:bg-[#00636e] text-white px-3.5 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-1.5 text-sm"
+                onClick={() => setActiveTab('banka_entegrasyonlari')}
+                className="bg-slate-800 hover:bg-slate-900 text-white px-3.5 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-1.5 text-sm"
               >
-                <Landmark size={16} /> Vakıf Katılım MT940
+                <Landmark size={16} /> Banka Entegrasyonları
               </button>
               <button onClick={() => { setBankFormData({ bankName: '', accountName: '', iban: '', balance: 0 }); setIsBankModalOpen(true); }} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-2 text-sm">
                 <Plus size={18} /> Yeni Banka Hesabı
@@ -1476,22 +1474,95 @@ export const Kasa: React.FC = () => {
         </div>
       )}
 
-      {activeTab === 'ziraat_mt940' && (
-        <ZiraatMT940Panel
-          onNavigateToKasa={(accId) => {
-            setAccountFilter(accId || 'all');
-            setActiveTab('kasa');
-          }}
-        />
-      )}
+      {activeTab === 'banka_entegrasyonlari' && (
+        <div className="space-y-5 animate-in fade-in">
+          <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveBankIntegration('excel_reconciliation')}
+              className={`flex-1 min-w-[180px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center justify-center gap-2 ${
+                activeBankIntegration === 'excel_reconciliation'
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <FileSpreadsheet size={16} />
+              Excel Ekstre & Mutabakat
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveBankIntegration('ziraat')}
+              className={`flex-1 min-w-[160px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center justify-center gap-2 ${
+                activeBankIntegration === 'ziraat'
+                  ? 'bg-[#C8102E] text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Landmark size={16} />
+              Ziraat Bankası
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveBankIntegration('vakifkatilim')}
+              className={`flex-1 min-w-[160px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center justify-center gap-2 ${
+                activeBankIntegration === 'vakifkatilim'
+                  ? 'bg-[#007D8A] text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Landmark size={16} />
+              Vakıf Katılım
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveBankIntegration('enpara')}
+              className={`flex-1 min-w-[160px] px-4 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center justify-center gap-2 ${
+                activeBankIntegration === 'enpara'
+                  ? 'bg-[#8E24AA] text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Landmark size={16} />
+              Enpara.com
+            </button>
+          </div>
 
-      {activeTab === 'vakifkatilim_mt940' && (
-        <VakifKatilimMT940Panel
-          onNavigateToKasa={(accId) => {
-            setAccountFilter(accId || 'all');
-            setActiveTab('kasa');
-          }}
-        />
+          {activeBankIntegration === 'excel_reconciliation' && (
+            <BankExcelReconciliationPanel
+              onNavigateToKasa={(accId) => {
+                setAccountFilter(accId || 'all');
+                setActiveTab('kasa');
+              }}
+            />
+          )}
+
+          {activeBankIntegration === 'ziraat' && (
+            <ZiraatMT940Panel
+              onNavigateToKasa={(accId) => {
+                setAccountFilter(accId || 'all');
+                setActiveTab('kasa');
+              }}
+            />
+          )}
+
+          {activeBankIntegration === 'vakifkatilim' && (
+            <VakifKatilimMT940Panel
+              onNavigateToKasa={(accId) => {
+                setAccountFilter(accId || 'all');
+                setActiveTab('kasa');
+              }}
+            />
+          )}
+
+          {activeBankIntegration === 'enpara' && (
+            <EnparaMT940Panel
+              onNavigateToKasa={(accId) => {
+                setAccountFilter(accId || 'all');
+                setActiveTab('kasa');
+              }}
+            />
+          )}
+        </div>
       )}
 
       {activeTab === 'cek_senet' && (
