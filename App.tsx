@@ -183,6 +183,34 @@ const App: React.FC = () => {
     'ctrl+h': () => setActivePage('dashboard'),
   });
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    const mq = window.matchMedia('(min-width: 768px)');
+    const handleMediaChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    if (mq.addEventListener) {
+      mq.addEventListener('change', handleMediaChange);
+    } else if ((mq as any).addListener) {
+      (mq as any).addListener(handleMediaChange);
+    }
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (mq.removeEventListener) {
+        mq.removeEventListener('change', handleMediaChange);
+      } else if ((mq as any).removeListener) {
+        (mq as any).removeListener(handleMediaChange);
+      }
+    };
+  }, []);
+
 
   if (window.location.pathname.startsWith('/musteri-ekrani')) {
     return <CustomerDisplay />;
@@ -299,7 +327,14 @@ const App: React.FC = () => {
       <Toaster position="top-right" />
       <ToastSpeaker />
       {/* Sidebar - Hidden on print */}
-      <div className={`fixed inset-y-0 left-0 z-50 h-full max-h-[100dvh] transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition duration-200 ease-in-out print:hidden`}>
+      <div
+        className={`fixed inset-y-0 left-0 z-[60] h-full max-h-[100dvh] w-64 shrink-0 transform transition-transform duration-200 ease-in-out md:relative md:z-auto md:translate-x-0 md:visible md:pointer-events-auto print:hidden ${
+          isMobileMenuOpen
+            ? 'translate-x-0 visible pointer-events-auto'
+            : '-translate-x-full invisible pointer-events-none'
+        }`}
+        aria-hidden={!isMobileMenuOpen ? undefined : false}
+      >
         <Sidebar
           activePage={activePage}
           setActivePage={(page) => { setActivePage(page); setIsMobileMenuOpen(false); }}
@@ -310,14 +345,15 @@ const App: React.FC = () => {
 
       {/* Mobile overlay */}
       {isMobileMenuOpen && (
-        <div 
-          className="fixed inset-0 bg-black/50 z-40 md:hidden"
+        <div
+          className="fixed inset-0 bg-black/50 backdrop-blur-[1px] z-[55] md:hidden"
           onClick={() => setIsMobileMenuOpen(false)}
+          aria-hidden="true"
         />
       )}
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0 print:hidden-margin transition-all duration-300 w-full overflow-hidden print:block">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 print:hidden-margin transition-all duration-300 w-full overflow-hidden print:block">
         {impersonatedTenant && (
           <div className="bg-emerald-950 text-white px-4 py-2 flex items-center justify-between gap-3 border-b border-emerald-800 print:hidden shrink-0">
             <div className="flex items-center gap-2 text-xs min-w-0">
@@ -344,12 +380,13 @@ const App: React.FC = () => {
           activePage={activePage}
           setActivePage={setActivePage} 
           onLogout={handleLogout} 
-          toggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          isMobileMenuOpen={isMobileMenuOpen}
+          toggleMobileMenu={() => setIsMobileMenuOpen((prev) => !prev)}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
 
         {/* Dynamic Page Content */}
-        <main className="flex-1 flex flex-col p-4 md:p-8 overflow-auto print:block print:p-0 print:m-0">
+        <main className="flex-1 min-h-0 flex flex-col p-3 sm:p-4 md:p-8 overflow-auto print:block print:p-0 print:m-0">
            {renderContent()}
         </main>
       </div>

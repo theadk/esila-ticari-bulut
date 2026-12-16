@@ -231,15 +231,15 @@ CREATE TABLE IF NOT EXISTS reconciliations (
     id VARCHAR(255) PRIMARY KEY,
     customerId VARCHAR(255),
     customerName VARCHAR(255),
-    date DATETIME,
-    balanceType ENUM('Alacaklı', 'Borçlu', 'Bakiye Yok'),
+    customerEmail VARCHAR(255),
+    date VARCHAR(255),
+    balanceType VARCHAR(50),
     balance DECIMAL(15,2),
-    status ENUM('Bekliyor', 'Onaylandı', 'Reddedildi'),
+    status VARCHAR(50),
     notes TEXT,
-    emailSentAt DATETIME,
-    respondedAt DATETIME,
-    responseNotes TEXT,
-    FOREIGN KEY (customerId) REFERENCES customers(id) ON DELETE SET NULL
+    emailSentAt VARCHAR(255),
+    respondedAt VARCHAR(255),
+    responseNotes TEXT
 );
 
 CREATE TABLE IF NOT EXISTS service_tickets (

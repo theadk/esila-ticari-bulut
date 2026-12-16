@@ -35,6 +35,7 @@ interface HeaderProps {
   activePage?: string;
   setActivePage: (page: string) => void;
   onLogout: () => void;
+  isMobileMenuOpen?: boolean;
   toggleMobileMenu: () => void;
   onOpenCommandPalette?: () => void;
 }
@@ -43,6 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
   activePage = 'dashboard',
   setActivePage,
   onLogout,
+  isMobileMenuOpen = false,
   toggleMobileMenu,
   onOpenCommandPalette,
 }) => {
@@ -260,16 +262,17 @@ export const Header: React.FC<HeaderProps> = ({
     hasPermission(currentUser, 'ayarlar', 'view');
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-4 md:px-8 print:hidden relative z-30 gap-4">
-      <div className="flex items-center gap-4 min-w-0">
+    <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-4 md:px-8 print:hidden relative z-30 gap-2 sm:gap-4 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-4 min-w-0 flex-1">
         {/* Mobile Menu Toggle */}
         <button 
           type="button"
           onClick={toggleMobileMenu}
-          className="md:hidden p-2 -ml-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
-          aria-label="Menüyü aç"
+          aria-expanded={isMobileMenuOpen}
+          className="md:hidden p-2 -ml-1 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors shrink-0"
+          aria-label={isMobileMenuOpen ? 'Menüyü kapat' : 'Menüyü aç'}
         >
-          <Menu size={22} />
+          {isMobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
         </button>
 
         {/* Contextual Breadcrumb */}
@@ -288,7 +291,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="hidden lg:block h-5 w-px bg-slate-200 shrink-0"></div>
 
         {/* Search */}
-        <div className="flex items-center text-slate-400 gap-2 relative bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 focus-within:border-emerald-500 focus-within:bg-white transition-colors" ref={searchRef}>
+        <div className="flex items-center text-slate-400 gap-2 relative bg-slate-50 border border-slate-200 rounded-lg px-2.5 sm:px-3 py-1.5 focus-within:border-emerald-500 focus-within:bg-white transition-colors flex-1 min-w-0 max-w-xs sm:flex-none" ref={searchRef}>
            <Search size={16} className="text-slate-400 shrink-0" />
            <input 
              type="text" 
@@ -299,7 +302,7 @@ export const Header: React.FC<HeaderProps> = ({
              }}
              onFocus={() => setShowResults(true)}
              placeholder="Cari, ürün veya sipariş ara..." 
-             className="bg-transparent border-none focus:outline-none text-sm text-slate-700 placeholder-slate-400 w-36 sm:w-56 md:w-64" 
+             className="bg-transparent border-none focus:outline-none text-sm text-slate-700 placeholder-slate-400 w-full min-w-0 sm:w-56 md:w-64" 
            />
            {onOpenCommandPalette && (
              <button
@@ -314,7 +317,7 @@ export const Header: React.FC<HeaderProps> = ({
          
           {/* Search Dropdown */}
           {showResults && searchTerm && (
-            <div className="absolute top-12 left-0 w-96 bg-white border border-gray-200 shadow-xl rounded-xl py-2 max-h-[80vh] overflow-y-auto">
+            <div className="absolute top-12 left-0 w-[calc(100vw-1.5rem)] sm:w-96 max-w-sm bg-white border border-gray-200 shadow-xl rounded-xl py-2 max-h-[80vh] overflow-y-auto z-50">
               {!hasSearchResults ? (
                 <div className="px-4 py-3 text-sm text-gray-500">Sonuç bulunamadı.</div>
               ) : (
@@ -418,7 +421,7 @@ export const Header: React.FC<HeaderProps> = ({
            </button>
            
            {showNotifications && (
-             <div className="absolute top-12 right-0 w-80 bg-white border border-gray-200 shadow-xl rounded-xl py-2 overflow-hidden">
+             <div className="absolute top-12 right-0 w-[calc(100vw-1.5rem)] sm:w-80 max-w-xs bg-white border border-gray-200 shadow-xl rounded-xl py-2 overflow-hidden z-50">
                <div className="px-4 py-2 border-b border-gray-100 flex justify-between items-center">
                  <h3 className="font-semibold text-gray-800">Bildirimler</h3>
                  <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">{notifications.length} Yeni</span>

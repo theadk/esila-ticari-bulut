@@ -4936,25 +4936,88 @@ async function startServer() {
     }
   });
 
+  let reconciliationsSchemaReady = false;
+  const ensureReconciliationsSchema = async (pool: any) => {
+    if (reconciliationsSchemaReady) return;
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS reconciliations (
+          vkn VARCHAR(50),
+          id VARCHAR(255) PRIMARY KEY,
+          customerId VARCHAR(255),
+          customerName VARCHAR(255),
+          customerEmail VARCHAR(255),
+          date VARCHAR(255),
+          balanceType VARCHAR(50),
+          balance DECIMAL(15,2),
+          status VARCHAR(50),
+          notes TEXT,
+          emailSentAt VARCHAR(255),
+          respondedAt VARCHAR(255),
+          responseNotes TEXT
+        )
+      `);
+      try {
+        const [fkRows]: any = await pool.query(
+          `SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reconciliations'
+             AND REFERENCED_TABLE_NAME IS NOT NULL`
+        );
+        for (const fk of fkRows || []) {
+          const fkName = String(fk.CONSTRAINT_NAME || "").replace(/[^a-zA-Z0-9_]/g, "");
+          if (fkName) {
+            try {
+              await pool.query(`ALTER TABLE reconciliations DROP FOREIGN KEY \`${fkName}\``);
+            } catch {}
+          }
+        }
+      } catch {}
+
+      const alters = [
+        "ALTER TABLE reconciliations MODIFY COLUMN date VARCHAR(255)",
+        "ALTER TABLE reconciliations MODIFY COLUMN balanceType VARCHAR(50)",
+        "ALTER TABLE reconciliations MODIFY COLUMN status VARCHAR(50)",
+        "ALTER TABLE reconciliations MODIFY COLUMN emailSentAt VARCHAR(255)",
+        "ALTER TABLE reconciliations MODIFY COLUMN respondedAt VARCHAR(255)",
+        "ALTER TABLE reconciliations ADD COLUMN customerEmail VARCHAR(255)",
+      ];
+      for (const stmt of alters) {
+        try {
+          await pool.query(stmt);
+        } catch (e: any) {
+          if (e?.code !== "ER_DUP_FIELDNAME" && e?.errno !== 1060) {
+            console.warn("ensureReconciliationsSchema alter skipped:", e?.message || e);
+          }
+        }
+      }
+      reconciliationsSchemaReady = true;
+    } catch (e) {
+      console.warn("ensureReconciliationsSchema warning:", e);
+    }
+  };
+
   app.get("/api/reconciliations", async (req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     if (
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
     ) {
       reloadFallbackDb();
       const allReconciliations = getFallbackTable("reconciliations");
-      const tenantRows = allReconciliations.filter(
-        (r: any) => !r.vkn || String(r.vkn) === String(vkn)
-      );
+      const tenantRows = allReconciliations
+        .filter((r: any) => !r.vkn || String(r.vkn) === String(vkn))
+        .sort((a: any, b: any) =>
+          String(b.emailSentAt || b.date || "").localeCompare(String(a.emailSentAt || a.date || ""))
+        );
       return res.json(tenantRows);
     }
     try {
       const pool = getPool();
+      await ensureReconciliationsSchema(pool);
       const [rows] = await pool.query(
-        "SELECT * FROM reconciliations WHERE vkn = ? ORDER BY date DESC",
+        "SELECT * FROM reconciliations WHERE vkn = ? ORDER BY COALESCE(emailSentAt, date) DESC, date DESC",
         [vkn],
       );
       res.json(rows);
@@ -5000,6 +5063,7 @@ async function startServer() {
 
     try {
       const pool = getPool();
+      await ensureReconciliationsSchema(pool);
       const [rows] = (await pool.query(
         "SELECT * FROM reconciliations WHERE id = ?",
         [id]
@@ -5038,18 +5102,24 @@ async function startServer() {
     const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     const numericBalance = Number(req.body.balance);
     const safeBalance = Number.isFinite(numericBalance) ? Math.abs(numericBalance) : 0;
+    const customerIdStr = req.body.customerId !== undefined && req.body.customerId !== null
+      ? String(req.body.customerId).trim()
+      : "";
     const mutabakat = {
       ...req.body,
       vkn,
       id: req.body.id || `MUT-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      customerId: customerIdStr,
+      customerName: String(req.body.customerName || "Bilinmiyor").trim(),
+      customerEmail: String(req.body.customerEmail || "").trim(),
       balance: safeBalance,
-      balanceType: req.body.balanceType || (safeBalance === 0 ? "Yok" : "Borç"),
-      status: req.body.status || "Bekliyor",
-      date: req.body.date || new Date().toISOString().split("T")[0],
-      notes: req.body.notes || "",
-      emailSentAt: req.body.emailSentAt || new Date().toISOString(),
-      respondedAt: req.body.respondedAt || null,
-      responseNotes: req.body.responseNotes || null,
+      balanceType: String(req.body.balanceType || (safeBalance === 0 ? "Yok" : "Borç")).trim(),
+      status: String(req.body.status || "Bekliyor").trim(),
+      date: String(req.body.date || new Date().toISOString().split("T")[0]).trim(),
+      notes: String(req.body.notes || ""),
+      emailSentAt: req.body.emailSentAt ? String(req.body.emailSentAt) : new Date().toISOString(),
+      respondedAt: req.body.respondedAt ? String(req.body.respondedAt) : null,
+      responseNotes: req.body.responseNotes ? String(req.body.responseNotes) : null,
     };
 
     if (
@@ -5069,6 +5139,7 @@ async function startServer() {
 
     try {
       const pool = getPool();
+      await ensureReconciliationsSchema(pool);
       if (mutabakat.customerId) {
         try {
           const [cRows] = (await pool.query(
@@ -5081,12 +5152,13 @@ async function startServer() {
         } catch {}
       }
       await pool.query(
-        "INSERT INTO reconciliations (vkn, id, `customerId`, `customerName`, date, `balanceType`, balance, status, notes, `emailSentAt`, `respondedAt`, `responseNotes`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO reconciliations (vkn, id, `customerId`, `customerName`, `customerEmail`, date, `balanceType`, balance, status, notes, `emailSentAt`, `respondedAt`, `responseNotes`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
           vkn,
           mutabakat.id,
           mutabakat.customerId,
           mutabakat.customerName,
+          mutabakat.customerEmail || null,
           mutabakat.date,
           mutabakat.balanceType,
           mutabakat.balance,
@@ -5098,17 +5170,19 @@ async function startServer() {
         ],
       );
       res.json(mutabakat);
-    } catch (e) {
-      res.status(500).json({ error: String(e) });
+    } catch (e: any) {
+      console.error("POST /api/reconciliations error:", e);
+      res.status(500).json({ error: e?.message || String(e) });
     }
   });
 
   app.put("/api/reconciliations/:id", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     const { id } = req.params;
     const {
       customerId,
       customerName,
+      customerEmail,
       date,
       balanceType,
       balance,
@@ -5131,13 +5205,15 @@ async function startServer() {
     }
     try {
       const pool = getPool();
+      await ensureReconciliationsSchema(pool);
       await pool.query(
-        "UPDATE reconciliations SET `customerId` = ?, `customerName` = ?, date = ?, `balanceType` = ?, balance = ?, status = ?, notes = ?, `emailSentAt` = ?, `respondedAt` = ?, `responseNotes` = ? WHERE id = ?",
+        "UPDATE reconciliations SET `customerId` = ?, `customerName` = ?, `customerEmail` = ?, date = ?, `balanceType` = ?, balance = ?, status = ?, notes = ?, `emailSentAt` = ?, `respondedAt` = ?, `responseNotes` = ? WHERE id = ?",
         [
-          customerId,
-          customerName,
-          date,
-          balanceType,
+          customerId !== undefined && customerId !== null ? String(customerId) : "",
+          customerName || "",
+          customerEmail || null,
+          date || new Date().toISOString().split("T")[0],
+          balanceType || "Borç",
           Number(balance) || 0,
           status || "Bekliyor",
           notes || "",
@@ -5148,13 +5224,14 @@ async function startServer() {
         ],
       );
       res.json({ id, ...req.body });
-    } catch (e) {
-      res.status(500).json({ error: String(e) });
+    } catch (e: any) {
+      console.error("PUT /api/reconciliations/:id error:", e);
+      res.status(500).json({ error: e?.message || String(e) });
     }
   });
 
   app.delete("/api/reconciliations/:id", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     if (
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
@@ -5168,8 +5245,10 @@ async function startServer() {
     }
     try {
       const pool = getPool();
-      await pool.query("DELETE FROM reconciliations WHERE id = ?", [
+      await ensureReconciliationsSchema(pool);
+      await pool.query("DELETE FROM reconciliations WHERE id = ? AND vkn = ?", [
         req.params.id,
+        vkn,
       ]);
       res.json({ success: true });
     } catch (e) {
@@ -5226,6 +5305,7 @@ async function startServer() {
 
     try {
       const pool = getPool();
+      await ensureReconciliationsSchema(pool);
       const [result] = (await pool.query(
         "UPDATE reconciliations SET status = ?, `respondedAt` = ?, `responseNotes` = ? WHERE id = ?",
         [newStatus, date, notes, id]
@@ -5246,8 +5326,9 @@ async function startServer() {
         respondedAt: date,
         responseNotes: notes,
       });
-    } catch (e) {
-      res.status(500).json({ error: String(e) });
+    } catch (e: any) {
+      console.error("Reconciliation decision error:", e);
+      res.status(500).json({ error: e?.message || String(e) });
     }
   };
 

@@ -179,6 +179,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
     });
   }, [allMenuItems, allowedModules, currentUser, menuQuery]);
 
+  const canViewSettings = useMemo(() => {
+    const normalizedRole = String(currentUser?.role || '').toLowerCase();
+    if (normalizedRole === 'admin' || normalizedRole === 'superadmin') return true;
+    if (!currentUser?.permissions) return true;
+    return hasPermission(currentUser, 'ayarlar' as any, 'view');
+  }, [currentUser]);
+
   const toggleGroup = (group: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
   };
@@ -302,20 +309,38 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
         )}
       </nav>
 
-      {/* Quiet Footer */}
-      <div className="shrink-0 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-emerald-700/60 flex items-center justify-between text-xs font-bold text-white">
-        <a
-          href="https://www.esilaticari.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex items-center gap-2 text-white hover:underline transition-colors truncate"
-        >
-          <Globe size={14} className="text-white shrink-0" />
-          <span className="truncate">esilaticari.com</span>
-        </a>
-        {tenantInfo?.package && (
-          <span className="text-[11px] font-bold text-white/90 font-mono shrink-0">{tenantInfo.package}</span>
+      {/* Pinned Mobile Settings Shortcut + Quiet Footer */}
+      <div className="shrink-0 border-t border-emerald-700/60 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        {canViewSettings && (
+          <div className="md:hidden px-3 pt-2.5 pb-1">
+            <button
+              type="button"
+              onClick={() => setActivePage('ayarlar')}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-bold text-white transition-colors ${
+                activePage === 'ayarlar'
+                  ? 'bg-emerald-950/75 ring-1 ring-white/50 shadow-sm'
+                  : 'bg-emerald-700/45 hover:bg-emerald-700/70'
+              }`}
+            >
+              <SettingsIcon size={17} className="text-white shrink-0" />
+              <span>Ayarlar</span>
+            </button>
+          </div>
         )}
+        <div className="px-4 py-2.5 flex items-center justify-between text-xs font-bold text-white">
+          <a
+            href="https://www.esilaticari.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-2 text-white hover:underline transition-colors truncate"
+          >
+            <Globe size={14} className="text-white shrink-0" />
+            <span className="truncate">esilaticari.com</span>
+          </a>
+          {tenantInfo?.package && (
+            <span className="text-[11px] font-bold text-white/90 font-mono shrink-0">{tenantInfo.package}</span>
+          )}
+        </div>
       </div>
     </aside>
   );

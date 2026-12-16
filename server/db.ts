@@ -701,6 +701,50 @@ export async function initDb() {
       },
 
       {
+        name: '026_fix_reconciliations_schema',
+        up: async () => {
+          try {
+            const [fkRows]: any = await client.query(
+              `SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reconciliations'
+                 AND REFERENCED_TABLE_NAME IS NOT NULL`
+            );
+            for (const fk of fkRows || []) {
+              const fkName = String(fk.CONSTRAINT_NAME || '').replace(/[^a-zA-Z0-9_]/g, '');
+              if (fkName) {
+                try {
+                  await client.query(`ALTER TABLE reconciliations DROP FOREIGN KEY \`${fkName}\``);
+                } catch {}
+              }
+            }
+          } catch {}
+
+          const alterStatements = [
+            'ALTER TABLE reconciliations MODIFY COLUMN date VARCHAR(255);',
+            'ALTER TABLE reconciliations MODIFY COLUMN balanceType VARCHAR(50);',
+            'ALTER TABLE reconciliations MODIFY COLUMN status VARCHAR(50);',
+            'ALTER TABLE reconciliations MODIFY COLUMN emailSentAt VARCHAR(255);',
+            'ALTER TABLE reconciliations MODIFY COLUMN respondedAt VARCHAR(255);',
+            'ALTER TABLE reconciliations ADD COLUMN customerEmail VARCHAR(255);',
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (
+                e?.code !== 'ER_DUP_FIELDNAME' &&
+                e?.errno !== 1060 &&
+                e?.code !== 'ER_NO_SUCH_TABLE' &&
+                e?.errno !== 1146
+              ) {
+                console.warn('026_fix_reconciliations_schema skipped:', e?.message, '->', stmt);
+              }
+            }
+          }
+        }
+      },
+
+      {
         name: '025_create_bank_excel_reconciliation_tables',
         up: async () => {
           await client.query(`
@@ -1440,6 +1484,7 @@ export async function initDb() {
         id VARCHAR(255) PRIMARY KEY,
         customerId VARCHAR(255),
         customerName VARCHAR(255),
+        customerEmail VARCHAR(255),
         date VARCHAR(255),
         balanceType VARCHAR(50),
         balance REAL,

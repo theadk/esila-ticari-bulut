@@ -18,7 +18,7 @@ import { whatsappApi } from '../lib/whatsapp';
 
 export const Mutabakat: React.FC = () => {
   const store = useAppStore();
-  const currentUser = store.users.find(u => u.id === localStorage.getItem('esila_user_id')) || store.users[0];
+  const currentUser = store.users.find(u => String(u.id) === String(localStorage.getItem('esila_user_id'))) || store.users[0];
   const canView = hasPermission(currentUser, 'mutabakat', 'view');
   const canCreate = hasPermission(currentUser, 'mutabakat', 'create');
   const canEdit = hasPermission(currentUser, 'mutabakat', 'edit');
@@ -171,8 +171,10 @@ export const Mutabakat: React.FC = () => {
       }
     };
 
+    const handleFocus = () => fetchReconciliations(false);
+
     window.addEventListener('storage', handleStorageOrFocus);
-    window.addEventListener('focus', () => fetchReconciliations(false));
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
 
     let bc: BroadcastChannel | null = null;
@@ -188,6 +190,7 @@ export const Mutabakat: React.FC = () => {
     return () => {
       clearInterval(int);
       window.removeEventListener('storage', handleStorageOrFocus);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (bc) bc.close();
     };
@@ -345,7 +348,7 @@ export const Mutabakat: React.FC = () => {
       return;
     }
 
-    const customer = store.customers.find((c) => c.id === r.customerId);
+    const customer = store.customers.find((c) => String(c.id) === String(r.customerId));
     const targetMail = (customer?.email || (r as any).customerEmail || '').trim();
 
     if (!targetMail) {
@@ -398,7 +401,7 @@ export const Mutabakat: React.FC = () => {
   };
 
   const handleResendReconciliation = async (r: Reconciliation) => {
-    const customer = store.customers.find(c => c.id === r.customerId);
+    const customer = store.customers.find(c => String(c.id) === String(r.customerId));
     const targetMail = (customer?.email || (r as any).customerEmail || '').trim();
 
     if (!targetMail) {
@@ -472,7 +475,7 @@ export const Mutabakat: React.FC = () => {
       toast.error('Lütfen Cari seçiniz.');
       return;
     }
-    const customer = store.customers.find(c => c.id === formData.customerId);
+    const customer = store.customers.find(c => String(c.id) === String(formData.customerId));
     if (customer && !isCustomerActive(customer)) {
       toast.error(PASSIVE_CUSTOMER_MESSAGE);
       return;
@@ -486,7 +489,7 @@ export const Mutabakat: React.FC = () => {
       // If user entered/updated the customer's email in the modal, save it to the customer record too
       if (customer && targetEmail && targetEmail !== (customer.email || '').trim()) {
         const updatedCustomer = { ...customer, email: targetEmail };
-        store.setCustomers(prev => prev.map(c => (c.id === customer.id ? updatedCustomer : c)));
+        store.setCustomers(prev => prev.map(c => (String(c.id) === String(customer.id) ? updatedCustomer : c)));
       }
 
       const res = await apiFetch('/api/reconciliations', {
@@ -494,6 +497,7 @@ export const Mutabakat: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...formData,
+          customerId: String(formData.customerId),
           balance: safeBalance,
           balanceType: formData.balanceType || (safeBalance === 0 ? 'Yok' : 'Borç'),
           customerName: customer?.companyName || customer?.name || 'Bilinmiyor',
@@ -506,6 +510,7 @@ export const Mutabakat: React.FC = () => {
       }
 
       const newlyCreated = await res.json();
+      setReconciliations(prev => [newlyCreated, ...prev.filter(item => String(item.id) !== String(newlyCreated.id))]);
       toast.success('Mutabakat kaydı oluşturuldu.');
 
       if (targetEmail) {
@@ -654,7 +659,7 @@ export const Mutabakat: React.FC = () => {
   };
 
   const calculateAutoBalance = (customerId: string) => {
-    const customer = store.customers.find(c => c.id === customerId);
+    const customer = store.customers.find(c => String(c.id) === String(customerId));
     if (!customer) {
       setFormData(prev => ({
         ...prev,
@@ -846,8 +851,8 @@ export const Mutabakat: React.FC = () => {
       <div className="grid grid-cols-1 xl:grid-cols-4 gap-6">
         <div className="xl:col-span-3 space-y-6">
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="border-b border-gray-100">
-          <nav className="flex space-x-4 px-4" aria-label="Tabs">
+        <div className="border-b border-gray-100 overflow-x-auto">
+          <nav className="flex space-x-4 px-4 min-w-max" aria-label="Tabs">
             <button
               onClick={() => setActiveTab('all')}
               className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
@@ -1004,7 +1009,7 @@ export const Mutabakat: React.FC = () => {
                        
                        <button 
                          onClick={() => {
-                           const customer = store.customers.find(c => c.id === r.customerId);
+                           const customer = store.customers.find(c => String(c.id) === String(r.customerId));
                            const ibanText = (r.balanceType === 'Borç' && store.settings?.iban) ? `\n\nÖdeme Bilgilerimiz:\nBanka: ${store.settings?.bankName || ''}\nIBAN: ${store.settings?.iban}` : '';
                            const text = `Sayın ${r.customerName} yetkilisi, güncel kayıtlarımıza göre ${new Date(r.date).toLocaleDateString('tr-TR')} tarihi itibariyle bakiyemiz ${safeBalance.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' })} (${r.balanceType}) tutarında mutabıktır. Linkten teyit etmenizi rica ederiz: ${onlineUrl}${ibanText}\n\nSaygılarımızla, ${store.settings?.companyName || 'Şirket'}`;
                            setWaModalTarget({
@@ -1021,7 +1026,7 @@ export const Mutabakat: React.FC = () => {
                        </button>
                        <button 
                          onClick={async () => {
-                           const customer = store.customers.find(c => c.id === r.customerId);
+                           const customer = store.customers.find(c => String(c.id) === String(r.customerId));
                            if (!customer?.phone) {
                              toast.error('Müşterinin telefon numarası kayıtlı değil.');
                              return;
@@ -1747,7 +1752,7 @@ export const Mutabakat: React.FC = () => {
               2. Cari Hesap Mutabakat Mektubu Detayları
             </h2>
             {selectedHistoryItems.map((r, idx) => {
-              const customer = store.customers.find(c => c.id === r.customerId);
+              const customer = store.customers.find(c => String(c.id) === String(r.customerId));
               const safeBalance = Number(r.balance) || 0;
               return (
                 <div

@@ -16,6 +16,7 @@ import toast from 'react-hot-toast';
 export const Ayarlar: React.FC = () => {
   const store = useAppStore();
   const [activeTab, setActiveTab] = useState('genel');
+  const [isMobileSettingsMenuOpen, setIsMobileSettingsMenuOpen] = useState(false);
   const [settings, setSettings] = useState<Settings>(store.settings);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [tenantInfo, setTenantInfo] = useState<any>(null);
@@ -475,19 +476,27 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
     ];
 
   return (
-    <div className="shrink-0 md:shrink md:flex-1 bg-white rounded-xl shadow-sm border border-gray-100 md:min-h-[600px] flex flex-col md:flex-row md:overflow-hidden">
-      {/* Mobile Settings Menu (always visible at top on mobile) */}
-      <div className="md:hidden sticky top-0 z-20 bg-gray-50/95 backdrop-blur-sm border-b border-gray-200 p-3 space-y-2.5 rounded-t-xl">
+    <div className="shrink-0 lg:shrink lg:flex-1 bg-white rounded-xl shadow-sm border border-gray-100 lg:min-h-[600px] flex flex-col lg:flex-row lg:overflow-hidden">
+      {/* Mobile & Small Screen Settings Menu (always visible at top below lg/1024px) */}
+      <div className="lg:hidden sticky top-0 z-20 bg-gray-50/95 backdrop-blur-sm border-b border-gray-200 p-3 space-y-2.5 rounded-t-xl">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-bold text-gray-800 text-sm flex items-center gap-2 shrink-0">
-            <SettingsIcon size={16} className="text-emerald-600" />
-            Yapılandırma
-          </h3>
+          <button
+            type="button"
+            onClick={() => setIsMobileSettingsMenuOpen((prev) => !prev)}
+            aria-expanded={isMobileSettingsMenuOpen}
+            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-800 text-xs font-bold hover:bg-gray-100 transition-colors shrink-0"
+          >
+            <SettingsIcon size={15} className="text-emerald-600" />
+            <span>{isMobileSettingsMenuOpen ? 'Menüyü Gizle' : 'Ayarlar Menüsü'}</span>
+          </button>
           <select
             aria-label="Ayarlar menüsü seçin"
             value={activeTab}
-            onChange={(e) => setActiveTab(e.target.value)}
-            className="flex-1 max-w-[220px] bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+            onChange={(e) => {
+              setActiveTab(e.target.value);
+              setIsMobileSettingsMenuOpen(false);
+            }}
+            className="flex-1 min-w-0 max-w-[240px] bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
           >
             {tabs.map((tab) => (
               <option key={tab.id} value={tab.id}>
@@ -496,6 +505,34 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
             ))}
           </select>
         </div>
+
+        {isMobileSettingsMenuOpen && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={`grid-${tab.id}`}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setIsMobileSettingsMenuOpen(false);
+                  }}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-left transition-colors ${
+                    isActive
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  <Icon size={14} className="shrink-0" />
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -504,7 +541,10 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  setIsMobileSettingsMenuOpen(false);
+                }}
                 className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
                   isActive
                     ? 'bg-emerald-600 text-white shadow-xs'
@@ -520,7 +560,7 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
       </div>
 
       {/* Desktop Settings Sidebar */}
-      <div className="hidden md:block w-64 shrink-0 bg-gray-50 border-r border-gray-100 p-4 overflow-y-auto">
+      <div className="hidden lg:block w-64 shrink-0 bg-gray-50 border-r border-gray-100 p-4 overflow-y-auto">
         <h3 className="font-bold text-gray-700 mb-4 px-2">Yapılandırma</h3>
         <ul className="space-y-1">
           {tabs.map((tab) => {
@@ -546,7 +586,7 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
       </div>
 
       {/* Settings Content */}
-      <div className="flex-1 min-w-0 p-4 sm:p-6 md:overflow-y-auto">
+      <div className="flex-1 min-w-0 p-4 sm:p-6 lg:overflow-y-auto">
         <div className={`w-full ${['kilavuz', 'yazici', 'efatura', 'paytr', 'sistem'].includes(activeTab) ? 'max-w-full' : 'max-w-full sm:max-w-3xl'}`}>
           {activeTab === 'genel' && (
             <div className="space-y-6 animate-fade-in">
