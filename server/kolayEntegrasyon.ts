@@ -8,6 +8,7 @@ import {
   getExportRegisteredByCode,
   isValidGibInvoiceType,
   normalizeGibScenario,
+  resolveGibUnitCode,
 } from "../lib/gibTaxCodes";
 
 export const KOLAY_ENDPOINTS = {
@@ -162,21 +163,7 @@ function toArray<T>(v: T | T[] | undefined | null): T[] {
 }
 
 function mapUnitToUblCode(unit?: string): string {
-  const u = String(unit || "Adet").trim().toLowerCase();
-  if (u === "adet" || u === "ad" || u === "pcs" || u === "c62" || u === "niu") return "C62";
-  if (u === "kg" || u === "kilogram" || u === "kgm") return "KGM";
-  if (u === "gr" || u === "gram" || u === "grm") return "GRM";
-  if (u === "m" || u === "mt" || u === "metre" || u === "mtr") return "MTR";
-  if (u === "lt" || u === "l" || u === "litre" || u === "ltr") return "LTR";
-  if (u === "kutu" || u === "bx") return "BX";
-  if (u === "paket" || u === "pk") return "PK";
-  if (u === "takım" || u === "takim" || u === "set") return "SET";
-  if (u === "m2" || u === "m²" || u === "mtk") return "MTK";
-  if (u === "m3" || u === "m³" || u === "mtq") return "MTQ";
-  if (u === "saat" || u === "hur") return "HUR";
-  if (u === "gün" || u === "gun" || u === "day") return "DAY";
-  if (u === "ay" || u === "mon") return "MON";
-  return "C62";
+  return resolveGibUnitCode(unit);
 }
 
 function numberToTurkishWords(amount: number, currency = "TRY"): string {
@@ -247,6 +234,9 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   uuid: string;
   documentId: string;
   issueDate: string;
+  invoiceTypeCode: string;
+  currency: string;
+  exchangeRate: number;
   subTotal: number;
   taxTotal: number;
   payableAmount: number;
@@ -264,7 +254,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   const profileId = normalizeGibScenario(input.profileId, isEArchive);
 
   const rawType = String(input.invoiceTypeCode || "SATIS").trim().toUpperCase();
-  const invoiceTypeCode = isValidGibInvoiceType(rawType) ? rawType : "SATIS";
+  let invoiceTypeCode = isValidGibInvoiceType(rawType) ? rawType : "SATIS";
 
   const currency = (input.currency || "TRY").toUpperCase() === "TL" ? "TRY" : (input.currency || "TRY").toUpperCase();
   const exchangeRate = Number(input.exchangeRate) || 1;
@@ -280,6 +270,19 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   const rawLines = input.lines && input.lines.length > 0
     ? input.lines
     : [{ name: "Muhtelif Ürün / Hizmet", quantity: 1, unit: "Adet", unitPrice: 0, taxRate: 20 }];
+
+  // KDV 0 ise SATIS faturasini otomatik olarak ISTISNA turune cevir (GIB Schematron uyumu)
+  const allLinesZeroKdv =
+    rawLines.length > 0 &&
+    rawLines.every((l) => Number.isFinite(Number(l.taxRate)) && Number(l.taxRate) === 0);
+  const anyLineZeroKdv = rawLines.some(
+    (l) => Number.isFinite(Number(l.taxRate)) && Number(l.taxRate) === 0
+  );
+  let autoPromotedToIstisna = false;
+  if (invoiceTypeCode === "SATIS" && (allLinesZeroKdv || anyLineZeroKdv)) {
+    invoiceTypeCode = "ISTISNA";
+    autoPromotedToIstisna = true;
+  }
 
   const taxBuckets = new Map<
     string,
@@ -322,12 +325,14 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     ? Math.max(0, Number(input.accommodationTaxRate ?? 2) || 0)
     : 0;
 
+  const forceZeroTaxRate = (isExceptionType && !autoPromotedToIstisna) || isInvestmentIncentiveType;
+
   // Pre-compute raw net lines first so special base (OZELMATRAH) can proportionally distribute if specified
   const preparedLines = rawLines.map((line) => {
     const qty = Number(line.quantity) > 0 ? Number(line.quantity) : 1;
     const baseTaxRate = Number.isFinite(Number(line.taxRate)) ? Math.max(0, Number(line.taxRate)) : 20;
     const effectiveTaxRate =
-      isExceptionType || isInvestmentIncentiveType
+      forceZeroTaxRate
         ? 0
         : isSpecialBaseType && Number(input.specialBaseAmount || 0) > 0 && Number.isFinite(Number(input.specialBaseTaxRate))
           ? Math.max(0, Number(input.specialBaseTaxRate))
@@ -384,7 +389,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     // Resolve GİB TaxExemptionReasonCode & TaxExemptionReason per type
     let exCode: string | undefined;
     let exReason: string | undefined;
-    if (isExceptionType) {
+    if (isExceptionType && (!autoPromotedToIstisna || taxRate === 0 || lineTax === 0)) {
       exCode = String(line.exceptionCode || input.exceptionCode || "351").trim() || "351";
       const matchedEx = getExceptionByCode(exCode);
       exReason =
@@ -617,6 +622,11 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
           }`,
         ]
       : []),
+    ...(currency !== "TRY" &&
+    exchangeRate > 0 &&
+    !(input.notes || []).some((n) => /\bkur\b/i.test(String(n || "")))
+      ? [`TCMB Döviz Kuru: 1 ${currency} = ${exchangeRate.toFixed(4)} TRY`]
+      : []),
     numberToTurkishWords(payableAmount, currency),
   ];
   if (isEArchive) {
@@ -666,6 +676,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     <cbc:SourceCurrencyCode>${escapeXml(currency)}</cbc:SourceCurrencyCode>
     <cbc:TargetCurrencyCode>TRY</cbc:TargetCurrencyCode>
     <cbc:CalculationRate>${exchangeRate.toFixed(4)}</cbc:CalculationRate>
+    <cbc:Date>${escapeXml(issueDate)}</cbc:Date>
   </cac:PricingExchangeRate>`
     : "";
 
@@ -981,6 +992,9 @@ ${lineXmlParts.join("\n")}
     uuid,
     documentId,
     issueDate,
+    invoiceTypeCode,
+    currency,
+    exchangeRate,
     subTotal: roundedSubTotal,
     taxTotal: roundedTaxTotal,
     payableAmount,

@@ -2,8 +2,10 @@ import React, { useState, useMemo, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import { 
   Plus, Search, ShoppingCart, User, Send, FileText, 
-  X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2, Receipt, Loader2, CheckCircle2
+  X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2, Receipt, Loader2, CheckCircle2, Truck
 } from 'lucide-react';
+import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
+import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
 import { useAppStore } from '../lib/store';
 import {
   isProductActive,
@@ -38,11 +40,47 @@ export const Siparisler: React.FC = () => {
   const [historySearch, setHistorySearch] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [invoicingOrderId, setInvoicingOrderId] = useState<string | null>(null);
+  const [openDespatchAfterOrder, setOpenDespatchAfterOrder] = useState(false);
+  const [despatchModalPrefill, setDespatchModalPrefill] = useState<QuickEDespatchPrefill | null>(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [bulkDespatchPrefills, setBulkDespatchPrefills] = useState<QuickEDespatchPrefill[] | null>(null);
 
   const autoEArsivActive = isAutoEArsivEnabled(store.settings);
 
   const findOrderEInvoice = (orderId: string) =>
     (store.eInvoices || []).find((inv: any) => String(inv.orderId) === String(orderId));
+
+  const findOrderEDespatch = (orderId: string) =>
+    (store.eDespatches || []).find((d) => String(d.orderId) === String(orderId));
+
+  const buildOrderDespatchPrefill = (order: Order): QuickEDespatchPrefill => {
+    const cust = store.customers?.find((c: any) => String(c.id) === String(order.customerId));
+    return {
+      sourceLabel: `Sipariş #${order.id}`,
+      orderId: order.id,
+      customerId: order.customerId,
+      customerName: cust?.companyName || cust?.name || order.customerName,
+      customerTaxNumber: cust?.taxNumber || cust?.tcNo || '',
+      customerTaxOffice: cust?.taxOffice || '',
+      customerAddress: cust?.address || '',
+      customerCity: cust?.city || 'İstanbul',
+      customerDistrict: cust?.district || 'Merkez',
+      items: (order.items || []).map((i) => ({
+        productId: i.productId,
+        productName: i.productName,
+        quantity: Number(i.quantity) || 1,
+        unit: i.unit || 'Adet',
+        unitPrice: Number(i.price) || 0,
+      })),
+      notes: order.notes ? `${order.id} no'lu sipariş sevkiyatı. ${order.notes}` : `${order.id} no'lu sipariş sevkiyatı.`,
+      transportMode: order.cargoProvider && order.cargoProvider !== 'Kendi Aracımız' ? 'carrier' : 'own',
+      carrierName: order.cargoProvider && order.cargoProvider !== 'Kendi Aracımız' ? order.cargoProvider : undefined,
+    };
+  };
+
+  const openEDespatchForOrder = (order: Order) => {
+    setDespatchModalPrefill(buildOrderDespatchPrefill(order));
+  };
 
   const activeCustomers = useMemo(() => getActiveCustomers(store.customers), [store.customers]);
 
@@ -317,6 +355,9 @@ export const Siparisler: React.FC = () => {
 
       clearForm();
       setActiveTab('history');
+      if (openDespatchAfterOrder) {
+        openEDespatchForOrder(newOrder);
+      }
     } catch (error: any) {
       toast.error(error.message || 'Hata oluştu');
     } finally {
@@ -329,6 +370,42 @@ export const Siparisler: React.FC = () => {
     if (!historySearch) return orders;
     return orders.filter(o => o.id.includes(historySearch) || o.customerName?.toLowerCase().includes(historySearch.toLowerCase()));
   }, [store.orders, historySearch]);
+
+  const selectableOrders = useMemo(
+    () => filteredOrders.filter((o) => o.status !== OrderStatus.CANCELLED),
+    [filteredOrders]
+  );
+
+  const allSelectableOrdersChecked =
+    selectableOrders.length > 0 &&
+    selectableOrders.every((o) => selectedOrderIds.includes(o.id));
+
+  const toggleSelectOrder = (orderId: string) => {
+    setSelectedOrderIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
+
+  const toggleSelectAllOrders = () => {
+    if (allSelectableOrdersChecked) {
+      const visibleIds = new Set(selectableOrders.map((o) => o.id));
+      setSelectedOrderIds((prev) => prev.filter((id) => !visibleIds.has(id)));
+    } else {
+      const merged = new Set([...selectedOrderIds, ...selectableOrders.map((o) => o.id)]);
+      setSelectedOrderIds(Array.from(merged));
+    }
+  };
+
+  const handleOpenBulkDespatchForOrders = () => {
+    const targets = (store.orders || []).filter(
+      (o) => selectedOrderIds.includes(o.id) && o.status !== OrderStatus.CANCELLED
+    );
+    if (targets.length === 0) {
+      toast.error('Toplu E-İrsaliye kesmek için en az bir aktif sipariş seçin.');
+      return;
+    }
+    setBulkDespatchPrefills(targets.map((o) => buildOrderDespatchPrefill(o)));
+  };
 
   const handleCancelOrder = (order: Order) => {
     if (!window.confirm('Bu siparişi iptal etmek istediğinize emin misiniz? Cari işlem iade edilecektir.')) return;
@@ -514,6 +591,16 @@ export const Siparisler: React.FC = () => {
                   <span>Toplam</span>
                   <span>{totals.total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
                 </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={openDespatchAfterOrder}
+                    onChange={(e) => setOpenDespatchAfterOrder(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <Truck size={14} className="text-emerald-600 shrink-0" />
+                  <span>Sipariş kaydı sonrası <strong>E-İrsaliye kes</strong> ekranını aç</span>
+                </label>
                 <button 
                   onClick={handleCreateOrder} 
                   disabled={isSubmitting || cartItems.length === 0}
@@ -543,23 +630,56 @@ export const Siparisler: React.FC = () => {
           </div>
         ) : (
           <div className="h-full flex flex-col p-6 overflow-y-auto">
-            <div className="mb-6 flex gap-4">
-              <div className="relative flex-1 max-w-md">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[240px] max-w-md">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5" />
                 <input 
                   type="text" 
                   placeholder="Sipariş ara (Müşteri, No)..." 
-                  className="w-full pl-10 pr-4 py-2 rounded-xl border border-gray-200 outline-none"
+                  className="w-full pl-10 pr-4 py-2 rounded-xl border border-gray-200 outline-none bg-white"
                   value={historySearch}
                   onChange={e => setHistorySearch(e.target.value)}
                 />
               </div>
+
+              {selectedOrderIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 bg-indigo-50 border border-indigo-200 px-3 py-2 rounded-xl">
+                  <span className="text-xs font-semibold text-indigo-900">
+                    {selectedOrderIds.length} sipariş seçildi
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleOpenBulkDespatchForOrders}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors"
+                  >
+                    <Truck size={14} />
+                    Seçilenlere Toplu E-İrsaliye Kes ({selectedOrderIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOrderIds([])}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white transition-colors"
+                  >
+                    Temizle
+                  </button>
+                </div>
+              )}
             </div>
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
+                      <th className="px-4 py-3 text-center w-10">
+                        <input
+                          type="checkbox"
+                          checked={allSelectableOrdersChecked}
+                          onChange={toggleSelectAllOrders}
+                          disabled={selectableOrders.length === 0}
+                          aria-label="Tüm siparişleri seç"
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
+                      </th>
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Sipariş No</th>
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Tarih</th>
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Müşteri</th>
@@ -571,28 +691,49 @@ export const Siparisler: React.FC = () => {
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {filteredOrders.length === 0 ? (
-                      <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500">Kayıt bulunamadı</td></tr>
+                      <tr><td colSpan={8} className="px-6 py-8 text-center text-gray-500">Kayıt bulunamadı</td></tr>
                     ) : (
                       filteredOrders.map((order: any) => {
                         const existingInv = findOrderEInvoice(order.id);
+                        const existingDespatch = findOrderEDespatch(order.id);
                         const isInvoicing = invoicingOrderId === order.id;
+                        const isCancelled = order.status === OrderStatus.CANCELLED;
+                        const isChecked = selectedOrderIds.includes(order.id);
                         return (
-                          <tr key={order.id} className="hover:bg-gray-50 transition-colors">
+                          <tr key={order.id} className={`transition-colors ${isChecked ? 'bg-indigo-50/40' : 'hover:bg-gray-50'}`}>
+                            <td className="px-4 py-4 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                disabled={isCancelled}
+                                onChange={() => toggleSelectOrder(order.id)}
+                                aria-label={`Sipariş ${order.id} seç`}
+                                className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-40"
+                              />
+                            </td>
                             <td className="px-6 py-4 text-sm font-medium text-gray-900">{order.id}</td>
                             <td className="px-6 py-4 text-sm text-gray-500">{new Date(order.date).toLocaleDateString('tr-TR')}</td>
                             <td className="px-6 py-4 text-sm text-gray-900">{order.customerName}</td>
                             <td className="px-6 py-4 text-sm font-semibold text-gray-900 text-right">{order.total?.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</td>
                             <td className="px-6 py-4 text-center">
-                              {existingInv ? (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  <CheckCircle2 size={12} />
-                                  E-Arşiv: {existingInv.id}
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-slate-100 text-slate-600">
-                                  Bilgi Fişi
-                                </span>
-                              )}
+                              <div className="flex flex-col items-center gap-1">
+                                {existingInv ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    <CheckCircle2 size={12} />
+                                    E-Arşiv: {existingInv.id}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-600">
+                                    Bilgi Fişi
+                                  </span>
+                                )}
+                                {existingDespatch && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                    <Truck size={11} />
+                                    İrsaliye: {existingDespatch.id}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-6 py-4 text-center">
                               <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${
@@ -603,7 +744,7 @@ export const Siparisler: React.FC = () => {
                               </span>
                             </td>
                             <td className="px-6 py-4 text-right">
-                              <div className="inline-flex items-center justify-end gap-1.5">
+                              <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                                 <button
                                   type="button"
                                   onClick={() => printOrderThermal(order, existingInv)}
@@ -613,6 +754,17 @@ export const Siparisler: React.FC = () => {
                                   <Printer size={14} />
                                   Yazdır
                                 </button>
+                                {order.status !== OrderStatus.CANCELLED && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEDespatchForOrder(order)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors"
+                                    title="Bu sipariş için Esila Efatura üzerinden E-İrsaliye kes"
+                                  >
+                                    <Truck size={13} />
+                                    {existingDespatch ? 'Yeni E-İrsaliye' : 'E-İrsaliye Kes'}
+                                  </button>
+                                )}
                                 {order.status !== OrderStatus.CANCELLED && !existingInv && (
                                   <button
                                     type="button"
@@ -648,6 +800,20 @@ export const Siparisler: React.FC = () => {
           </div>
         )}
       </div>
+
+      <QuickEDespatchModal
+        isOpen={Boolean(despatchModalPrefill)}
+        onClose={() => setDespatchModalPrefill(null)}
+        prefill={despatchModalPrefill}
+      />
+
+      <BulkEDespatchModal
+        isOpen={Boolean(bulkDespatchPrefills)}
+        onClose={() => setBulkDespatchPrefills(null)}
+        title={`Siparişler Toplu E-İrsaliye Kesimi (${bulkDespatchPrefills?.length || 0} Sipariş)`}
+        prefills={bulkDespatchPrefills || []}
+        onCompleted={() => setSelectedOrderIds([])}
+      />
     </div>
   );
 };

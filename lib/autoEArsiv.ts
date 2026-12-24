@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { QRCodeSVG } from 'qrcode.react';
 import { Customer, Settings } from '../types';
 import { apiFetch, invalidateApiCache } from './api';
+import { fetchTcmbRateForCurrency, normalizeCurrencyCode } from './currency';
 import {
   generate80mmEArsivHtml,
   generateThermalReceiptHtml,
@@ -194,11 +195,29 @@ export async function issueAutoEArsivInvoice(
 
   const draftId = generateDraftEArsivId(settings);
   const issueDate = new Date().toISOString().slice(0, 10);
+  const normalizedCurrency = normalizeCurrencyCode(currency);
+  let resolvedExchangeRate = normalizedCurrency === 'TRY' ? 1 : Number(exchangeRate) || 0;
+  if (normalizedCurrency !== 'TRY' && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
+    const tcmb = await fetchTcmbRateForCurrency(normalizedCurrency, issueDate);
+    if (tcmb.success && tcmb.rate > 0) {
+      resolvedExchangeRate = tcmb.rate;
+    } else if (!(resolvedExchangeRate > 0)) {
+      resolvedExchangeRate = 1;
+    }
+  }
+
+  const isZeroKdvInvoice =
+    finalTaxTotal === 0 || normalizedItems.some((it) => Number(it.taxRate) === 0);
+  const resolvedInvoiceType = isZeroKdvInvoice ? 'ISTISNA' : 'SATIS';
+
   const sourceLabel = source === 'hizli_satis' ? 'Hızlı Satış' : 'Sipariş';
   const noteParts = [
     notes?.trim(),
     `${sourceLabel} Belge No: ${orderId}`,
     paymentMethod ? `Ödeme Yöntemi: ${paymentMethod}` : '',
+    normalizedCurrency !== 'TRY' && resolvedExchangeRate > 0
+      ? `TCMB Döviz Kuru: 1 ${normalizedCurrency} = ${resolvedExchangeRate.toFixed(4)} TRY`
+      : '',
   ].filter(Boolean);
   const fullNote = noteParts.join(' | ');
 
@@ -210,12 +229,13 @@ export async function issueAutoEArsivInvoice(
     subTotal: finalSubTotal,
     taxTotal: finalTaxTotal,
     total: finalTotal,
-    currency,
-    exchangeRate,
+    currency: normalizedCurrency,
+    exchangeRate: resolvedExchangeRate,
     type: 'E-Arşiv Fatura',
     scenario: 'EARSIVFATURA',
-    invoiceType: 'SATIS',
-    exceptionCode: '',
+    invoiceType: resolvedInvoiceType,
+    exceptionCode: isZeroKdvInvoice ? '351' : '',
+    exceptionReason: isZeroKdvInvoice ? 'KDV - İstisna Olmayan Diğer' : '',
     destinationUrn: '',
     date: issueDate,
     note: fullNote,
@@ -282,6 +302,9 @@ export async function issueAutoEArsivInvoice(
       uuid: officialUuid,
       type: 'E-Arşiv Fatura',
       scenario: 'EARSIVFATURA',
+      invoiceType: data.invoiceType || baseInvoice.invoiceType,
+      currency: data.currency || baseInvoice.currency,
+      exchangeRate: data.exchangeRate || baseInvoice.exchangeRate,
       destinationUrn: data.destinationUrn || '',
       xmlContent: data.xmlContent || '',
       status: 'Gönderildi' as const,
@@ -377,6 +400,8 @@ export function printEArsivThermalCopy(options: {
   subTotal?: number;
   taxTotal?: number;
   total: number;
+  currency?: string;
+  invoiceType?: string;
   pricesIncludeTax?: boolean;
   /** Default true — triggers immediate thermal printing */
   autoPrint?: boolean;
@@ -394,6 +419,8 @@ export function printEArsivThermalCopy(options: {
     subTotal,
     taxTotal,
     total,
+    currency = 'TRY',
+    invoiceType,
     pricesIncludeTax = true,
     autoPrint = true,
   } = options;
@@ -407,16 +434,18 @@ export function printEArsivThermalCopy(options: {
 
   const computedSub = typeof subTotal === 'number' ? subTotal : round2(total / 1.2);
   const computedTax = typeof taxTotal === 'number' ? taxTotal : round2(total - computedSub);
+  const resolvedQrTip = invoiceType || (computedTax === 0 ? 'ISTISNA' : 'SATIS');
+  const resolvedQrCurrency = normalizeCurrencyCode(currency);
 
   const qrPayloadObj = {
     vkntckn: sellerVkn,
     avkntckn: buyerVkn,
     senaryo: 'EARSIVFATURA',
-    tip: 'SATIS',
+    tip: resolvedQrTip,
     tarih: issueDateIso,
     no: documentID,
     ettn: documentUUID || '',
-    parabirimi: 'TRY',
+    parabirimi: resolvedQrCurrency,
     malhizmettoplam: computedSub.toFixed(2),
     kdvmatrah: computedSub.toFixed(2),
     hesaplanankdv: computedTax.toFixed(2),

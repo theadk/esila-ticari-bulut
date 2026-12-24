@@ -294,6 +294,15 @@
       "status": "Başarılı",
       "errorMessage": null,
       "date": "2026-12-16T10:29:08.412Z"
+    },
+    {
+      "id": "1798124748759eg8db8",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-24T15:05:48.759Z"
     }
   ],
   "reminder_notes": [],

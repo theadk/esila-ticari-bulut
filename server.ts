@@ -41,6 +41,12 @@ import { sendMail, notifyAdminDbDisconnect, getDbAlertStatus, getAdminNotificati
 import { startMailScheduler } from "./server/mailScheduler.js";
 import { startBackupScheduler } from "./server/backupScheduler.js";
 import {
+  fetchTcmbRatesXml,
+  getTcmbRatesSnapshot,
+  getTcmbRateForCurrency,
+  normalizeCurrencyCode,
+} from "./server/tcmbRates.js";
+import {
   getSuperAdminAuthStatus,
   setupInitialSuperAdmin,
   authenticateSuperAdmin,
@@ -1240,35 +1246,41 @@ async function startServer() {
   });
   // ---------------------------------------------------
 
-  let exchangeRateCache: { xml: string; fetchedAt: number } = { xml: "", fetchedAt: 0 };
-  const EXCHANGE_RATE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-
   app.get("/api/exchange-rates", async (req, res) => {
     try {
-      const now = Date.now();
-      if (exchangeRateCache.xml && now - exchangeRateCache.fetchedAt < EXCHANGE_RATE_TTL_MS) {
-        recordExchangeRateCacheHit(Buffer.byteLength(exchangeRateCache.xml, "utf-8"));
-        res.set("Content-Type", "application/xml; charset=utf-8");
-        res.set("Cache-Control", "public, max-age=900");
-        return res.send(exchangeRateCache.xml);
+      const dateParam = typeof req.query.date === "string" ? req.query.date.trim() : undefined;
+      const { xml, fromCache } = await fetchTcmbRatesXml(dateParam);
+      if (fromCache) {
+        recordExchangeRateCacheHit(Buffer.byteLength(xml, "utf-8"));
       }
-
-      const response = await fetch("https://www.tcmb.gov.tr/kurlar/today.xml");
-      if (!response.ok) {
-        throw new Error("TCMB API error: " + response.statusText);
-      }
-      const xmlData = await response.text();
-      exchangeRateCache = { xml: xmlData, fetchedAt: now };
       res.set("Content-Type", "application/xml; charset=utf-8");
       res.set("Cache-Control", "public, max-age=900");
-      res.send(xmlData);
+      res.send(xml);
     } catch (error) {
-      if (exchangeRateCache.xml) {
-        res.set("Content-Type", "application/xml; charset=utf-8");
-        return res.send(exchangeRateCache.xml);
-      }
       console.error("Exchange rate error:", error);
       res.status(500).json({ error: "Failed to fetch exchange rates" });
+    }
+  });
+
+  app.get("/api/exchange-rates/json", async (req, res) => {
+    try {
+      const dateParam = typeof req.query.date === "string" ? req.query.date.trim() : undefined;
+      const snapshot = await getTcmbRatesSnapshot(dateParam);
+      res.set("Cache-Control", "public, max-age=900");
+      return res.json({
+        success: true,
+        source: snapshot.source,
+        date: snapshot.date,
+        requestedDate: snapshot.requestedDate,
+        bulletinNo: snapshot.bulletinNo,
+        rates: snapshot.rates,
+      });
+    } catch (error: any) {
+      console.error("Exchange rate JSON error:", error?.message || error);
+      return res.status(500).json({
+        success: false,
+        error: String(error?.message || "TCMB döviz kurları alınamadı."),
+      });
     }
   });
 
@@ -1829,8 +1841,34 @@ async function startServer() {
         ? rawDate.toISOString().slice(0, 10)
         : new Date().toISOString().slice(0, 10);
 
+      const resolvedCurrency = normalizeCurrencyCode(invoice.currency);
+      let resolvedExchangeRate = resolvedCurrency === "TRY" ? 1 : Number(invoice.exchangeRate) || 0;
+      let exchangeRateSource: "TRY" | "MANUAL" | "TCMB" = resolvedCurrency === "TRY" ? "TRY" : "MANUAL";
+      let exchangeRateDate = issueDate;
+
+      if (resolvedCurrency !== "TRY" && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
+        const tcmb = await getTcmbRateForCurrency(resolvedCurrency, issueDate);
+        if (tcmb.success && tcmb.rate > 0) {
+          resolvedExchangeRate = tcmb.rate;
+          exchangeRateSource = "TCMB";
+          exchangeRateDate = tcmb.date || issueDate;
+        } else if (!(resolvedExchangeRate > 0)) {
+          resolvedExchangeRate = 1;
+        }
+      }
+
+      let resolvedInvoiceType = String(
+        invoice.invoiceType || (invoice.exceptionCode ? "ISTISNA" : "SATIS")
+      ).trim().toUpperCase();
+
       // Build valid GİB UBL-TR 1.2 XML unless caller already supplied real <Invoice XML
       if (!xmlContent.includes("<Invoice")) {
+        const fallbackZeroTax =
+          invoice.taxTotal !== undefined &&
+          invoice.taxTotal !== null &&
+          Number.isFinite(Number(invoice.taxTotal)) &&
+          Number(invoice.taxTotal) === 0;
+
         const normalizedLines = Array.isArray(items) && items.length > 0
           ? items.map((it: any) => ({
               name: String(it.productName || it.name || "Ürün / Hizmet"),
@@ -1838,7 +1876,7 @@ async function startServer() {
               quantity: Number(it.quantity) || 1,
               unit: String(it.unit || "Adet"),
               unitPrice: Number(it.price ?? it.unitPrice ?? 0),
-              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : 20,
+              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : (fallbackZeroTax ? 0 : 20),
               discountRate: Number(it.discount) || 0,
               exceptionCode: it.exceptionCode || invoice.exceptionCode,
             }))
@@ -1848,7 +1886,7 @@ async function startServer() {
                 quantity: 1,
                 unit: "Adet",
                 unitPrice: Number(invoice.total || invoice.amount || 0),
-                taxRate: 20,
+                taxRate: fallbackZeroTax ? 0 : 20,
                 exceptionCode: invoice.exceptionCode,
               },
             ];
@@ -1858,9 +1896,9 @@ async function startServer() {
           documentId: autoNumber ? "" : String(invoice.id || ""),
           issueDate,
           profileId: isEArchive ? "EARSIVFATURA" : (invoice.scenario || "TEMELFATURA"),
-          invoiceTypeCode: invoice.invoiceType || (invoice.exceptionCode ? "ISTISNA" : "SATIS"),
-          currency: invoice.currency || "TRY",
-          exchangeRate: Number(invoice.exchangeRate) || 1,
+          invoiceTypeCode: resolvedInvoiceType,
+          currency: resolvedCurrency,
+          exchangeRate: resolvedExchangeRate,
           notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
           orderId: invoice.orderId,
           ...extractUblTypeFieldsFromInvoice(invoice),
@@ -1892,6 +1930,8 @@ async function startServer() {
 
         xmlContent = built.xml;
         documentUUID = built.uuid;
+        resolvedInvoiceType = built.invoiceTypeCode;
+        resolvedExchangeRate = built.exchangeRate;
       }
 
       let sendResult = await sendDocumentToKolay(creds, {
@@ -1961,6 +2001,11 @@ async function startServer() {
         documentUUID: sendResult.documentUUID || documentUUID,
         documentID: sendResult.documentID || invoice.id,
         documentNoPrefix: prefix,
+        invoiceType: resolvedInvoiceType,
+        currency: resolvedCurrency,
+        exchangeRate: resolvedExchangeRate,
+        exchangeRateSource,
+        exchangeRateDate,
         sourceUrn,
         destinationUrn,
         xmlContent,

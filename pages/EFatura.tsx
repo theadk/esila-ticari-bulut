@@ -2089,6 +2089,13 @@ export const EFatura: React.FC = () => {
           uuid: data.documentUUID || invToP.uuid,
           type: resolvedType,
           scenario: data.channel === "E-Arşiv" ? "EARSIVFATURA" : (invToP.scenario || "TEMELFATURA"),
+          invoiceType: data.invoiceType || invToP.invoiceType,
+          exceptionCode:
+            (data.invoiceType === "ISTISNA" && !invToP.exceptionCode)
+              ? "351"
+              : invToP.exceptionCode,
+          currency: data.currency || invToP.currency,
+          exchangeRate: data.exchangeRate || invToP.exchangeRate,
           status: "Gönderildi" as const,
           xmlContent: data.xmlContent || invToP.xmlContent,
           destinationUrn: data.destinationUrn || invToP.destinationUrn || "",
@@ -2165,6 +2172,13 @@ export const EFatura: React.FC = () => {
             uuid: data.documentUUID || invToP.uuid,
             type: resolvedType,
             scenario: data.channel === "E-Arşiv" ? "EARSIVFATURA" : (invToP.scenario || "TEMELFATURA"),
+            invoiceType: data.invoiceType || invToP.invoiceType,
+            exceptionCode:
+              (data.invoiceType === "ISTISNA" && !invToP.exceptionCode)
+                ? "351"
+                : invToP.exceptionCode,
+            currency: data.currency || invToP.currency,
+            exchangeRate: data.exchangeRate || invToP.exchangeRate,
             status: "Gönderildi" as const,
             xmlContent: data.xmlContent || invToP.xmlContent,
             destinationUrn: data.destinationUrn || invToP.destinationUrn || "",

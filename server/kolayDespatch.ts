@@ -7,6 +7,7 @@ import {
   escapeXml,
   generateUuidV4,
 } from "./kolayEntegrasyon.js";
+import { resolveGibUnitCode } from "../lib/gibTaxCodes";
 
 export const KOLAY_DESPATCH_ENDPOINTS = {
   despatch: "https://servis.kolayentegrasyon.net/DespatchService/DespatchWS",
@@ -119,24 +120,7 @@ function escapeCdata(xml: string): string {
 }
 
 function mapUnitToUblCode(unit?: string): string {
-  const u = String(unit || "Adet").trim().toLowerCase();
-  if (u === "adet" || u === "ad" || u === "pcs" || u === "c62" || u === "niu") return "C62";
-  if (u === "kg" || u === "kilogram" || u === "kgm") return "KGM";
-  if (u === "gr" || u === "gram" || u === "grm") return "GRM";
-  if (u === "m" || u === "mt" || u === "metre" || u === "mtr") return "MTR";
-  if (u === "lt" || u === "l" || u === "litre" || u === "ltr") return "LTR";
-  if (u === "kutu" || u === "bx") return "BX";
-  if (u === "paket" || u === "pk") return "PK";
-  if (u === "takım" || u === "takim" || u === "set") return "SET";
-  if (u === "m2" || u === "m²" || u === "mtk") return "MTK";
-  if (u === "m3" || u === "m³" || u === "mtq") return "MTQ";
-  if (u === "saat" || u === "hur") return "HUR";
-  if (u === "gün" || u === "gun" || u === "day") return "DAY";
-  if (u === "ay" || u === "mon") return "MON";
-  if (u === "ton" || u === "tne") return "TNE";
-  if (u === "palet" || u === "pf") return "PF";
-  if (u === "koli" || u === "ct") return "CT";
-  return "C62";
+  return resolveGibUnitCode(unit);
 }
 
 function splitFullName(fullName: string): { firstName: string; familyName: string } {
@@ -145,6 +129,85 @@ function splitFullName(fullName: string): { firstName: string; familyName: strin
   if (parts.length === 1) return { firstName: parts[0], familyName: parts[0] };
   const familyName = parts.pop() || clean;
   return { firstName: parts.join(" "), familyName };
+}
+
+const TURKISH_CITY_PLATE_MAP: Record<string, string> = {
+  adana: "01", adiyaman: "02", afyon: "03", afyonkarahisar: "03", agri: "04", amasya: "05",
+  ankara: "06", antalya: "07", artvin: "08", aydin: "09", balikesir: "10", bilecik: "11",
+  bingol: "12", bitlis: "13", bolu: "14", burdur: "15", bursa: "16", canakkale: "17",
+  cankiri: "18", corum: "19", denizli: "20", diyarbakir: "21", edirne: "22", elazig: "23",
+  erzincan: "24", erzurum: "25", eskisehir: "26", gaziantep: "27", giresun: "28", gumushane: "29",
+  hakkari: "30", hatay: "31", isparta: "32", mersin: "33", icel: "33", istanbul: "34",
+  izmir: "35", kars: "36", kastamonu: "37", kayseri: "38", kirklareli: "39", kirsehir: "40",
+  kocaeli: "41", izmit: "41", konya: "42", kutahya: "43", malatya: "44", manisa: "45",
+  kahramanmaras: "46", maras: "46", mardin: "47", mugla: "48", mus: "49", nevsehir: "50",
+  nigde: "51", ordu: "52", rize: "53", sakarya: "54", adapazari: "54", samsun: "55",
+  siirt: "56", sinop: "57", sivas: "58", tekirdag: "59", tokat: "60", trabzon: "61",
+  tunceli: "62", sanliurfa: "63", urfa: "63", usak: "64", van: "65", yozgat: "66",
+  zonguldak: "67", aksaray: "68", bayburt: "69", karaman: "70", kirikkale: "71", batman: "72",
+  sirnak: "73", bartin: "74", ardahan: "75", igdir: "76", yalova: "77", karabuk: "78",
+  kilis: "79", osmaniye: "80", duzce: "81",
+};
+
+function normalizeCityKey(city?: string): string {
+  return String(city || "")
+    .replace(/İ/g, "i")
+    .replace(/I/g, "i")
+    .replace(/ı/g, "i")
+    .toLowerCase()
+    .replace(/ş/g, "s")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c")
+    .replace(/[^a-z]/g, "");
+}
+
+function isValidTurkishPostalCode(code: string): boolean {
+  if (!/^\d{5}$/.test(code)) return false;
+  const plate = Number(code.slice(0, 2));
+  return plate >= 1 && plate <= 81;
+}
+
+export function resolveValidTurkishPostalZone(
+  rawPostal?: string,
+  city?: string,
+  addressText?: string
+): string {
+  const explicitDigits = String(rawPostal || "").replace(/\D/g, "");
+  if (isValidTurkishPostalCode(explicitDigits)) {
+    return explicitDigits;
+  }
+
+  const addrMatches = String(addressText || "").match(/\b(\d{5})\b/g);
+  if (addrMatches) {
+    for (const m of addrMatches) {
+      if (isValidTurkishPostalCode(m)) return m;
+    }
+  }
+
+  const cityKey = normalizeCityKey(city);
+  if (cityKey && TURKISH_CITY_PLATE_MAP[cityKey]) {
+    return `${TURKISH_CITY_PLATE_MAP[cityKey]}000`;
+  }
+  if (cityKey) {
+    for (const [k, plate] of Object.entries(TURKISH_CITY_PLATE_MAP)) {
+      if (cityKey.includes(k) || k.includes(cityKey)) {
+        return `${plate}000`;
+      }
+    }
+  }
+
+  const addrNorm = normalizeCityKey(addressText);
+  if (addrNorm) {
+    for (const [k, plate] of Object.entries(TURKISH_CITY_PLATE_MAP)) {
+      if (k.length >= 4 && addrNorm.includes(k)) {
+        return `${plate}000`;
+      }
+    }
+  }
+
+  return "34000";
 }
 
 function normalizeDespatchPrefix7(rawPrefix?: string, fallback3 = "IRS", documentDate?: string): string {
@@ -403,6 +466,7 @@ function buildUblPartyBlock(party: UblPartyInfo): string {
         <cbc:StreetName>${escapeXml(street)}</cbc:StreetName>
         <cbc:CitySubdivisionName>${escapeXml(district)}</cbc:CitySubdivisionName>
         <cbc:CityName>${escapeXml(city)}</cbc:CityName>
+        <cbc:PostalZone>${escapeXml(resolveValidTurkishPostalZone(undefined, city, street))}</cbc:PostalZone>
         <cac:Country>
           <cbc:Name>${escapeXml(country)}</cbc:Name>
         </cac:Country>
@@ -510,6 +574,11 @@ export function buildUblTrDespatchXml(input: UblDespatchBuildInput): {
   const delDistrict = String(delAddr.district || input.customer.district || "Merkez").trim() || "Merkez";
   const delCity = String(delAddr.city || input.customer.city || "İstanbul").trim() || "İstanbul";
   const delCountry = String(delAddr.country || input.customer.country || "Türkiye").trim() || "Türkiye";
+  const delPostalZone = resolveValidTurkishPostalZone(
+    delAddr.postalZone,
+    delCity,
+    `${delStreet} ${delDistrict} ${delCity}`
+  );
 
   let carrierPartyXml = "";
   if (input.carrier && (String(input.carrier.name || "").trim() || String(input.carrier.taxNumber || "").trim())) {
@@ -680,6 +749,7 @@ ${notesXml}
         <cbc:StreetName>${escapeXml(delStreet)}</cbc:StreetName>
         <cbc:CitySubdivisionName>${escapeXml(delDistrict)}</cbc:CitySubdivisionName>
         <cbc:CityName>${escapeXml(delCity)}</cbc:CityName>
+        <cbc:PostalZone>${escapeXml(delPostalZone)}</cbc:PostalZone>
         <cac:Country>
           <cbc:Name>${escapeXml(delCountry)}</cbc:Name>
         </cac:Country>

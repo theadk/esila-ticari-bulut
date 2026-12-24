@@ -677,3 +677,155 @@ export function calculateWithholdingFromTax(
     payableTaxAmount,
   };
 }
+
+export type GibUnitCategory =
+  | 'Adet & Sayım'
+  | 'Ağırlık'
+  | 'Uzunluk, Alan & Hacim'
+  | 'Ambalaj & Lojistik'
+  | 'Zaman & Hizmet'
+  | 'Enerji & Diğer';
+
+export interface GibUnitCodeDef {
+  code: string;
+  name: string;
+  label: string;
+  category: GibUnitCategory;
+  aliases: string[];
+}
+
+export const GIB_UBL_UNIT_CATEGORIES: GibUnitCategory[] = [
+  'Adet & Sayım',
+  'Ağırlık',
+  'Uzunluk, Alan & Hacim',
+  'Ambalaj & Lojistik',
+  'Zaman & Hizmet',
+  'Enerji & Diğer',
+];
+
+export const GIB_UBL_UNIT_CODES: GibUnitCodeDef[] = [
+  // Adet & Sayım
+  { code: 'C62', name: 'Adet', label: 'Adet (C62)', category: 'Adet & Sayım', aliases: ['adet', 'ad', 'ad.', 'pcs', 'piece', 'birim', 'hizmet', 'unit', 'ea'] },
+  { code: 'NIU', name: 'Adet (Sayı)', label: 'Adet / Sayı (NIU)', category: 'Adet & Sayım', aliases: ['sayi', 'sayı', 'number of units', 'niu'] },
+  { code: 'PR', name: 'Çift', label: 'Çift (PR)', category: 'Adet & Sayım', aliases: ['cift', 'çift', 'pair', 'pr'] },
+  { code: 'DZN', name: 'Düzine', label: 'Düzine (DZN)', category: 'Adet & Sayım', aliases: ['duzine', 'düzine', 'dozen', 'dzn'] },
+  { code: 'SET', name: 'Takım / Set', label: 'Takım / Set (SET)', category: 'Adet & Sayım', aliases: ['takim', 'takım', 'set', 'tk'] },
+  { code: 'NCL', name: 'Hücre / Parça', label: 'Hücre / Parça (NCL)', category: 'Adet & Sayım', aliases: ['hucre', 'hücre', 'parca', 'parça', 'ncl'] },
+  { code: 'CEN', name: 'Yüz Adet', label: 'Yüz Adet (CEN)', category: 'Adet & Sayım', aliases: ['yuz adet', 'yüz adet', 'cen'] },
+  { code: 'MIL', name: 'Bin Adet', label: 'Bin Adet (MIL)', category: 'Adet & Sayım', aliases: ['bin adet', 'mil'] },
+
+  // Ağırlık
+  { code: 'KGM', name: 'Kilogram', label: 'Kilogram (KGM)', category: 'Ağırlık', aliases: ['kg', 'kilo', 'kilogram', 'kgm'] },
+  { code: 'GRM', name: 'Gram', label: 'Gram (GRM)', category: 'Ağırlık', aliases: ['g', 'gr', 'gram', 'grm'] },
+  { code: 'MGM', name: 'Miligram', label: 'Miligram (MGM)', category: 'Ağırlık', aliases: ['mg', 'miligram', 'mgm'] },
+  { code: 'TNE', name: 'Ton', label: 'Ton (TNE)', category: 'Ağırlık', aliases: ['t', 'ton', 'metrik ton', 'tne'] },
+  { code: 'CTM', name: 'Karat', label: 'Karat (CTM)', category: 'Ağırlık', aliases: ['karat', 'ctm'] },
+  { code: 'LBR', name: 'Libre (lb)', label: 'Libre / lb (LBR)', category: 'Ağırlık', aliases: ['lb', 'lbs', 'libre', 'pound', 'lbr'] },
+
+  // Uzunluk, Alan & Hacim
+  { code: 'MTR', name: 'Metre', label: 'Metre (MTR)', category: 'Uzunluk, Alan & Hacim', aliases: ['m', 'mt', 'metre', 'meter', 'mtr'] },
+  { code: 'CMT', name: 'Santimetre', label: 'Santimetre (CMT)', category: 'Uzunluk, Alan & Hacim', aliases: ['cm', 'santimetre', 'cmt'] },
+  { code: 'MMT', name: 'Milimetre', label: 'Milimetre (MMT)', category: 'Uzunluk, Alan & Hacim', aliases: ['mm', 'milimetre', 'mmt'] },
+  { code: 'KMT', name: 'Kilometre', label: 'Kilometre (KMT)', category: 'Uzunluk, Alan & Hacim', aliases: ['km', 'kilometre', 'kmt'] },
+  { code: 'MTK', name: 'Metrekare (m²)', label: 'Metrekare / m² (MTK)', category: 'Uzunluk, Alan & Hacim', aliases: ['m2', 'm²', 'metrekare', 'mtk'] },
+  { code: 'CMK', name: 'Santimetrekare (cm²)', label: 'Santimetrekare / cm² (CMK)', category: 'Uzunluk, Alan & Hacim', aliases: ['cm2', 'cm²', 'santimetrekare', 'cmk'] },
+  { code: 'DMK', name: 'Desimetrekare (dm²)', label: 'Desimetrekare / dm² (DMK)', category: 'Uzunluk, Alan & Hacim', aliases: ['dm2', 'dm²', 'desimetrekare', 'dmk'] },
+  { code: 'HAR', name: 'Hektar', label: 'Hektar (HAR)', category: 'Uzunluk, Alan & Hacim', aliases: ['ha', 'hektar', 'har'] },
+  { code: 'MTQ', name: 'Metreküp (m³)', label: 'Metreküp / m³ (MTQ)', category: 'Uzunluk, Alan & Hacim', aliases: ['m3', 'm³', 'metrekup', 'metreküp', 'mtq'] },
+  { code: 'DMQ', name: 'Desimetreküp (dm³)', label: 'Desimetreküp / dm³ (DMQ)', category: 'Uzunluk, Alan & Hacim', aliases: ['dm3', 'dm³', 'desimetrekup', 'desimetreküp', 'dmq'] },
+  { code: 'CMQ', name: 'Santimetreküp (cm³)', label: 'Santimetreküp / cm³ (CMQ)', category: 'Uzunluk, Alan & Hacim', aliases: ['cm3', 'cm³', 'cc', 'santimetrekup', 'santimetreküp', 'cmq'] },
+  { code: 'SM3', name: 'Standart Metreküp (Sm³)', label: 'Standart Metreküp (SM3)', category: 'Uzunluk, Alan & Hacim', aliases: ['sm3', 'sm³', 'standart metrekup', 'standart metreküp'] },
+  { code: 'LTR', name: 'Litre', label: 'Litre (LTR)', category: 'Uzunluk, Alan & Hacim', aliases: ['l', 'lt', 'litre', 'liter', 'ltr'] },
+  { code: 'MLT', name: 'Mililitre', label: 'Mililitre (MLT)', category: 'Uzunluk, Alan & Hacim', aliases: ['ml', 'mililitre', 'mlt'] },
+  { code: 'CLT', name: 'Santilitre', label: 'Santilitre (CLT)', category: 'Uzunluk, Alan & Hacim', aliases: ['cl', 'santilitre', 'clt'] },
+  { code: 'HLT', name: 'Hektolitre', label: 'Hektolitre (HLT)', category: 'Uzunluk, Alan & Hacim', aliases: ['hl', 'hektolitre', 'hlt'] },
+  { code: 'K6', name: 'Kilolitre', label: 'Kilolitre (K6)', category: 'Uzunluk, Alan & Hacim', aliases: ['kl', 'kilolitre', 'k6'] },
+
+  // Ambalaj & Lojistik
+  { code: 'BX', name: 'Kutu', label: 'Kutu (BX)', category: 'Ambalaj & Lojistik', aliases: ['kutu', 'box', 'bx'] },
+  { code: 'PK', name: 'Paket', label: 'Paket (PK)', category: 'Ambalaj & Lojistik', aliases: ['paket', 'pkt', 'pack', 'pk'] },
+  { code: 'PA', name: 'Paket (Ambalaj)', label: 'Paket / Ambalaj (PA)', category: 'Ambalaj & Lojistik', aliases: ['ambalaj', 'pa'] },
+  { code: 'CT', name: 'Koli / Karton', label: 'Koli / Karton (CT)', category: 'Ambalaj & Lojistik', aliases: ['koli', 'karton', 'carton', 'ct'] },
+  { code: 'PF', name: 'Palet', label: 'Palet (PF)', category: 'Ambalaj & Lojistik', aliases: ['palet', 'pallet', 'pf'] },
+  { code: 'BG', name: 'Çuval / Torba', label: 'Çuval / Torba (BG)', category: 'Ambalaj & Lojistik', aliases: ['cuval', 'çuval', 'torba', 'poset', 'poşet', 'bag', 'bg'] },
+  { code: 'BO', name: 'Şişe', label: 'Şişe (BO)', category: 'Ambalaj & Lojistik', aliases: ['sise', 'şişe', 'bottle', 'bo'] },
+  { code: 'CS', name: 'Kasa / Sandık', label: 'Kasa / Sandık (CS)', category: 'Ambalaj & Lojistik', aliases: ['kasa', 'sandik', 'sandık', 'case', 'cs'] },
+  { code: 'DR', name: 'Varil / Bidon', label: 'Varil / Bidon (DR)', category: 'Ambalaj & Lojistik', aliases: ['varil', 'bidon', 'drum', 'dr'] },
+  { code: 'RL', name: 'Rulo / Top', label: 'Rulo / Top (RL)', category: 'Ambalaj & Lojistik', aliases: ['rulo', 'top', 'roll', 'rl'] },
+  { code: 'TUB', name: 'Tüp', label: 'Tüp (TUB)', category: 'Ambalaj & Lojistik', aliases: ['tup', 'tüp', 'tube', 'tub'] },
+  { code: 'TN', name: 'Teneke', label: 'Teneke (TN)', category: 'Ambalaj & Lojistik', aliases: ['teneke', 'tin', 'tn'] },
+  { code: 'BL', name: 'Balya', label: 'Balya (BL)', category: 'Ambalaj & Lojistik', aliases: ['balya', 'bale', 'bl'] },
+  { code: 'CY', name: 'Silindir', label: 'Silindir (CY)', category: 'Ambalaj & Lojistik', aliases: ['silindir', 'cylinder', 'cy'] },
+  { code: 'D64', name: 'Blok', label: 'Blok (D64)', category: 'Ambalaj & Lojistik', aliases: ['blok', 'block', 'd64'] },
+
+  // Zaman & Hizmet
+  { code: 'HUR', name: 'Saat', label: 'Saat (HUR)', category: 'Zaman & Hizmet', aliases: ['saat', 'sa', 'hour', 'hr', 'hur'] },
+  { code: 'MIN', name: 'Dakika', label: 'Dakika (MIN)', category: 'Zaman & Hizmet', aliases: ['dk', 'dakika', 'minute', 'min'] },
+  { code: 'SEC', name: 'Saniye', label: 'Saniye (SEC)', category: 'Zaman & Hizmet', aliases: ['sn', 'saniye', 'second', 'sec'] },
+  { code: 'DAY', name: 'Gün', label: 'Gün (DAY)', category: 'Zaman & Hizmet', aliases: ['gun', 'gün', 'day'] },
+  { code: 'WEE', name: 'Hafta', label: 'Hafta (WEE)', category: 'Zaman & Hizmet', aliases: ['hafta', 'week', 'wee'] },
+  { code: 'MON', name: 'Ay', label: 'Ay (MON)', category: 'Zaman & Hizmet', aliases: ['ay', 'aylik', 'aylık', 'month', 'mon'] },
+  { code: 'ANN', name: 'Yıl', label: 'Yıl (ANN)', category: 'Zaman & Hizmet', aliases: ['yil', 'yıl', 'yillik', 'yıllık', 'year', 'ann'] },
+
+  // Enerji & Diğer
+  { code: 'KWH', name: 'Kilovat Saat (kWh)', label: 'Kilovat Saat / kWh (KWH)', category: 'Enerji & Diğer', aliases: ['kwh', 'kilovat saat', 'kilowatt hour'] },
+  { code: 'MWH', name: 'Megavat Saat (MWh)', label: 'Megavat Saat / MWh (MWH)', category: 'Enerji & Diğer', aliases: ['mwh', 'megavat saat'] },
+  { code: 'GWH', name: 'Gigavat Saat (GWh)', label: 'Gigavat Saat / GWh (GWH)', category: 'Enerji & Diğer', aliases: ['gwh', 'gigavat saat'] },
+  { code: 'KWT', name: 'Kilovat (kW)', label: 'Kilovat / kW (KWT)', category: 'Enerji & Diğer', aliases: ['kw', 'kilovat', 'kwt'] },
+  { code: 'D30', name: 'Brüt Kalori Değeri', label: 'Brüt Kalori Değeri (D30)', category: 'Enerji & Diğer', aliases: ['kalori', 'd30'] },
+  { code: 'D40', name: 'Bin Litre', label: 'Bin Litre (D40)', category: 'Enerji & Diğer', aliases: ['bin litre', 'd40'] },
+  { code: 'CCT', name: 'Taşıma Kapasitesi (Ton)', label: 'Taşıma Kapasitesi / Ton (CCT)', category: 'Enerji & Diğer', aliases: ['tasima kapasitesi', 'taşıma kapasitesi', 'cct'] },
+  { code: 'B32', name: 'Kg-Metrekare', label: 'Kg-Metrekare (B32)', category: 'Enerji & Diğer', aliases: ['kg-m2', 'kg-metrekare', 'b32'] },
+  { code: 'E34', name: 'Gigabayt (GB)', label: 'Gigabayt / GB (E34)', category: 'Enerji & Diğer', aliases: ['gb', 'gigabayt', 'gigabyte', 'e34'] },
+  { code: 'E35', name: 'Terabayt (TB)', label: 'Terabayt / TB (E35)', category: 'Enerji & Diğer', aliases: ['tb', 'terabayt', 'terabyte', 'e35'] },
+];
+
+const GIB_UNIT_BY_CODE = new Map<string, GibUnitCodeDef>(
+  GIB_UBL_UNIT_CODES.map((u) => [u.code.toUpperCase(), u])
+);
+
+const GIB_UNIT_BY_ALIAS = new Map<string, string>();
+for (const u of GIB_UBL_UNIT_CODES) {
+  GIB_UNIT_BY_ALIAS.set(u.code.toLowerCase(), u.code);
+  GIB_UNIT_BY_ALIAS.set(u.name.toLowerCase(), u.code);
+  GIB_UNIT_BY_ALIAS.set(u.label.toLowerCase(), u.code);
+  for (const alias of u.aliases) {
+    GIB_UNIT_BY_ALIAS.set(alias.toLowerCase(), u.code);
+  }
+}
+
+export function resolveGibUnitCode(unit?: string | null): string {
+  const raw = String(unit || '').trim();
+  if (!raw) return 'C62';
+
+  const upper = raw.toUpperCase();
+  if (GIB_UNIT_BY_CODE.has(upper)) return upper;
+
+  // Support formatted label like "Adet (C62)"
+  const parenMatch = raw.match(/\(([A-Z0-9]{2,4})\)\s*$/i);
+  if (parenMatch) {
+    const inside = parenMatch[1].toUpperCase();
+    if (GIB_UNIT_BY_CODE.has(inside)) return inside;
+  }
+
+  const lower = raw.toLowerCase();
+  const mapped = GIB_UNIT_BY_ALIAS.get(lower);
+  if (mapped) return mapped;
+
+  // Turkish-accent-stripped fallback
+  const ascii = lower
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'i')
+    .replace(/ş/g, 's')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c');
+  return GIB_UNIT_BY_ALIAS.get(ascii) || 'C62';
+}
+
+export function getGibUnitDef(unit?: string | null): GibUnitCodeDef {
+  const code = resolveGibUnitCode(unit);
+  return GIB_UNIT_BY_CODE.get(code) || GIB_UBL_UNIT_CODES[0];
+}
+

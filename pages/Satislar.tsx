@@ -15,6 +15,7 @@ import {
   printInfoReceiptThermal,
   reprintThermalHtml,
 } from '../lib/autoEArsiv';
+import { fetchTcmbRateForCurrency, normalizeCurrencyCode } from '../lib/currency';
 import {
   GIB_INVOICE_TYPES,
   GIB_TEVKIFAT_CODES,
@@ -77,6 +78,9 @@ export const Satislar: React.FC = () => {
   const [invoiceIncentiveNo, setInvoiceIncentiveNo] = useState<string>('');
   const [invoiceIncentiveDate, setInvoiceIncentiveDate] = useState<string>('');
   const [invoiceDestinationUrn, setInvoiceDestinationUrn] = useState<string>('');
+  const [invoiceExchangeRate, setInvoiceExchangeRate] = useState<number>(1);
+  const [isFetchingTcmbRate, setIsFetchingTcmbRate] = useState<boolean>(false);
+  const [invoiceTcmbDate, setInvoiceTcmbDate] = useState<string>('');
   const [invoiceNote, setInvoiceNote] = useState<string>('');
   const [isCheckingTaxpayer, setIsCheckingTaxpayer] = useState(false);
   const [taxpayerInfo, setTaxpayerInfo] = useState<{
@@ -377,6 +381,40 @@ export const Satislar: React.FC = () => {
     store.hydrateEInvoices([invoiceRecord, ...(store.eInvoices || []).filter((i: any) => String(i.id) !== String(invoiceRecord.id))]);
   };
 
+  const fetchSingleInvoiceTcmbRate = async (
+    targetCurrency: string,
+    targetDate?: string,
+    showToast = false
+  ): Promise<number> => {
+    const norm = normalizeCurrencyCode(targetCurrency);
+    if (norm === 'TRY') {
+      setInvoiceExchangeRate(1);
+      setInvoiceTcmbDate('');
+      return 1;
+    }
+    setIsFetchingTcmbRate(true);
+    try {
+      const res = await fetchTcmbRateForCurrency(norm, targetDate);
+      if (res.success && res.rate > 0) {
+        setInvoiceExchangeRate(res.rate);
+        setInvoiceTcmbDate(res.date || targetDate || '');
+        if (showToast) {
+          toast.success(`TCMB ${norm} kuru çekildi: 1 ${norm} = ${res.rate.toFixed(4)} ₺ (${res.date})`);
+        }
+        return res.rate;
+      }
+      if (showToast) {
+        toast.error(res.error || `TCMB ${norm} kuru alınamadı.`);
+      }
+      return 0;
+    } catch {
+      if (showToast) toast.error('TCMB döviz kurlarına ulaşılamadı.');
+      return 0;
+    } finally {
+      setIsFetchingTcmbRate(false);
+    }
+  };
+
   const openInvoiceModal = async (order: Order) => {
     if (order.status === OrderStatus.CANCELLED) {
       toast.error('İptal edilmiş satış için e-Fatura oluşturulamaz.');
@@ -388,10 +426,17 @@ export const Satislar: React.FC = () => {
       return;
     }
 
+    const { customer, enrichedItems, taxTotal } = buildOrderInvoiceData(order);
+    const hasZeroKdvOrder =
+      taxTotal === 0 || enrichedItems.some((it) => Number(it.taxRate) === 0);
+    const orderCurrency = normalizeCurrencyCode(order.currency);
+    const orderIssueDate = new Date(order.date || Date.now()).toISOString().slice(0, 10);
+    const initialRate = orderCurrency === 'TRY' ? 1 : (Number(order.exchangeRate) || 1);
+
     setInvoiceModalOrder(order);
     setInvoiceChannel('E-Arşiv Fatura');
     setInvoiceScenario('EARSIVFATURA');
-    setInvoiceTypeCode('SATIS');
+    setInvoiceTypeCode(hasZeroKdvOrder ? 'ISTISNA' : 'SATIS');
     setInvoiceExceptionCode('351');
     setInvoiceReturnNumber('');
     setInvoiceReturnDate('');
@@ -416,10 +461,15 @@ export const Satislar: React.FC = () => {
     setInvoiceIncentiveNo('');
     setInvoiceIncentiveDate('');
     setInvoiceDestinationUrn('');
+    setInvoiceExchangeRate(initialRate);
+    setInvoiceTcmbDate('');
     setInvoiceNote(order.notes || `Sipariş / Satış No: ${order.id}`);
     setTaxpayerInfo(null);
 
-    const { customer } = buildOrderInvoiceData(order);
+    if (orderCurrency !== 'TRY' && (!(Number(order.exchangeRate) > 0) || Number(order.exchangeRate) === 1)) {
+      void fetchSingleInvoiceTcmbRate(orderCurrency, orderIssueDate, false);
+    }
+
     const cleanVkn = String(customer?.taxNumber || '').replace(/\D/g, '');
     const hasKolayCreds = Boolean(store.settings.efatura_username);
 
@@ -512,18 +562,32 @@ export const Satislar: React.FC = () => {
       const issueDate = new Date(invoiceModalOrder.date || Date.now()).toISOString().slice(0, 10);
       const draftId = generateDraftInvoiceId(invoiceChannel);
 
+      const orderCurrency = normalizeCurrencyCode(invoiceModalOrder.currency);
+      let resolvedExchangeRate = orderCurrency === 'TRY' ? 1 : Number(invoiceExchangeRate) || 0;
+      if (orderCurrency !== 'TRY' && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
+        const tcmbRate = await fetchSingleInvoiceTcmbRate(orderCurrency, issueDate, false);
+        resolvedExchangeRate = tcmbRate > 0 ? tcmbRate : (resolvedExchangeRate || 1);
+      }
+
+      const hasZeroKdvOrder =
+        taxTotal === 0 || enrichedItems.some((it) => Number(it.taxRate) === 0);
+      const effectiveInvoiceTypeCode =
+        invoiceTypeCode === 'SATIS' && hasZeroKdvOrder ? 'ISTISNA' : invoiceTypeCode;
+
       const tevkifatDef = isWithholdingType ? getTevkifatByCode(invoiceWithholdingCode) : undefined;
       const withholdingCalc = isWithholdingType
         ? calculateWithholdingFromTax(taxTotal, invoiceWithholdingCode)
         : { withholdingAmount: 0, payableTaxAmount: taxTotal };
       const accAmount =
-        invoiceTypeCode === 'KONAKLAMAVERGISI'
+        effectiveInvoiceTypeCode === 'KONAKLAMAVERGISI'
           ? Math.round(((subTotal * (Number(invoiceAccommodationRate) || 0)) / 100 + Number.EPSILON) * 100) / 100
           : 0;
-      const isZeroKdv = invoiceTypeCode === 'ISTISNA' || invoiceTypeCode === 'YATIRIMTESVIK';
-      const effectiveTaxTotal = isZeroKdv ? 0 : Math.round((taxTotal + accAmount + Number.EPSILON) * 100) / 100;
+      const isAllZeroKdv =
+        (effectiveInvoiceTypeCode === 'ISTISNA' && taxTotal === 0) ||
+        effectiveInvoiceTypeCode === 'YATIRIMTESVIK';
+      const effectiveTaxTotal = isAllZeroKdv ? 0 : Math.round((taxTotal + accAmount + Number.EPSILON) * 100) / 100;
       const payableTotal =
-        invoiceTypeCode === 'IHRACKAYITLI' || isZeroKdv
+        effectiveInvoiceTypeCode === 'IHRACKAYITLI' || isAllZeroKdv
           ? subTotal
           : Math.round((Math.max(0, subTotal + effectiveTaxTotal - withholdingCalc.withholdingAmount) + Number.EPSILON) * 100) / 100;
 
@@ -535,20 +599,20 @@ export const Satislar: React.FC = () => {
         subTotal,
         taxTotal: effectiveTaxTotal,
         total: payableTotal,
-        currency: invoiceModalOrder.currency || 'TRY',
-        exchangeRate: invoiceModalOrder.exchangeRate || 1,
+        currency: orderCurrency,
+        exchangeRate: resolvedExchangeRate,
         type: invoiceChannel,
         scenario: invoiceChannel === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : invoiceScenario,
-        invoiceType: invoiceTypeCode,
+        invoiceType: effectiveInvoiceTypeCode,
         exceptionCode:
-          invoiceTypeCode === 'ISTISNA'
-            ? invoiceExceptionCode.trim()
-            : invoiceTypeCode === 'YATIRIMTESVIK'
+          effectiveInvoiceTypeCode === 'ISTISNA'
+            ? (invoiceExceptionCode.trim() || '351')
+            : effectiveInvoiceTypeCode === 'YATIRIMTESVIK'
               ? invoiceIncentiveCode
               : '',
         exceptionReason:
-          invoiceTypeCode === 'ISTISNA'
-            ? (getExceptionByCode(invoiceExceptionCode)?.name || '')
+          effectiveInvoiceTypeCode === 'ISTISNA'
+            ? (getExceptionByCode(invoiceExceptionCode || '351')?.name || 'KDV - İstisna Olmayan Diğer')
             : '',
         returnInvoiceNumber: isReturnType ? invoiceReturnNumber.trim() : '',
         returnInvoiceDate: isReturnType ? invoiceReturnDate.trim() : '',
@@ -679,6 +743,9 @@ export const Satislar: React.FC = () => {
         uuid: data.documentUUID || '',
         type: resolvedType,
         scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : baseInvoice.scenario,
+        invoiceType: data.invoiceType || baseInvoice.invoiceType,
+        currency: data.currency || baseInvoice.currency,
+        exchangeRate: data.exchangeRate || baseInvoice.exchangeRate,
         destinationUrn: data.destinationUrn || baseInvoice.destinationUrn,
         xmlContent: data.xmlContent || '',
         status: 'Gönderildi' as const,
@@ -725,6 +792,8 @@ export const Satislar: React.FC = () => {
     const createdInvoices: any[] = [];
     const queuePayloads: any[] = [];
 
+    const bulkTcmbCache = new Map<string, number>();
+
     for (let idx = 0; idx < eligibleOrders.length; idx++) {
       const order = eligibleOrders[idx];
       setBulkProgress({ current: idx + 1, total: eligibleOrders.length });
@@ -733,6 +802,22 @@ export const Satislar: React.FC = () => {
         const { customer, enrichedItems, subTotal, taxTotal, total } = buildOrderInvoiceData(order);
         const issueDate = new Date(order.date || Date.now()).toISOString().slice(0, 10);
         const cleanVkn = String(customer?.taxNumber || '').replace(/\D/g, '');
+        const orderCurrency = normalizeCurrencyCode(order.currency);
+        let orderExchangeRate = orderCurrency === 'TRY' ? 1 : Number(order.exchangeRate) || 0;
+
+        if (orderCurrency !== 'TRY' && (!(orderExchangeRate > 0) || orderExchangeRate === 1)) {
+          const cacheKey = `${orderCurrency}|${issueDate}`;
+          if (bulkTcmbCache.has(cacheKey)) {
+            orderExchangeRate = bulkTcmbCache.get(cacheKey) || 1;
+          } else {
+            const tcmb = await fetchTcmbRateForCurrency(orderCurrency, issueDate);
+            orderExchangeRate = tcmb.success && tcmb.rate > 0 ? tcmb.rate : (orderExchangeRate || 1);
+            bulkTcmbCache.set(cacheKey, orderExchangeRate);
+          }
+        }
+
+        const isZeroKdvOrder =
+          taxTotal === 0 || enrichedItems.some((it) => Number(it.taxRate) === 0);
 
         let channel: 'E-Fatura' | 'E-Arşiv Fatura' = 'E-Arşiv Fatura';
         let scenario = 'EARSIVFATURA';
@@ -770,11 +855,13 @@ export const Satislar: React.FC = () => {
           subTotal,
           taxTotal,
           total,
-          currency: order.currency || 'TRY',
-          exchangeRate: order.exchangeRate || 1,
+          currency: orderCurrency,
+          exchangeRate: orderExchangeRate,
           type: channel,
           scenario,
-          invoiceType: 'SATIS',
+          invoiceType: isZeroKdvOrder ? 'ISTISNA' : 'SATIS',
+          exceptionCode: isZeroKdvOrder ? '351' : '',
+          exceptionReason: isZeroKdvOrder ? 'KDV - İstisna Olmayan Diğer' : '',
           destinationUrn,
           date: issueDate,
           note: order.notes || `Sipariş / Satış No: ${order.id}`,
@@ -829,6 +916,9 @@ export const Satislar: React.FC = () => {
             uuid: data.documentUUID || '',
             type: resolvedType,
             scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : 'TEMELFATURA',
+            invoiceType: data.invoiceType || baseInvoice.invoiceType,
+            currency: data.currency || baseInvoice.currency,
+            exchangeRate: data.exchangeRate || baseInvoice.exchangeRate,
             destinationUrn: data.destinationUrn || '',
             xmlContent: data.xmlContent || '',
             status: 'Gönderildi' as const,
@@ -1958,6 +2048,41 @@ export const Satislar: React.FC = () => {
                     <span>Matrah: {subTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</span>
                     <span>KDV: {taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</span>
                   </div>
+                  {normalizeCurrencyCode(invoiceModalOrder.currency) !== 'TRY' && (
+                    <div className="pt-2 mt-2 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-gray-700">
+                        Döviz Kuru (1 {normalizeCurrencyCode(invoiceModalOrder.currency)} = ₺)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="0.0001"
+                          step="0.0001"
+                          value={invoiceExchangeRate}
+                          onChange={(e) => setInvoiceExchangeRate(Number(e.target.value) || 1)}
+                          className="w-24 px-2 py-1 text-xs font-mono tabular-nums bg-white border border-gray-300 rounded-md text-gray-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={isFetchingTcmbRate}
+                          onClick={() =>
+                            void fetchSingleInvoiceTcmbRate(
+                              normalizeCurrencyCode(invoiceModalOrder.currency),
+                              new Date(invoiceModalOrder.date || Date.now()).toISOString().slice(0, 10),
+                              true
+                            )
+                          }
+                          className="px-2 py-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isFetchingTcmbRate ? 'animate-spin' : ''}`} />
+                          <span>TCMB'den Çek</span>
+                        </button>
+                        {invoiceTcmbDate && (
+                          <span className="text-[10px] font-mono text-gray-500">TCMB {invoiceTcmbDate}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Live GİB Taxpayer Check Result */}

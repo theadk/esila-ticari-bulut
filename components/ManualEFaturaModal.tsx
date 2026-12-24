@@ -27,6 +27,7 @@ import {
 import toast from 'react-hot-toast';
 import { Customer, Product, Settings, Order } from '../types';
 import { apiFetch, invalidateApiCache } from '../lib/api';
+import { fetchTcmbRateForCurrency } from '../lib/currency';
 import {
   GibInvoiceTypeCode,
   GibScenarioCode,
@@ -47,6 +48,9 @@ import {
   getSpecialBaseByCode,
   getExportRegisteredByCode,
   calculateWithholdingFromTax,
+  GIB_UBL_UNIT_CATEGORIES,
+  GIB_UBL_UNIT_CODES,
+  resolveGibUnitCode,
 } from '../lib/gibTaxCodes';
 import {
   getActiveCustomers,
@@ -98,7 +102,6 @@ interface ManualInvoiceLine {
   discount: number;
 }
 
-const UNIT_OPTIONS = ['Adet', 'Kg', 'Metre', 'Saat', 'Gün', 'Kutu', 'Paket', 'Litre', 'Set', 'Hizmet', 'kWh'];
 const TAX_RATE_OPTIONS = [20, 10, 1, 0];
 
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -108,7 +111,7 @@ const createEmptyLine = (): ManualInvoiceLine => ({
   code: '',
   name: '',
   quantity: 1,
-  unit: 'Adet',
+  unit: 'C62',
   unitPrice: 0,
   taxRate: 20,
   discount: 0,
@@ -174,6 +177,8 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [currency, setCurrency] = useState<'TRY' | 'USD' | 'EUR' | 'GBP'>('TRY');
   const [exchangeRate, setExchangeRate] = useState<number>(1);
+  const [isFetchingTcmbRate, setIsFetchingTcmbRate] = useState<boolean>(false);
+  const [tcmbRateDate, setTcmbRateDate] = useState<string>('');
   const [pricesIncludeTax, setPricesIncludeTax] = useState<boolean>(false);
   const [notes, setNotes] = useState('');
 
@@ -207,6 +212,13 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
   const [lines, setLines] = useState<ManualInvoiceLine[]>([createEmptyLine()]);
   const [productSearch, setProductSearch] = useState('');
   const [showProductPicker, setShowProductPicker] = useState(false);
+  const [activeStockLineId, setActiveStockLineId] = useState<string | null>(null);
+  const [stockDropdownPos, setStockDropdownPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    openUpward: boolean;
+  } | null>(null);
 
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState<'draft' | 'send' | null>(null);
@@ -219,6 +231,8 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
 
     setProductSearch('');
     setShowProductPicker(false);
+    setActiveStockLineId(null);
+    setStockDropdownPos(null);
     setQueryError(null);
     setIsSubmitting(null);
 
@@ -318,7 +332,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
             code: String(it.code || ''),
             name: String(it.productName || it.name || ''),
             quantity: Number(it.quantity) || 1,
-            unit: String(it.unit || 'Adet'),
+            unit: resolveGibUnitCode(it.unit),
             unitPrice: Number(it.price ?? it.unitPrice ?? 0),
             taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : 20,
             discount: Number(it.discount ?? it.discountRate ?? 0),
@@ -331,7 +345,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
             code: '',
             name: 'Ürün / Hizmet',
             quantity: 1,
-            unit: 'Adet',
+            unit: 'C62',
             unitPrice: Number(editingInvoice.amount || editingInvoice.total || 0),
             taxRate: 20,
             discount: 0,
@@ -539,6 +553,51 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
     });
   }, [isOpen, channel, efaturaPrefixes, earsivPrefixes, settings.prefix_efatura, settings.prefix_earsiv]);
 
+  const loadTcmbRate = async (
+    targetCurrency: string,
+    targetDate?: string,
+    showToast = false
+  ): Promise<number> => {
+    if (!targetCurrency || targetCurrency === 'TRY') {
+      setExchangeRate(1);
+      setTcmbRateDate('');
+      return 1;
+    }
+    setIsFetchingTcmbRate(true);
+    try {
+      const res = await fetchTcmbRateForCurrency(targetCurrency, targetDate || invoiceDate);
+      if (res.success && res.rate > 0) {
+        setExchangeRate(res.rate);
+        setTcmbRateDate(res.date || targetDate || invoiceDate);
+        if (showToast) {
+          toast.success(`TCMB ${targetCurrency} kuru çekildi: 1 ${targetCurrency} = ${res.rate.toFixed(4)} ₺ (${res.date})`);
+        }
+        return res.rate;
+      }
+      if (showToast) {
+        toast.error(res.error || `TCMB ${targetCurrency} kuru alınamadı.`);
+      }
+      return 0;
+    } catch {
+      if (showToast) toast.error('TCMB döviz kurlarına ulaşılamadı.');
+      return 0;
+    } finally {
+      setIsFetchingTcmbRate(false);
+    }
+  };
+
+  // Auto-fetch TCMB rate when modal opens with a foreign currency lacking a real rate
+  useEffect(() => {
+    if (!isOpen) return;
+    if (currency === 'TRY') {
+      setTcmbRateDate('');
+      return;
+    }
+    if (!(Number(exchangeRate) > 0) || Number(exchangeRate) === 1) {
+      void loadTcmbRate(currency, invoiceDate, false);
+    }
+  }, [isOpen, currency]);
+
   // Query GİB taxpayer status via backend KolayEntegrasyon endpoint
   const runTaxpayerQuery = async (vknOverride?: string): Promise<TaxpayerLookupResult | null> => {
     const targetVkn = String(vknOverride ?? taxNumber).replace(/\D/g, '');
@@ -652,24 +711,113 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
       code: String(prod.code || ''),
       name: String(prod.name || ''),
       quantity: 1,
-      unit: String(prod.unit || 'Adet'),
+      unit: resolveGibUnitCode(prod.unit),
       unitPrice: Number(prod.price || 0),
       taxRate: lineTax,
       discount: 0,
     };
 
     setLines((prev) => {
-      if (prev.length === 1 && !prev[0].name.trim() && prev[0].unitPrice === 0) {
-        return [newLine];
+      const nextLines =
+        prev.length === 1 && !prev[0].name.trim() && prev[0].unitPrice === 0
+          ? [newLine]
+          : [...prev, newLine];
+      if (
+        invoiceType === 'SATIS' &&
+        nextLines.length > 0 &&
+        nextLines.every((l) => Number(l.taxRate) === 0)
+      ) {
+        setInvoiceType('ISTISNA');
+        setExceptionCode((prevCode) => prevCode || '351');
+        toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
       }
-      return [...prev, newLine];
+      return nextLines;
     });
     setProductSearch('');
     setShowProductPicker(false);
   };
 
+  const applyProductToLine = (lineId: string, prod: Product) => {
+    const lineTax = isZeroKdvType ? 0 : (Number.isFinite(Number(prod.taxRate)) ? Number(prod.taxRate) : 20);
+    setLines((prev) => {
+      const nextLines = prev.map((line) =>
+        line.id === lineId
+          ? {
+              ...line,
+              productId: prod.id,
+              code: String(prod.code || ''),
+              name: String(prod.name || ''),
+              unit: resolveGibUnitCode(prod.unit),
+              unitPrice: Number(prod.price || 0),
+              taxRate: lineTax,
+            }
+          : line
+      );
+      if (
+        invoiceType === 'SATIS' &&
+        nextLines.length > 0 &&
+        nextLines.every((l) => Number(l.taxRate) === 0)
+      ) {
+        setInvoiceType('ISTISNA');
+        setExceptionCode((prevCode) => prevCode || '351');
+        toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
+      }
+      return nextLines;
+    });
+    setActiveStockLineId(null);
+    setStockDropdownPos(null);
+  };
+
+  const openLineStockDropdown = (lineId: string, anchorEl: HTMLElement | null) => {
+    if (!anchorEl) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUpward = spaceBelow < 240 && rect.top > 240;
+    const width = Math.min(Math.max(rect.width, 340), window.innerWidth - 24);
+    const left = Math.min(rect.left, window.innerWidth - width - 12);
+    setActiveStockLineId(lineId);
+    setStockDropdownPos({
+      top: openUpward ? Math.max(12, rect.top - 4) : rect.bottom + 4,
+      left: Math.max(12, left),
+      width,
+      openUpward,
+    });
+  };
+
+  const activeStockLine = useMemo(
+    () => (activeStockLineId ? lines.find((l) => l.id === activeStockLineId) || null : null),
+    [activeStockLineId, lines]
+  );
+
+  const inlineFilteredProducts = useMemo(() => {
+    const q = (activeStockLine?.name || '').trim().toLowerCase();
+    if (!q) return activeProducts.slice(0, 15);
+    return activeProducts
+      .filter(
+        (p) =>
+          String(p.name || '').toLowerCase().includes(q) ||
+          String(p.code || '').toLowerCase().includes(q) ||
+          String(p.barcode || '').toLowerCase().includes(q) ||
+          String(p.category || '').toLowerCase().includes(q)
+      )
+      .slice(0, 15);
+  }, [activeProducts, activeStockLine?.name]);
+
   const updateLine = (id: string, patch: Partial<ManualInvoiceLine>) => {
-    setLines((prev) => prev.map((line) => (line.id === id ? { ...line, ...patch } : line)));
+    setLines((prev) => {
+      const nextLines = prev.map((line) => (line.id === id ? { ...line, ...patch } : line));
+      if (
+        patch.taxRate === 0 &&
+        invoiceType === 'SATIS' &&
+        nextLines.length > 0 &&
+        nextLines.every((l) => Number(l.taxRate) === 0)
+      ) {
+        setInvoiceType('ISTISNA');
+        setExceptionCode((prevCode) => prevCode || '351');
+        toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
+      }
+      return nextLines;
+    });
   };
 
   const removeLine = (id: string) => {
@@ -967,7 +1115,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         productName: l.name.trim(),
         name: l.name.trim(),
         quantity: l.quantity,
-        unit: l.unit,
+        unit: resolveGibUnitCode(l.unit),
         price: l.grossUnitForSend,
         taxRate: l.taxRate,
         discount: l.discount,
@@ -987,6 +1135,30 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         pkAlias: isEArchive ? '' : resolvedUrn,
       };
 
+      // Auto-promote SATIS -> ISTISNA when KDV is 0, and auto-fetch TCMB rate if foreign currency has default rate
+      const hasZeroKdv =
+        totals.taxTotal === 0 || validLines.some((l) => Number(l.taxRate) === 0);
+      const effectiveInvoiceType: GibInvoiceTypeCode =
+        invoiceType === 'SATIS' && hasZeroKdv ? 'ISTISNA' : invoiceType;
+      const effectiveExceptionCode =
+        effectiveInvoiceType === 'ISTISNA'
+          ? (exceptionCode || '351')
+          : effectiveInvoiceType === 'YATIRIMTESVIK'
+            ? investmentIncentiveCode
+            : '';
+      const effectiveExceptionReason =
+        effectiveInvoiceType === 'ISTISNA'
+          ? (getExceptionByCode(effectiveExceptionCode)?.name || 'KDV - İstisna Olmayan Diğer')
+          : effectiveInvoiceType === 'YATIRIMTESVIK'
+            ? 'Yatırım Teşvik Belgesi Kapsamında KDV İstisnası'
+            : '';
+
+      let effectiveExchangeRate = currency === 'TRY' ? 1 : Number(exchangeRate) || 0;
+      if (currency !== 'TRY' && (!(effectiveExchangeRate > 0) || effectiveExchangeRate === 1)) {
+        const fetchedRate = await loadTcmbRate(currency, invoiceDate, false);
+        effectiveExchangeRate = fetchedRate > 0 ? fetchedRate : (effectiveExchangeRate || 1);
+      }
+
       const baseInvoiceRecord: any = {
         ...(isEditing ? editingInvoice : {}),
         id: targetId,
@@ -1005,22 +1177,12 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         taxTotal: totals.taxTotal,
         total: totals.grandTotal,
         currency,
-        exchangeRate: currency === 'TRY' ? 1 : Number(exchangeRate) || 1,
+        exchangeRate: effectiveExchangeRate,
         type: isEArchive ? 'E-Arşiv Fatura' : 'E-Fatura',
         scenario: isEArchive ? 'EARSIVFATURA' : resolvedScenario,
-        invoiceType,
-        exceptionCode:
-          invoiceType === 'ISTISNA'
-            ? exceptionCode
-            : invoiceType === 'YATIRIMTESVIK'
-              ? investmentIncentiveCode
-              : '',
-        exceptionReason:
-          invoiceType === 'ISTISNA'
-            ? (selectedException?.name || '')
-            : invoiceType === 'YATIRIMTESVIK'
-              ? 'Yatırım Teşvik Belgesi Kapsamında KDV İstisnası'
-              : '',
+        invoiceType: effectiveInvoiceType,
+        exceptionCode: effectiveExceptionCode,
+        exceptionReason: effectiveExceptionReason,
         returnInvoiceNumber: isReturnType ? returnInvoiceNumber.trim() : '',
         returnInvoiceDate: isReturnType ? returnInvoiceDate.trim() : '',
         withholdingCode: isWithholdingType && selectedTevkifat ? selectedTevkifat.code : '',
@@ -1122,6 +1284,9 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         uuid: data.documentUUID || '',
         type: finalChannelType,
         scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : resolvedScenario,
+        invoiceType: data.invoiceType || baseInvoiceRecord.invoiceType,
+        currency: data.currency || baseInvoiceRecord.currency,
+        exchangeRate: data.exchangeRate || baseInvoiceRecord.exchangeRate,
         status: 'Gönderildi' as const,
         xmlContent: data.xmlContent || '',
         sourceUrn: data.sourceUrn || sourceUrn || '',
@@ -1186,7 +1351,15 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+        <div
+          className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6"
+          onScroll={() => {
+            if (activeStockLineId) {
+              setActiveStockLineId(null);
+              setStockDropdownPos(null);
+            }
+          }}
+        >
           {/* SECTION 1: TCKN / VKN Taxpayer Lookup & Recipient */}
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
@@ -1601,7 +1774,13 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                 <input
                   type="date"
                   value={invoiceDate}
-                  onChange={(e) => setInvoiceDate(e.target.value)}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setInvoiceDate(nextDate);
+                    if (currency !== 'TRY' && nextDate) {
+                      void loadTcmbRate(currency, nextDate, false);
+                    }
+                  }}
                   className="w-full h-9 px-3 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
                 />
               </div>
@@ -1613,7 +1792,12 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                   onChange={(e) => {
                     const next = e.target.value as 'TRY' | 'USD' | 'EUR' | 'GBP';
                     setCurrency(next);
-                    if (next === 'TRY') setExchangeRate(1);
+                    if (next === 'TRY') {
+                      setExchangeRate(1);
+                      setTcmbRateDate('');
+                    } else {
+                      void loadTcmbRate(next, invoiceDate, true);
+                    }
                   }}
                   className="w-full h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
                 >
@@ -1632,7 +1816,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span className="text-slate-600">{invoiceTypeDef.description}</span>
               </div>
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {currency !== 'TRY' && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-slate-500">Kur (₺):</span>
@@ -1644,6 +1828,21 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                       onChange={(e) => setExchangeRate(Number(e.target.value) || 1)}
                       className="w-24 h-7 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-emerald-600"
                     />
+                    <button
+                      type="button"
+                      disabled={isFetchingTcmbRate}
+                      onClick={() => void loadTcmbRate(currency, invoiceDate, true)}
+                      className="h-7 px-2 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
+                      title="TCMB Döviz Kurlarından Güncel Kuru Çek"
+                    >
+                      <RefreshCw size={11} className={isFetchingTcmbRate ? 'animate-spin' : ''} />
+                      <span>TCMB'den Çek</span>
+                    </button>
+                    {tcmbRateDate && (
+                      <span className="text-[10px] font-mono text-slate-500">
+                        TCMB {tcmbRateDate}
+                      </span>
+                    )}
                   </div>
                 )}
                 <span className="text-[11px] font-mono text-slate-500">
@@ -2259,12 +2458,12 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
 
             {/* Lines Table */}
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
-              <table className="w-full text-left border-collapse min-w-[740px]">
+              <table className="w-full text-left border-collapse min-w-[780px]">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-3">Mal / Hizmet Açıklaması</th>
+                    <th className="py-2.5 px-3">Mal / Hizmet Açıklaması (Stoktan Seç veya Yaz)</th>
                     <th className="py-2.5 px-2 w-20 text-right">Miktar</th>
-                    <th className="py-2.5 px-2 w-24">Birim</th>
+                    <th className="py-2.5 px-2 w-36">Birim (GİB UBL)</th>
                     <th className="py-2.5 px-2 w-28 text-right">
                       Birim Fiyat ({pricesIncludeTax && invoiceType !== 'OZELMATRAH' ? 'Dahil' : 'Hariç'})
                     </th>
@@ -2280,13 +2479,70 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                   {totals.computedLines.map((line) => (
                     <tr key={line.id} className="bg-white">
                       <td className="p-2">
-                        <input
-                          type="text"
-                          value={line.name}
-                          onChange={(e) => updateLine(line.id, { name: e.target.value })}
-                          placeholder="Ürün veya hizmet adı yazın..."
-                          className="w-full h-8 px-2.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-emerald-600"
-                        />
+                        <div className="relative flex items-center">
+                          <input
+                            type="text"
+                            value={line.name}
+                            onFocus={(e) => openLineStockDropdown(line.id, e.currentTarget)}
+                            onChange={(e) => {
+                              updateLine(line.id, {
+                                name: e.target.value,
+                                productId: undefined,
+                                code: '',
+                              });
+                              openLineStockDropdown(line.id, e.currentTarget);
+                            }}
+                            onBlur={() => {
+                              setTimeout(() => {
+                                setActiveStockLineId((curr) => (curr === line.id ? null : curr));
+                              }, 150);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape' || e.key === 'Enter') {
+                                setActiveStockLineId(null);
+                                setStockDropdownPos(null);
+                              }
+                            }}
+                            placeholder="Stoktan ara veya serbest mal/hizmet adı yaz..."
+                            className="w-full h-8 pl-2.5 pr-16 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-emerald-600"
+                          />
+                          <div className="absolute right-1.5 flex items-center gap-1">
+                            {line.productId ? (
+                              <span
+                                title={`Stok Kodu: ${line.code || line.productId}`}
+                                className="px-1.5 py-0.5 text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded"
+                              >
+                                Stok
+                              </span>
+                            ) : line.name.trim() ? (
+                              <span
+                                title="Stok dışı serbest kalem"
+                                className="px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-600 rounded"
+                              >
+                                Manuel
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                const inputEl = e.currentTarget.parentElement?.previousElementSibling as HTMLElement | null;
+                                if (activeStockLineId === line.id) {
+                                  setActiveStockLineId(null);
+                                  setStockDropdownPos(null);
+                                } else {
+                                  openLineStockDropdown(line.id, inputEl || e.currentTarget);
+                                  inputEl?.focus();
+                                }
+                              }}
+                              className="p-1 text-slate-400 hover:text-emerald-700 rounded cursor-pointer"
+                              title="Stoklardan seç"
+                            >
+                              <Package size={13} />
+                            </button>
+                          </div>
+                        </div>
                       </td>
                       <td className="p-2">
                         <input
@@ -2300,14 +2556,18 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                       </td>
                       <td className="p-2">
                         <select
-                          value={line.unit}
+                          value={resolveGibUnitCode(line.unit)}
                           onChange={(e) => updateLine(line.id, { unit: e.target.value })}
                           className="w-full h-8 px-2 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-emerald-600"
                         >
-                          {UNIT_OPTIONS.map((u) => (
-                            <option key={u} value={u}>
-                              {u}
-                            </option>
+                          {GIB_UBL_UNIT_CATEGORIES.map((category) => (
+                            <optgroup key={category} label={category}>
+                              {GIB_UBL_UNIT_CODES.filter((u) => u.category === category).map((u) => (
+                                <option key={u.code} value={u.code}>
+                                  {u.label}
+                                </option>
+                              ))}
+                            </optgroup>
                           ))}
                         </select>
                       </td>
@@ -2524,6 +2784,70 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Inline Floating Stock Combobox Dropdown (never clipped by table overflow) */}
+      {activeStockLine && stockDropdownPos && (
+        <div
+          style={{
+            position: 'fixed',
+            top: stockDropdownPos.openUpward ? undefined : stockDropdownPos.top,
+            bottom: stockDropdownPos.openUpward ? window.innerHeight - stockDropdownPos.top : undefined,
+            left: stockDropdownPos.left,
+            width: stockDropdownPos.width,
+          }}
+          className="z-[70] bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+            <span className="font-medium text-slate-700">Stoklardan Seç veya Manuel Yaz</span>
+            <span className="font-mono">{inlineFilteredProducts.length} kayıt</span>
+          </div>
+          <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
+            {inlineFilteredProducts.length === 0 ? (
+              <div className="px-3 py-2.5 text-xs text-slate-500">
+                Stokta eşleşen ürün bulunamadı. Yazdığınız açıklama serbest kalem olarak kullanılacaktır.
+              </div>
+            ) : (
+              inlineFilteredProducts.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyProductToLine(activeStockLine.id, p)}
+                  className="w-full px-3 py-2 text-left hover:bg-emerald-50 transition-colors flex items-center justify-between gap-2 text-xs cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800 truncate">{p.name}</div>
+                    <div className="text-[10px] text-slate-400 font-mono truncate">
+                      {p.code ? `Kod: ${p.code}` : 'Stok Kartı'} · Birim: {resolveGibUnitCode(p.unit)} · KDV %{Number.isFinite(Number(p.taxRate)) ? Number(p.taxRate) : 20}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono tabular-nums font-semibold text-emerald-700">
+                      {Number(p.price || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono">Stok: {p.stock}</div>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+          {activeStockLine.name.trim() && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveStockLineId(null);
+                setStockDropdownPos(null);
+              }}
+              className="w-full px-3 py-2 bg-slate-50 hover:bg-slate-100 border-t border-slate-200 text-left text-xs text-slate-700 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus size={13} className="text-emerald-600 shrink-0" />
+              <span className="truncate">
+                Stok dışı serbest kalem olarak kullan: <strong className="text-slate-900">"{activeStockLine.name.trim()}"</strong>
+              </span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

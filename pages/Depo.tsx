@@ -11,6 +11,8 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import toast from 'react-hot-toast';
+import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
+import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
 
 export const Depo: React.FC = () => {
   const store = useAppStore();
@@ -63,6 +65,140 @@ export const Depo: React.FC = () => {
   const [isShippingModalOpen, setIsShippingModalOpen] = useState(false);
   const [shippingForm, setShippingForm] = useState({ provider: 'Yurtiçi Kargo', trackingNumber: '' });
   const [selectedOrderToShip, setSelectedOrderToShip] = useState<Order | null>(null);
+  const [despatchModalPrefill, setDespatchModalPrefill] = useState<QuickEDespatchPrefill | null>(null);
+  const [selectedTransferIds, setSelectedTransferIds] = useState<string[]>([]);
+  const [selectedShipmentOrderIds, setSelectedShipmentOrderIds] = useState<string[]>([]);
+  const [selectedWarehouseProductIds, setSelectedWarehouseProductIds] = useState<string[]>([]);
+  const [bulkDespatchState, setBulkDespatchState] = useState<{
+    title: string;
+    source: 'transfers' | 'shipments';
+    prefills: QuickEDespatchPrefill[];
+  } | null>(null);
+
+  const findEDespatchByRef = (refId: string) =>
+    (store.eDespatches || []).find((d) => String(d.orderId) === String(refId));
+
+  const openWarehouseManualDespatch = () => {
+    const label = activeWarehouse === 'ALL' ? 'Tüm Depolar' : (activeWarehouse || 'Depo');
+    setDespatchModalPrefill({
+      sourceLabel: `Depo Sevkiyatı (${label})`,
+      notes: `Sevk Deposu: ${label}`,
+      items: [{ productName: '', code: '', quantity: 1, unit: 'Adet', unitPrice: 0 }],
+    });
+  };
+
+  const buildTransferDespatchPrefill = (t: StockTransfer): QuickEDespatchPrefill => {
+    const targetWhObj = allWarehouses.find((w) => w.name === t.targetWarehouse);
+    const prd = products.find((p) => String(p.id) === String(t.productId));
+    return {
+      sourceLabel: `Depo Çıkış / Transfer (${t.sourceWarehouse} → ${t.targetWarehouse})`,
+      orderId: `TRF-${t.id}`,
+      isInternalTransfer: true,
+      deliveryAddress: {
+        street: targetWhObj?.address || `${t.targetWarehouse} Deposu`,
+        city: store.settings?.city || 'İstanbul',
+        district: store.settings?.district || 'Merkez',
+      },
+      items: [
+        {
+          productId: t.productId,
+          productName: t.productName,
+          code: prd?.code || prd?.sku || '',
+          quantity: Number(t.quantity) || 1,
+          unit: prd?.unit || 'Adet',
+          unitPrice: Number(prd?.price) || 0,
+        },
+      ],
+      notes: `Depolar arası stok transferi: ${t.sourceWarehouse} -> ${t.targetWarehouse} (İşlemi yapan: ${t.personnelName || '-'})`,
+    };
+  };
+
+  const openTransferDespatch = (t: StockTransfer) => {
+    setDespatchModalPrefill(buildTransferDespatchPrefill(t));
+  };
+
+  const buildShipmentOrderDespatchPrefill = (order: Order): QuickEDespatchPrefill => {
+    const cust = (store.customers || []).find((c) => String(c.id) === String(order.customerId));
+    const isCarrier = Boolean(order.cargoProvider && order.cargoProvider !== 'Kendi Aracımız');
+    return {
+      sourceLabel: `Depo Sevkiyatı · Sipariş #${order.id}`,
+      orderId: order.id,
+      customerId: order.customerId,
+      customerName: cust?.companyName || cust?.name || order.customerName,
+      customerTaxNumber: cust?.taxNumber || cust?.tcNo || '',
+      customerTaxOffice: cust?.taxOffice || '',
+      customerAddress: cust?.address || '',
+      customerCity: cust?.city || 'İstanbul',
+      customerDistrict: cust?.district || 'Merkez',
+      items: (order.items || []).map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        quantity: Number(it.quantity) || 1,
+        unit: it.unit || 'Adet',
+        unitPrice: Number(it.price) || 0,
+      })),
+      transportMode: isCarrier ? 'carrier' : 'own',
+      carrierName: isCarrier ? order.cargoProvider : undefined,
+      notes: order.cargoTrackingNumber
+        ? `Sipariş #${order.id} depo sevkiyatı. Kargo Takip: ${order.cargoTrackingNumber}`
+        : `Sipariş #${order.id} depo sevkiyatı.`,
+    };
+  };
+
+  const openShipmentOrderDespatch = (order: Order) => {
+    setDespatchModalPrefill(buildShipmentOrderDespatchPrefill(order));
+  };
+
+  const openBulkTransferDespatch = () => {
+    const targets = transfers.filter((t) => selectedTransferIds.includes(String(t.id)));
+    if (targets.length === 0) {
+      toast.error('Toplu E-İrsaliye kesmek için en az bir depo çıkış / transfer fişi seçin.');
+      return;
+    }
+    setBulkDespatchState({
+      title: `Depo Çıkış / Transfer Fişleri Toplu E-İrsaliye (${targets.length} Fiş)`,
+      source: 'transfers',
+      prefills: targets.map((t) => buildTransferDespatchPrefill(t)),
+    });
+  };
+
+  const openBulkShipmentDespatch = () => {
+    const targets = (store.orders || []).filter(
+      (o) =>
+        selectedShipmentOrderIds.includes(o.id) &&
+        (o.status === OrderStatus.PREPARED || o.status === OrderStatus.SHIPPED)
+    );
+    if (targets.length === 0) {
+      toast.error('Toplu E-İrsaliye kesmek için en az bir sevkiyat siparişi seçin.');
+      return;
+    }
+    setBulkDespatchState({
+      title: `Depo Sevkiyat Siparişleri Toplu E-İrsaliye (${targets.length} Sipariş)`,
+      source: 'shipments',
+      prefills: targets.map((o) => buildShipmentOrderDespatchPrefill(o)),
+    });
+  };
+
+  const openSelectedWarehouseProductsDespatch = () => {
+    const selectedProds = products.filter((p) => selectedWarehouseProductIds.includes(String(p.id)));
+    if (selectedProds.length === 0) {
+      toast.error('E-İrsaliye oluşturmak için en az bir ürün seçin.');
+      return;
+    }
+    const label = activeWarehouse === 'ALL' ? 'Tüm Depolar' : (activeWarehouse || 'Depo');
+    setDespatchModalPrefill({
+      sourceLabel: `Depo Çıkışı (${label} · ${selectedProds.length} Ürün)`,
+      notes: `Sevk Deposu: ${label}`,
+      items: selectedProds.map((p) => ({
+        productId: p.id,
+        productName: p.name,
+        code: p.code || p.sku || p.barcode || '',
+        quantity: 1,
+        unit: p.unit || 'Adet',
+        unitPrice: Number(p.price) || 0,
+      })),
+    });
+  };
 
   const handleShipSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -490,6 +626,14 @@ export const Depo: React.FC = () => {
   const filteredTransferTotalQty = useMemo(
     () => filteredTransfers.reduce((sum, t) => sum + (Number(t.quantity) || 0), 0),
     [filteredTransfers]
+  );
+
+  const shipmentOrders = useMemo(
+    () =>
+      (store.orders || []).filter(
+        (o) => o.status === OrderStatus.PREPARED || o.status === OrderStatus.SHIPPED
+      ),
+    [store.orders]
   );
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -945,7 +1089,15 @@ export const Depo: React.FC = () => {
             </button>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={openWarehouseManualDespatch}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm text-sm font-medium"
+            >
+              <Truck size={17} />
+              <span>E-İrsaliye Kes</span>
+            </button>
             {canCreate && (
               activeTab === 'depolar' ? (
                   <button 
@@ -1059,6 +1211,26 @@ export const Depo: React.FC = () => {
             </h3>
 
             <div className="flex flex-wrap items-center gap-2">
+              {selectedWarehouseProductIds.length > 0 && (
+                <div className="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={openSelectedWarehouseProductsDespatch}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  >
+                    <Truck size={14} />
+                    <span>Seçilenlerden E-İrsaliye Kes ({selectedWarehouseProductIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWarehouseProductIds([])}
+                    className="px-1.5 py-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    title="Seçimi Temizle"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={handleExportWarehouseExcel}
@@ -1168,6 +1340,27 @@ export const Depo: React.FC = () => {
           <table className="w-full text-left">
             <thead className="bg-gray-50 text-gray-600 font-medium text-sm border-b border-gray-200">
               <tr>
+                <th className="px-4 py-3.5 text-center w-10">
+                  <input
+                    type="checkbox"
+                    checked={
+                      paginatedProducts.length > 0 &&
+                      paginatedProducts.every((p) => selectedWarehouseProductIds.includes(String(p.id)))
+                    }
+                    onChange={(e) => {
+                      const pageIds = paginatedProducts.map((p) => String(p.id));
+                      if (e.target.checked) {
+                        setSelectedWarehouseProductIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+                      } else {
+                        const pageSet = new Set(pageIds);
+                        setSelectedWarehouseProductIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                      }
+                    }}
+                    disabled={paginatedProducts.length === 0}
+                    aria-label="Sayfadaki tüm ürünleri seç"
+                    className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  />
+                </th>
                 <th className="px-6 py-3.5">Ürün Kodu</th>
                 <th className="px-6 py-3.5">Barkod</th>
                 <th className="px-6 py-3.5">Ürün Adı</th>
@@ -1179,7 +1372,7 @@ export const Depo: React.FC = () => {
             <tbody className="divide-y divide-gray-100">
               {paginatedProducts.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-6 py-8 text-center text-gray-500">
+                    <td colSpan={7} className="px-6 py-8 text-center text-gray-500">
                       Seçili filtrelere uygun ürün bulunamadı.
                     </td>
                   </tr>
@@ -1187,8 +1380,24 @@ export const Depo: React.FC = () => {
                 paginatedProducts.map((product) => {
                   const stock = getProductStockInWarehouse(product, activeWarehouse);
                   const unit = product.unit || 'adet';
+                  const isProdSelected = selectedWarehouseProductIds.includes(String(product.id));
                   return (
-                    <tr key={product.id} className="hover:bg-gray-50 transition-colors">
+                    <tr key={product.id} className={`transition-colors ${isProdSelected ? 'bg-indigo-50/40' : 'hover:bg-gray-50'}`}>
+                      <td className="px-4 py-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isProdSelected}
+                          onChange={() =>
+                            setSelectedWarehouseProductIds((prev) =>
+                              prev.includes(String(product.id))
+                                ? prev.filter((id) => id !== String(product.id))
+                                : [...prev, String(product.id)]
+                            )
+                          }
+                          aria-label={`${product.name} seç`}
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="px-6 py-3.5 text-sm font-medium text-gray-500 font-mono">
                         {product.code}
                       </td>
@@ -1231,7 +1440,7 @@ export const Depo: React.FC = () => {
             {filteredProducts.length > 0 && (
               <tfoot>
                 <tr className="bg-slate-50 border-t-2 border-slate-200 text-sm font-semibold text-slate-800">
-                  <td colSpan={4} className="px-6 py-3">
+                  <td colSpan={5} className="px-6 py-3">
                     <span>
                       {hasActiveProductFilters ? 'Filtrelenen Toplam' : `${activeWarehouseLabel} Toplamı`} ({filteredSummary.uniqueCount.toLocaleString('tr-TR')} ürün çeşidi)
                     </span>
@@ -1315,8 +1524,28 @@ export const Depo: React.FC = () => {
       ) : activeTab === 'transferler' ? (
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
           <div className="p-4 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <h3 className="font-bold text-lg text-gray-800">Geçmiş Stok Transferleri</h3>
+            <h3 className="font-bold text-lg text-gray-800">Geçmiş Stok Transferleri & Depo Çıkış Fişleri</h3>
             <div className="flex flex-wrap items-center gap-2">
+              {selectedTransferIds.length > 0 && (
+                <div className="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={openBulkTransferDespatch}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  >
+                    <Truck size={14} />
+                    <span>Seçilenlere Toplu E-İrsaliye Kes ({selectedTransferIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTransferIds([])}
+                    className="px-1.5 py-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    title="Seçimi Temizle"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
                 <input
@@ -1351,24 +1580,64 @@ export const Depo: React.FC = () => {
             <table className="w-full text-left">
               <thead className="bg-gray-50 text-gray-600 font-medium text-sm border-b border-gray-200">
                 <tr>
+                  <th className="px-4 py-4 text-center w-10">
+                    <input
+                      type="checkbox"
+                      checked={
+                        filteredTransfers.length > 0 &&
+                        filteredTransfers.every((t) => selectedTransferIds.includes(String(t.id)))
+                      }
+                      onChange={(e) => {
+                        const visibleIds = filteredTransfers.map((t) => String(t.id));
+                        if (e.target.checked) {
+                          setSelectedTransferIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                        } else {
+                          const visSet = new Set(visibleIds);
+                          setSelectedTransferIds((prev) => prev.filter((id) => !visSet.has(id)));
+                        }
+                      }}
+                      disabled={filteredTransfers.length === 0}
+                      aria-label="Tüm transfer fişlerini seç"
+                      className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                    />
+                  </th>
                   <th className="px-6 py-4">Tarih</th>
                   <th className="px-6 py-4">Ürün</th>
                   <th className="px-6 py-4">Kaynak Depo</th>
                   <th className="px-6 py-4">Hedef Depo</th>
                   <th className="px-6 py-4 text-right">Miktar</th>
                   <th className="px-6 py-4">İşlemi Yapan</th>
+                  <th className="px-6 py-4 text-right">E-İrsaliye</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filteredTransfers.length === 0 ? (
                    <tr>
-                     <td colSpan={6} className="px-6 py-8 text-center text-gray-500">
+                     <td colSpan={8} className="px-6 py-8 text-center text-gray-500">
                        Kayıtlı transfer işlemi bulunmamaktadır.
                      </td>
                    </tr>
                 ) : (
-                  filteredTransfers.map(t => (
-                    <tr key={t.id} className="hover:bg-gray-50 transition-colors">
+                  filteredTransfers.map(t => {
+                    const existingTrfDespatch = findEDespatchByRef(`TRF-${t.id}`);
+                    const isTrfChecked = selectedTransferIds.includes(String(t.id));
+                    return (
+                    <tr key={t.id} className={`transition-colors ${isTrfChecked ? 'bg-indigo-50/40' : 'hover:bg-gray-50'}`}>
+                      <td className="px-4 py-4 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isTrfChecked}
+                          onChange={() =>
+                            setSelectedTransferIds((prev) =>
+                              prev.includes(String(t.id))
+                                ? prev.filter((id) => id !== String(t.id))
+                                : [...prev, String(t.id)]
+                            )
+                          }
+                          aria-label={`Transfer ${t.id} seç`}
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="px-6 py-4 text-sm text-gray-600 whitespace-nowrap tabular-nums">
                          {new Date(t.date).toLocaleString('tr-TR')}
                       </td>
@@ -1387,20 +1656,37 @@ export const Depo: React.FC = () => {
                       <td className="px-6 py-4 text-sm text-gray-500">
                          {t.personnelName}
                       </td>
+                      <td className="px-6 py-4 text-right whitespace-nowrap">
+                        {existingTrfDespatch ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <Truck size={12} />
+                            {existingTrfDespatch.id}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openTransferDespatch(t)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors"
+                          >
+                            <Truck size={13} />
+                            E-İrsaliye Kes
+                          </button>
+                        )}
+                      </td>
                     </tr>
-                  ))
+                  );})
                 )}
               </tbody>
               {filteredTransfers.length > 0 && (
                 <tfoot>
                   <tr className="bg-slate-50 border-t-2 border-slate-200 text-sm font-semibold text-slate-800">
-                    <td colSpan={4} className="px-6 py-3">
+                    <td colSpan={5} className="px-6 py-3">
                       Toplam Transfer İşlemi: {filteredTransfers.length.toLocaleString('tr-TR')} kayıt
                     </td>
                     <td className="px-6 py-3 text-right font-bold text-blue-700 tabular-nums">
                       {filteredTransferTotalQty.toLocaleString('tr-TR')} adet
                     </td>
-                    <td className="px-6 py-3" />
+                    <td colSpan={2} className="px-6 py-3" />
                   </tr>
                 </tfoot>
               )}
@@ -1516,17 +1802,58 @@ export const Depo: React.FC = () => {
 
           {smartWarehouseView === 'sevkiyat' && (
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm animate-in fade-in overflow-hidden">
-               <div className="p-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
+               <div className="p-6 border-b border-gray-100 flex flex-wrap justify-between items-center gap-3 bg-gray-50/50">
                  <div>
                    <h3 className="text-lg font-bold text-gray-800">Sevkiyat Bekleyen Siparişler</h3>
                    <p className="text-sm text-gray-500">Toplanmış ve sevkiyata hazır siparişlerin kargo/teslimat işlemlerini yönetin.</p>
                  </div>
+                 {selectedShipmentOrderIds.length > 0 && (
+                   <div className="flex flex-wrap items-center gap-2 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-xl">
+                     <span className="text-xs font-semibold text-indigo-900">
+                       {selectedShipmentOrderIds.length} sipariş seçildi
+                     </span>
+                     <button
+                       type="button"
+                       onClick={openBulkShipmentDespatch}
+                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
+                     >
+                       <Truck size={14} />
+                       Seçilenlere Toplu E-İrsaliye Kes ({selectedShipmentOrderIds.length})
+                     </button>
+                     <button
+                       type="button"
+                       onClick={() => setSelectedShipmentOrderIds([])}
+                       className="px-2 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white"
+                     >
+                       Temizle
+                     </button>
+                   </div>
+                 )}
                </div>
                
                <div className="overflow-x-auto">
                  <table className="w-full text-left text-sm text-gray-600">
                    <thead className="bg-gray-50 text-gray-700 uppercase font-semibold">
                      <tr>
+                       <th className="px-4 py-4 text-center w-10">
+                         <input
+                           type="checkbox"
+                           checked={
+                             shipmentOrders.length > 0 &&
+                             shipmentOrders.every((o) => selectedShipmentOrderIds.includes(o.id))
+                           }
+                           onChange={(e) => {
+                             if (e.target.checked) {
+                               setSelectedShipmentOrderIds(shipmentOrders.map((o) => o.id));
+                             } else {
+                               setSelectedShipmentOrderIds([]);
+                             }
+                           }}
+                           disabled={shipmentOrders.length === 0}
+                           aria-label="Tüm sevkiyat siparişlerini seç"
+                           className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                         />
+                       </th>
                        <th className="px-6 py-4">Sipariş No</th>
                        <th className="px-6 py-4">Müşteri</th>
                        <th className="px-6 py-4">Tarih</th>
@@ -1535,8 +1862,26 @@ export const Depo: React.FC = () => {
                      </tr>
                    </thead>
                    <tbody className="divide-y divide-gray-100">
-                     {(store.orders || []).filter(o => o.status === OrderStatus.PREPARED || o.status === OrderStatus.SHIPPED).map(order => (
-                       <tr key={order.id} className="hover:bg-gray-50 transition-colors">
+                     {shipmentOrders.map(order => {
+                       const existingOrdDespatch = findEDespatchByRef(order.id);
+                       const isShipChecked = selectedShipmentOrderIds.includes(order.id);
+                       return (
+                       <tr key={order.id} className={`transition-colors ${isShipChecked ? 'bg-indigo-50/40' : 'hover:bg-gray-50'}`}>
+                         <td className="px-4 py-4 text-center">
+                           <input
+                             type="checkbox"
+                             checked={isShipChecked}
+                             onChange={() =>
+                               setSelectedShipmentOrderIds((prev) =>
+                                 prev.includes(order.id)
+                                   ? prev.filter((id) => id !== order.id)
+                                   : [...prev, order.id]
+                               )
+                             }
+                             aria-label={`Sipariş ${order.id} seç`}
+                             className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                           />
+                         </td>
                          <td className="px-6 py-4 font-medium text-gray-900">{order.id}</td>
                          <td className="px-6 py-4">{order.customerName}</td>
                          <td className="px-6 py-4">{new Date(order.date).toLocaleString('tr-TR')}</td>
@@ -1546,29 +1891,45 @@ export const Depo: React.FC = () => {
                            </span>
                          </td>
                          <td className="px-6 py-4 text-right">
-                           {order.status === OrderStatus.PREPARED && (
-                             <button
-                               onClick={() => {
-                                 setSelectedOrderToShip(order);
-                                 setIsShippingModalOpen(true);
-                               }}
-                               className="px-3 py-1.5 text-sm bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg transition-colors font-medium flex items-center justify-end gap-2 ml-auto"
-                             >
-                               <Truck size={16} /> Kargola
-                             </button>
-                           )}
-                           {order.status === OrderStatus.SHIPPED && order.cargoTrackingNumber && (
-                             <div className="text-xs text-blue-600 font-medium">
-                               <span className="block">{order.cargoProvider}</span>
-                               <span className="block">Takip No: {order.cargoTrackingNumber}</span>
-                             </div>
-                           )}
+                           <div className="inline-flex items-center justify-end gap-2 flex-wrap">
+                             {existingOrdDespatch ? (
+                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                 <Truck size={12} />
+                                 İrsaliye: {existingOrdDespatch.id}
+                               </span>
+                             ) : (
+                               <button
+                                 type="button"
+                                 onClick={() => openShipmentOrderDespatch(order)}
+                                 className="px-3 py-1.5 text-xs bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors font-semibold inline-flex items-center gap-1.5"
+                               >
+                                 <Truck size={14} /> E-İrsaliye Kes
+                               </button>
+                             )}
+                             {order.status === OrderStatus.PREPARED && (
+                               <button
+                                 onClick={() => {
+                                   setSelectedOrderToShip(order);
+                                   setIsShippingModalOpen(true);
+                                 }}
+                                 className="px-3 py-1.5 text-sm bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg transition-colors font-medium inline-flex items-center gap-1.5"
+                               >
+                                 <Truck size={16} /> Kargola
+                               </button>
+                             )}
+                             {order.status === OrderStatus.SHIPPED && order.cargoTrackingNumber && (
+                               <div className="text-xs text-blue-600 font-medium text-right">
+                                 <span className="block">{order.cargoProvider}</span>
+                                 <span className="block">Takip No: {order.cargoTrackingNumber}</span>
+                               </div>
+                             )}
+                           </div>
                          </td>
                        </tr>
-                     ))}
-                     {(store.orders || []).filter(o => o.status === OrderStatus.PREPARED || o.status === OrderStatus.SHIPPED).length === 0 && (
+                     );})}
+                     {shipmentOrders.length === 0 && (
                        <tr>
-                         <td colSpan={5} className="px-6 py-12 text-center text-gray-500">
+                         <td colSpan={6} className="px-6 py-12 text-center text-gray-500">
                            Sevkiyat bekleyen sipariş bulunmuyor.
                          </td>
                        </tr>
@@ -2156,6 +2517,27 @@ export const Depo: React.FC = () => {
           </div>
         </div>
       )}
+
+      <QuickEDespatchModal
+        isOpen={Boolean(despatchModalPrefill)}
+        onClose={() => setDespatchModalPrefill(null)}
+        prefill={despatchModalPrefill}
+        onSuccess={() => setSelectedWarehouseProductIds([])}
+      />
+
+      <BulkEDespatchModal
+        isOpen={Boolean(bulkDespatchState)}
+        onClose={() => setBulkDespatchState(null)}
+        title={bulkDespatchState?.title}
+        prefills={bulkDespatchState?.prefills || []}
+        onCompleted={() => {
+          if (bulkDespatchState?.source === 'transfers') {
+            setSelectedTransferIds([]);
+          } else if (bulkDespatchState?.source === 'shipments') {
+            setSelectedShipmentOrderIds([]);
+          }
+        }}
+      />
     </div>
   );
 };

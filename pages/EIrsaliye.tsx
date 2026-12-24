@@ -205,6 +205,11 @@ export const EIrsaliye: React.FC = () => {
 
   const [formDespatchType, setFormDespatchType] = useState<'SEVK' | 'MATBUDAN'>('SEVK');
   const [formPrefix, setFormPrefix] = useState(settings?.prefix_eirsaliye || 'IRS');
+  const [despatchPrefixOptions, setDespatchPrefixOptions] = useState<
+    Array<{ prefix: string; rawKey?: string; active?: boolean; lastDespatchId?: string; nextSequence?: string }>
+  >([]);
+  const [isFetchingPrefixes, setIsFetchingPrefixes] = useState(false);
+  const [prefixHint, setPrefixHint] = useState<string | null>(null);
   const [formDate, setFormDate] = useState(todayISO());
   const [formIssueTime, setFormIssueTime] = useState(nowTimeHHMMSS());
   const [formActualDate, setFormActualDate] = useState(todayISO());
@@ -280,6 +285,61 @@ export const EIrsaliye: React.FC = () => {
     password: settings?.efatura_password || '',
     apiKey: settings?.efatura_apikey || '',
   });
+
+  const fetchLiveDespatchPrefixes = async (silent = true) => {
+    if (!hasCredentials) return;
+    setIsFetchingPrefixes(true);
+    try {
+      const res = await fetch('/api/kolayentegrasyon/despatch/prefixes', {
+        method: 'POST',
+        headers: getTenantHeaders(),
+        body: JSON.stringify({
+          ...credsPayload(),
+          autoSave: true,
+          overwrite: false,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.despatchPrefixes) && data.despatchPrefixes.length > 0) {
+        const list = data.despatchPrefixes as Array<{
+          prefix: string;
+          rawKey?: string;
+          active?: boolean;
+          lastDespatchId?: string;
+          nextSequence?: string;
+        }>;
+        setDespatchPrefixOptions(list);
+        const preferred =
+          data.defaultDespatchPrefix ||
+          data.savedDespatchPrefix ||
+          list.find((p) => p.active !== false)?.prefix ||
+          list[0].prefix;
+        if (preferred) {
+          setFormPrefix(preferred);
+          if (preferred !== settings?.prefix_eirsaliye) {
+            store.setSettings((prev) => ({ ...prev, prefix_eirsaliye: preferred }));
+          }
+          const matched = list.find((p) => p.prefix === preferred);
+          setPrefixHint(
+            matched?.lastDespatchId
+              ? `Son: ${matched.lastDespatchId}`
+              : matched?.nextSequence
+                ? `Sıra: ${matched.nextSequence}`
+                : 'Webservisten çekildi'
+          );
+        }
+        if (!silent) {
+          toast.success(`Webservisten ${list.length} irsaliye serisi çekildi (Aktif: ${preferred})`);
+        }
+      } else if (!silent) {
+        toast.error(data.error || 'Webservisten irsaliye serisi alınamadı.');
+      }
+    } catch (err: any) {
+      if (!silent) toast.error(err?.message || 'Seri sorgulanamadı.');
+    } finally {
+      setIsFetchingPrefixes(false);
+    }
+  };
 
   // Partitioned lists
   const draftDespatches = useMemo(
@@ -694,7 +754,11 @@ export const EIrsaliye: React.FC = () => {
     setFormNotes('');
     setFormItems([{ productName: '', code: '', quantity: 1, unit: 'Adet', unitPrice: 0, note: '' }]);
     setValidationFeedback(null);
+    setPrefixHint(null);
     setIsFormOpen(true);
+    if (hasCredentials) {
+      void fetchLiveDespatchPrefixes(true);
+    }
   };
 
   const openEditModal = (d: EDespatch) => {
@@ -740,7 +804,11 @@ export const EIrsaliye: React.FC = () => {
         : [{ productName: '', code: '', quantity: 1, unit: 'Adet', unitPrice: 0, note: '' }]
     );
     setValidationFeedback(null);
+    setPrefixHint(null);
     setIsFormOpen(true);
+    if (hasCredentials) {
+      void fetchLiveDespatchPrefixes(true);
+    }
   };
 
   const handleSelectCustomer = (customerId: string) => {
@@ -1926,16 +1994,61 @@ export const EIrsaliye: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Seri Ön Eki</label>
-                  <input
-                    type="text"
-                    value={formPrefix}
-                    onChange={(e) =>
-                      setFormPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3))
-                    }
-                    className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg font-mono uppercase"
-                    placeholder="IRS"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-slate-700">Seri Ön Eki</label>
+                    {hasCredentials && (
+                      <button
+                        type="button"
+                        onClick={() => void fetchLiveDespatchPrefixes(false)}
+                        disabled={isFetchingPrefixes}
+                        title="Webservisten güncel irsaliye serilerini çek"
+                        className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-0.5 disabled:opacity-50"
+                      >
+                        <RefreshCw size={10} className={isFetchingPrefixes ? 'animate-spin' : ''} />
+                        Çek
+                      </button>
+                    )}
+                  </div>
+                  {despatchPrefixOptions.length > 0 ? (
+                    <select
+                      value={formPrefix}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setFormPrefix(nextVal);
+                        const matched = despatchPrefixOptions.find((p) => p.prefix === nextVal);
+                        setPrefixHint(
+                          matched?.lastDespatchId
+                            ? `Son: ${matched.lastDespatchId}`
+                            : matched?.nextSequence
+                              ? `Sıra: ${matched.nextSequence}`
+                              : 'Webservisten çekildi'
+                        );
+                      }}
+                      className="w-full px-2 py-2 text-xs border border-slate-200 rounded-lg font-mono uppercase bg-white"
+                    >
+                      {despatchPrefixOptions.map((opt) => (
+                        <option key={opt.prefix} value={opt.prefix}>
+                          {opt.prefix}
+                          {opt.lastDespatchId ? ` (${opt.lastDespatchId.slice(-6)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={formPrefix}
+                      onChange={(e) =>
+                        setFormPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3))
+                      }
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg font-mono uppercase"
+                      placeholder="IRS"
+                    />
+                  )}
+                  {prefixHint && (
+                    <p className="text-[10px] text-emerald-700 mt-0.5 truncate" title={prefixHint}>
+                      {prefixHint}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Düzenleme Tarihi</label>
@@ -2146,7 +2259,7 @@ export const EIrsaliye: React.FC = () => {
                 )}
 
                 {/* Teslimat Adresi */}
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
                       <MapPin size={12} /> Teslimat Adresi
@@ -2177,6 +2290,16 @@ export const EIrsaliye: React.FC = () => {
                       onChange={(e) => setFormDeliveryCity(e.target.value)}
                       className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
                       placeholder="İstanbul"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Posta Kodu</label>
+                    <input
+                      type="text"
+                      value={formDeliveryPostal}
+                      onChange={(e) => setFormDeliveryPostal(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg font-mono"
+                      placeholder="Otomatik (5 hane)"
                     />
                   </div>
                 </div>

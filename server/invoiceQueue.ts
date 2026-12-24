@@ -11,6 +11,7 @@ import {
   sendDocumentToKolay,
   KolayCredentials,
 } from "./kolayEntegrasyon.js";
+import { getTcmbRateForCurrency, normalizeCurrencyCode } from "./tcmbRates.js";
 
 export type QueueJobStatus = "pending" | "processing" | "retry_wait" | "completed" | "failed" | "cancelled";
 
@@ -658,7 +659,24 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
     const rawDate = invoice.date ? new Date(invoice.date) : new Date();
     const issueDate = !isNaN(rawDate.getTime()) ? rawDate.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
 
+    const resolvedCurrency = normalizeCurrencyCode(invoice.currency);
+    let resolvedExchangeRate = resolvedCurrency === "TRY" ? 1 : Number(invoice.exchangeRate) || 0;
+    if (resolvedCurrency !== "TRY" && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
+      const tcmb = await getTcmbRateForCurrency(resolvedCurrency, issueDate);
+      if (tcmb.success && tcmb.rate > 0) {
+        resolvedExchangeRate = tcmb.rate;
+      } else if (!(resolvedExchangeRate > 0)) {
+        resolvedExchangeRate = 1;
+      }
+    }
+
     if (!xmlContent.includes("<Invoice")) {
+      const fallbackZeroTax =
+        invoice.taxTotal !== undefined &&
+        invoice.taxTotal !== null &&
+        Number.isFinite(Number(invoice.taxTotal)) &&
+        Number(invoice.taxTotal) === 0;
+
       const normalizedLines =
         items.length > 0
           ? items.map((it: any) => ({
@@ -667,7 +685,7 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
               quantity: Number(it.quantity) || 1,
               unit: String(it.unit || "Adet"),
               unitPrice: Number(it.price ?? it.unitPrice ?? 0),
-              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : 20,
+              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : (fallbackZeroTax ? 0 : 20),
               discountRate: Number(it.discount) || 0,
               exceptionCode: it.exceptionCode || invoice.exceptionCode,
             }))
@@ -677,7 +695,7 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
                 quantity: 1,
                 unit: "Adet",
                 unitPrice: Number(invoice.total || invoice.amount || 0),
-                taxRate: 20,
+                taxRate: fallbackZeroTax ? 0 : 20,
                 exceptionCode: invoice.exceptionCode,
               },
             ];
@@ -688,8 +706,8 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
         issueDate,
         profileId: isEArchive ? "EARSIVFATURA" : (invoice.scenario || "TEMELFATURA"),
         invoiceTypeCode: invoice.invoiceType || (invoice.exceptionCode ? "ISTISNA" : "SATIS"),
-        currency: invoice.currency || "TRY",
-        exchangeRate: Number(invoice.exchangeRate) || 1,
+        currency: resolvedCurrency,
+        exchangeRate: resolvedExchangeRate,
         notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
         orderId: invoice.orderId,
         ...extractUblTypeFieldsFromInvoice(invoice),
