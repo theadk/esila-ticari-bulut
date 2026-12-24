@@ -160,6 +160,12 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
   const [queriedTaxNumber, setQueriedTaxNumber] = useState('');
   const [queryError, setQueryError] = useState<string | null>(null);
   const [destinationUrn, setDestinationUrn] = useState('');
+  const [sourceUrn, setSourceUrn] = useState('');
+  const [ownGbAliases, setOwnGbAliases] = useState<string[]>([]);
+  const [isFetchingOwnGb, setIsFetchingOwnGb] = useState(false);
+  const [selectedPrefix, setSelectedPrefix] = useState('');
+  const [efaturaPrefixes, setEfaturaPrefixes] = useState<Array<{ prefix: string; active: boolean; lastInvoiceId?: string }>>([]);
+  const [earsivPrefixes, setEarsivPrefixes] = useState<Array<{ prefix: string; active: boolean; lastInvoiceId?: string }>>([]);
 
   // Invoice header details
   const [channel, setChannel] = useState<'E-Fatura' | 'E-Arşiv'>('E-Arşiv');
@@ -249,6 +255,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
       setChannel(isEFat ? 'E-Fatura' : 'E-Arşiv');
       setScenario(normalizeGibScenario(editingInvoice.scenario, !isEFat));
       setDestinationUrn(String(editingInvoice.destinationUrn || ''));
+      setSourceUrn(String((editingInvoice as any).sourceUrn || settings.efatura_gb_alias || ''));
       setInvoiceType(normalizeInvoiceType(editingInvoice.invoiceType));
       setExceptionCode(String(editingInvoice.exceptionCode || '351'));
       setReturnInvoiceNumber(String(editingInvoice.returnInvoiceNumber || ''));
@@ -459,6 +466,79 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
     }
   };
 
+  const fetchOwnSenderAliases = async (silent = true) => {
+    if (!hasIntegrationCreds) return;
+    setIsFetchingOwnGb(true);
+    try {
+      const credsBody = {
+        username: settings.efatura_username || '',
+        password: settings.efatura_password || '',
+        apiKey: settings.efatura_apikey || '',
+      };
+      const [aliasRes, prefixRes] = await Promise.all([
+        apiFetch('/api/kolayentegrasyon/aliases', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...credsBody, autoSave: true, overwrite: false }),
+        }),
+        apiFetch('/api/kolayentegrasyon/prefixes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...credsBody, autoSave: true, overwrite: false }),
+        }),
+      ]);
+      const [data, pData] = await Promise.all([aliasRes.json(), prefixRes.json()]);
+      if (data?.success) {
+        const gbList: string[] = Array.isArray(data.gbAliases) ? data.gbAliases : [];
+        setOwnGbAliases(gbList);
+        const preferred = data.defaultGbAlias || data.savedGbAlias || gbList[0] || '';
+        if (preferred) {
+          setSourceUrn((prev) => prev.trim() || preferred);
+        }
+      }
+      if (pData?.success) {
+        const efList = Array.isArray(pData.efaturaPrefixes) ? pData.efaturaPrefixes : [];
+        const eaList = Array.isArray(pData.earsivPrefixes) ? pData.earsivPrefixes : [];
+        setEfaturaPrefixes(efList);
+        setEarsivPrefixes(eaList);
+      }
+      if (!silent) {
+        if (data?.success || pData?.success) {
+          toast.success('GB etiketi ve fatura serileri web servisten çekildi.');
+        } else {
+          toast.error(data?.error || pData?.error || 'Web servis bilgileri çekilemedi.');
+        }
+      }
+    } catch (err: any) {
+      if (!silent) toast.error('Web servis sorgulama hatası: ' + (err?.message || ''));
+    } finally {
+      setIsFetchingOwnGb(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const initGb = String((editingInvoice as any)?.sourceUrn || settings.efatura_gb_alias || '').trim();
+    setSourceUrn(initGb);
+    if (hasIntegrationCreds) {
+      void fetchOwnSenderAliases(true);
+    }
+  }, [isOpen, hasIntegrationCreds, settings.efatura_gb_alias]);
+
+  // Keep selectedPrefix aligned with channel & webservice prefixes
+  useEffect(() => {
+    if (!isOpen) return;
+    const list = channel === 'E-Fatura' ? efaturaPrefixes : earsivPrefixes;
+    const fallback = channel === 'E-Fatura'
+      ? String(settings.prefix_efatura || 'ESL').trim().toUpperCase().slice(0, 3)
+      : String(settings.prefix_earsiv || 'EAR').trim().toUpperCase().slice(0, 3);
+    const activeFromWs = list.find((p) => p.active)?.prefix || list[0]?.prefix || '';
+    setSelectedPrefix((prev) => {
+      if (prev && list.some((p) => p.prefix === prev)) return prev;
+      return activeFromWs || fallback;
+    });
+  }, [isOpen, channel, efaturaPrefixes, earsivPrefixes, settings.prefix_efatura, settings.prefix_earsiv]);
+
   // Query GİB taxpayer status via backend KolayEntegrasyon endpoint
   const runTaxpayerQuery = async (vknOverride?: string): Promise<TaxpayerLookupResult | null> => {
     const targetVkn = String(vknOverride ?? taxNumber).replace(/\D/g, '');
@@ -483,7 +563,12 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
       const res = await apiFetch('/api/kolayentegrasyon/check-taxpayer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ vkn: targetVkn }),
+        body: JSON.stringify({
+          vkn: targetVkn,
+          username: settings.efatura_username || '',
+          password: settings.efatura_password || '',
+          apiKey: settings.efatura_apikey || '',
+        }),
       });
       const data: TaxpayerLookupResult = await res.json();
 
@@ -974,6 +1059,8 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         investmentIncentiveCode: invoiceType === 'YATIRIMTESVIK' ? investmentIncentiveCode : '',
         investmentIncentiveNo: invoiceType === 'YATIRIMTESVIK' ? investmentIncentiveNo.trim() : '',
         investmentIncentiveDate: invoiceType === 'YATIRIMTESVIK' ? investmentIncentiveDate.trim() : '',
+        documentNoPrefix: selectedPrefix.trim().toUpperCase().slice(0, 3) || (isEArchive ? (settings.prefix_earsiv || 'EAR') : (settings.prefix_efatura || 'ESL')),
+        sourceUrn: isEArchive ? '' : (sourceUrn.trim() || settings.efatura_gb_alias || ''),
         destinationUrn: isEArchive ? '' : resolvedUrn,
         date: invoiceDate,
         note: notes.trim(),
@@ -1015,6 +1102,9 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
           channel: resolvedChannel,
           autoDetectChannel: false,
           saveAsDraft: false,
+          username: settings.efatura_username || '',
+          password: settings.efatura_password || '',
+          apiKey: settings.efatura_apikey || '',
         }),
       });
       const data = await sendRes.json();
@@ -1034,6 +1124,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : resolvedScenario,
         status: 'Gönderildi' as const,
         xmlContent: data.xmlContent || '',
+        sourceUrn: data.sourceUrn || sourceUrn || '',
         destinationUrn: data.destinationUrn || resolvedUrn || '',
         gibStatusCode: data.code || '0',
         gibStatusExplanation: data.explanation || 'Esila Efatura servisine iletildi.',
@@ -1213,9 +1304,99 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
               </div>
             </div>
 
-            {/* PK Alias & Scenario Picker when E-Fatura */}
+            {/* Webservice Series Prefix selector (both E-Fatura & E-Arşiv) */}
+            {hasIntegrationCreds && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                <div className="flex items-center gap-2 text-xs text-slate-700">
+                  <span className="font-semibold">
+                    {channel === 'E-Fatura' ? 'E-Fatura Seri Öneki:' : 'E-Arşiv Seri Öneki:'}
+                  </span>
+                  {(channel === 'E-Fatura' ? efaturaPrefixes : earsivPrefixes).length > 0 ? (
+                    <select
+                      value={selectedPrefix}
+                      onChange={(e) => setSelectedPrefix(e.target.value)}
+                      className="h-8 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-emerald-600"
+                    >
+                      {selectedPrefix && !(channel === 'E-Fatura' ? efaturaPrefixes : earsivPrefixes).some((p) => p.prefix === selectedPrefix) && (
+                        <option value={selectedPrefix}>{selectedPrefix}</option>
+                      )}
+                      {(channel === 'E-Fatura' ? efaturaPrefixes : earsivPrefixes).map((p) => (
+                        <option key={p.prefix} value={p.prefix}>
+                          {p.prefix}{p.active ? '' : ' (Pasif)'}{p.lastInvoiceId ? ` • Son: ${p.lastInvoiceId}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      maxLength={3}
+                      value={selectedPrefix}
+                      onChange={(e) => setSelectedPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3))}
+                      className="w-20 h-8 px-2.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-emerald-600"
+                      placeholder={channel === 'E-Fatura' ? 'ESL' : 'EAR'}
+                    />
+                  )}
+                  <span className="text-[11px] text-slate-500 font-mono">
+                    → {(selectedPrefix || (channel === 'E-Fatura' ? 'ESL' : 'EAR')).slice(0, 3)}{(invoiceDate || todayIso).slice(0, 4)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchOwnSenderAliases(false)}
+                  disabled={isFetchingOwnGb}
+                  className="text-xs text-emerald-700 hover:text-emerald-900 font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={isFetchingOwnGb ? 'animate-spin' : ''} />
+                  {isFetchingOwnGb ? 'Seriler Çekiliyor...' : 'Web Servisten Serileri Yenile'}
+                </button>
+              </div>
+            )}
+
+            {/* GB & PK Alias + Scenario Picker when E-Fatura */}
             {channel === 'E-Fatura' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-lg bg-emerald-50/50 border border-emerald-200/70">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3.5 rounded-lg bg-emerald-50/50 border border-emerald-200/70">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Gönderici Birim (GB Etiketi)
+                    </label>
+                    {hasIntegrationCreds && (
+                      <button
+                        type="button"
+                        onClick={() => void fetchOwnSenderAliases(false)}
+                        disabled={isFetchingOwnGb}
+                        className="text-[11px] text-emerald-700 hover:text-emerald-900 font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RefreshCw size={11} className={isFetchingOwnGb ? 'animate-spin' : ''} />
+                        {isFetchingOwnGb ? 'Çekiliyor' : 'Çek'}
+                      </button>
+                    )}
+                  </div>
+                  {ownGbAliases.length > 1 ? (
+                    <select
+                      value={sourceUrn}
+                      onChange={(e) => setSourceUrn(e.target.value)}
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    >
+                      {!ownGbAliases.includes(sourceUrn) && sourceUrn && (
+                        <option value={sourceUrn}>{sourceUrn}</option>
+                      )}
+                      {ownGbAliases.map((gb) => (
+                        <option key={gb} value={gb}>
+                          {gb}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={sourceUrn}
+                      onChange={(e) => setSourceUrn(e.target.value)}
+                      placeholder="Web servisten otomatik çekilir..."
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-emerald-600"
+                    />
+                  )}
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Alıcı Posta Kutusu (PK Etiketi)

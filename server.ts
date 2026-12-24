@@ -69,6 +69,8 @@ import { generateRegistrationContractAttachments } from "./server/contractPdfs.j
 import {
   buildUblTrInvoiceXml,
   extractUblTypeFieldsFromInvoice,
+  fetchOwnAliasesFromKolay,
+  fetchPrefixesFromKolay,
   testKolayConnection,
   checkTaxpayerOnKolay,
   sendDocumentToKolay,
@@ -79,6 +81,20 @@ import {
   generateUuidV4,
   type KolayCredentials,
 } from "./server/kolayEntegrasyon.js";
+import {
+  GIB_VIRTUAL_DESPATCH_PK,
+  buildUblTrDespatchXml,
+  buildUblTrReceiptAdviceXml,
+  checkDespatchTaxpayerOnKolay,
+  fetchOwnDespatchAliasesFromKolay,
+  fetchDespatchPrefixesFromKolay,
+  controlDespatchXmlOnKolay,
+  sendDespatchToKolay,
+  queryDespatchStatusFromKolay,
+  queryDespatchesByDateRange,
+  sendDespatchAppResponseOnKolay,
+  sendReceiptAdviceXmlOnKolay,
+} from "./server/kolayDespatch.js";
 import {
   listQueueJobs,
   enqueueInvoices,
@@ -1262,33 +1278,286 @@ async function startServer() {
     creds: KolayCredentials;
   }> {
     const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
-    let settings: Record<string, any> = {};
+    let dbSettings: Record<string, any> = {};
+    let fbSettings: Record<string, any> = {};
+
+    try {
+      const fbRows = getFallbackTable("settings", vkn);
+      if (Array.isArray(fbRows) && fbRows.length > 0) {
+        fbSettings =
+          fbRows.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+          fbRows[fbRows.length - 1] ||
+          {};
+      }
+    } catch {
+      fbSettings = {};
+    }
 
     try {
       const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
       if (isMySQL) {
         const pool = getPool();
-        const [rows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ? LIMIT 1", [vkn]);
-        if (Array.isArray(rows) && rows.length > 0) settings = rows[0];
-      } else {
-        const rows = getFallbackTable("settings", vkn);
-        if (Array.isArray(rows) && rows.length > 0) settings = rows[0];
+        const [rows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ?", [vkn]);
+        if (Array.isArray(rows) && rows.length > 0) {
+          dbSettings =
+            rows.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+            rows[rows.length - 1] ||
+            {};
+        }
       }
     } catch {
-      const rows = getFallbackTable("settings", vkn);
-      if (Array.isArray(rows) && rows.length > 0) settings = rows[0];
+      // fall through to fallback settings
+    }
+
+    // Merge fallback + MySQL so non-empty credentials/settings in either store are preserved
+    const settings: Record<string, any> = { ...fbSettings };
+    for (const [k, val] of Object.entries(dbSettings)) {
+      if (val !== null && val !== undefined && String(val).trim() !== "") {
+        settings[k] = val;
+      } else if (!(k in settings)) {
+        settings[k] = val;
+      }
     }
 
     const body = req.body || {};
-    const username = String(body.username || settings.efatura_username || "").trim();
-    const password = String(body.password || settings.efatura_password || "").trim();
-    const apiKey = String(body.apiKey || settings.efatura_apikey || "").trim();
+    const bodySettings = body.settings && typeof body.settings === "object" ? body.settings : {};
+    const username = String(
+      body.username ||
+        body.efatura_username ||
+        bodySettings.efatura_username ||
+        settings.efatura_username ||
+        fbSettings.efatura_username ||
+        ""
+    ).trim();
+    const password = String(
+      body.password ||
+        body.efatura_password ||
+        bodySettings.efatura_password ||
+        settings.efatura_password ||
+        fbSettings.efatura_password ||
+        ""
+    ).trim();
+    const apiKey = String(
+      body.apiKey ||
+        body.efatura_apikey ||
+        bodySettings.efatura_apikey ||
+        settings.efatura_apikey ||
+        fbSettings.efatura_apikey ||
+        ""
+    ).trim();
 
     return {
       vkn,
       settings,
       creds: { username, password, apiKey },
     };
+  }
+
+  async function persistTenantKolayCredentials(
+    vkn: string,
+    currentSettings: Record<string, any>,
+    creds: KolayCredentials
+  ): Promise<void> {
+    const username = String(creds?.username || "").trim();
+    const password = String(creds?.password || "").trim();
+    const apiKey = String(creds?.apiKey || "").trim();
+    if (!username || !password) return;
+
+    const existingUser = String(currentSettings?.efatura_username || "").trim();
+    const existingPass = String(currentSettings?.efatura_password || "").trim();
+    const existingKey = String(currentSettings?.efatura_apikey || "").trim();
+
+    const updates: Record<string, string> = {};
+    if (username !== existingUser) updates.efatura_username = username;
+    if (password !== existingPass) updates.efatura_password = password;
+    if (apiKey && apiKey !== existingKey) updates.efatura_apikey = apiKey;
+
+    // Also ensure fallbackDb has them even if MySQL already matched
+    let fbMissing = false;
+    try {
+      const fbRows = getFallbackTable("settings", vkn);
+      const fbRow =
+        fbRows.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+        fbRows[0];
+      if (
+        !fbRow ||
+        String(fbRow.efatura_username || "").trim() !== username ||
+        String(fbRow.efatura_password || "").trim() !== password ||
+        (apiKey && String(fbRow.efatura_apikey || "").trim() !== apiKey)
+      ) {
+        fbMissing = true;
+      }
+    } catch {
+      fbMissing = true;
+    }
+
+    if (Object.keys(updates).length === 0 && !fbMissing) return;
+
+    if (Object.keys(updates).length > 0) {
+      try {
+        const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+        if (isMySQL) {
+          const pool = getPool();
+          const setParts = Object.keys(updates).map((k) => `\`${k}\` = ?`);
+          const vals = [...Object.values(updates), vkn];
+          const [res]: any = await pool.query(`UPDATE settings SET ${setParts.join(", ")} WHERE vkn = ?`, vals);
+          if (!res || res.affectedRows === 0) {
+            const cols = Object.keys(updates).map((k) => `\`${k}\``).join(", ");
+            const placeholders = Object.keys(updates).map(() => "?").join(", ");
+            await pool.query(
+              `INSERT INTO settings (id, vkn, ${cols}) VALUES (1, ?, ${placeholders}) ON DUPLICATE KEY UPDATE ${setParts.join(", ")}`,
+              [vkn, ...Object.values(updates), ...Object.values(updates)]
+            );
+          }
+        }
+      } catch (err: any) {
+        console.warn("persistTenantKolayCredentials MySQL update skipped:", err?.code || "error");
+      }
+    }
+
+    try {
+      const fbRows = getFallbackTable("settings", vkn);
+      const fbRow =
+        fbRows.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+        fbRows[0];
+      const fbPatch: Record<string, any> = {
+        ...(fbRow || {}),
+        efatura_username: username,
+        efatura_password: password,
+        ...(apiKey ? { efatura_apikey: apiKey } : {}),
+        vkn,
+      };
+      updateFallbackRow("settings", String(fbRow?.id || 1), vkn, fbPatch);
+    } catch {
+      // ignore fallback update error
+    }
+  }
+
+  async function persistTenantKolayAliases(
+    vkn: string,
+    currentSettings: Record<string, any>,
+    gbAlias?: string,
+    pkAlias?: string,
+    overwrite = false
+  ): Promise<{ savedGbAlias: string; savedPkAlias: string }> {
+    const existingGb = String(currentSettings?.efatura_gb_alias || "").trim();
+    const existingPk = String(currentSettings?.efatura_pk_alias || "").trim();
+    const nextGb = overwrite ? (String(gbAlias || "").trim() || existingGb) : (existingGb || String(gbAlias || "").trim());
+    const nextPk = overwrite ? (String(pkAlias || "").trim() || existingPk) : (existingPk || String(pkAlias || "").trim());
+
+    const updates: Record<string, string> = {};
+    if (nextGb && nextGb !== existingGb) updates.efatura_gb_alias = nextGb;
+    if (nextPk && nextPk !== existingPk) updates.efatura_pk_alias = nextPk;
+
+    if (Object.keys(updates).length === 0) {
+      return { savedGbAlias: existingGb, savedPkAlias: existingPk };
+    }
+
+    try {
+      const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      if (isMySQL) {
+        const pool = getPool();
+        const setParts = Object.keys(updates).map((k) => `\`${k}\` = ?`);
+        const vals = [...Object.values(updates), vkn];
+        await pool.query(`UPDATE settings SET ${setParts.join(", ")} WHERE vkn = ?`, vals);
+      }
+    } catch (err: any) {
+      console.warn("persistTenantKolayAliases MySQL update skipped:", err?.message || err);
+    }
+
+    try {
+      const fbRows = getFallbackTable("settings", vkn);
+      const fbRow = fbRows[0];
+      updateFallbackRow("settings", String(fbRow?.id || 1), vkn, { ...(fbRow || {}), ...updates, vkn });
+    } catch {
+      // ignore fallback update error
+    }
+
+    return { savedGbAlias: nextGb, savedPkAlias: nextPk };
+  }
+
+  async function persistTenantKolayPrefixes(
+    vkn: string,
+    currentSettings: Record<string, any>,
+    efaturaPrefix?: string,
+    earsivPrefix?: string,
+    efaturaNextSeq?: number,
+    earsivNextSeq?: number,
+    overwrite = false
+  ): Promise<{ savedEfaturaPrefix: string; savedEarsivPrefix: string }> {
+    const existingEf = String(currentSettings?.prefix_efatura || "").trim().toUpperCase();
+    const existingEa = String(currentSettings?.prefix_earsiv || "").trim().toUpperCase();
+    const cleanEf = String(efaturaPrefix || "").trim().toUpperCase().slice(0, 3);
+    const cleanEa = String(earsivPrefix || "").trim().toUpperCase().slice(0, 3);
+
+    const isPlaceholderEf = !existingEf || existingEf === "ESL" || existingEf === "FAT";
+    const isPlaceholderEa = !existingEa || existingEa === "EAR" || existingEa === "ARS";
+
+    const nextEf = overwrite
+      ? (cleanEf || existingEf)
+      : (isPlaceholderEf && cleanEf ? cleanEf : existingEf || cleanEf);
+    const nextEa = overwrite
+      ? (cleanEa || existingEa)
+      : (isPlaceholderEa && cleanEa ? cleanEa : existingEa || cleanEa);
+
+    const updates: Record<string, any> = {};
+    if (nextEf && nextEf !== existingEf) updates.prefix_efatura = nextEf;
+    if (nextEa && nextEa !== existingEa) updates.prefix_earsiv = nextEa;
+    if (Number.isFinite(efaturaNextSeq) && Number(efaturaNextSeq) > 0) {
+      updates.next_efatura_id = Number(efaturaNextSeq);
+    }
+    if (Number.isFinite(earsivNextSeq) && Number(earsivNextSeq) > 0) {
+      updates.next_earsiv_id = Number(earsivNextSeq);
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return { savedEfaturaPrefix: existingEf, savedEarsivPrefix: existingEa };
+    }
+
+    try {
+      const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+      if (isMySQL) {
+        const pool = getPool();
+        // Update prefix columns safely (next_* columns may or may not exist in older schemas)
+        const prefixOnly: Record<string, any> = {};
+        if (updates.prefix_efatura) prefixOnly.prefix_efatura = updates.prefix_efatura;
+        if (updates.prefix_earsiv) prefixOnly.prefix_earsiv = updates.prefix_earsiv;
+        if (Object.keys(prefixOnly).length > 0) {
+          const setParts = Object.keys(prefixOnly).map((k) => `\`${k}\` = ?`);
+          await pool.query(`UPDATE settings SET ${setParts.join(", ")} WHERE vkn = ?`, [
+            ...Object.values(prefixOnly),
+            vkn,
+          ]);
+        }
+        if (updates.next_efatura_id || updates.next_earsiv_id) {
+          const seqParts: string[] = [];
+          const seqVals: any[] = [];
+          if (updates.next_efatura_id) {
+            seqParts.push("`next_efatura_id` = ?");
+            seqVals.push(updates.next_efatura_id);
+          }
+          if (updates.next_earsiv_id) {
+            seqParts.push("`next_earsiv_id` = ?");
+            seqVals.push(updates.next_earsiv_id);
+          }
+          await pool
+            .query(`UPDATE settings SET ${seqParts.join(", ")} WHERE vkn = ?`, [...seqVals, vkn])
+            .catch(() => {});
+        }
+      }
+    } catch (err: any) {
+      console.warn("persistTenantKolayPrefixes MySQL update skipped:", err?.message || err);
+    }
+
+    try {
+      const fbRows = getFallbackTable("settings", vkn);
+      const fbRow = fbRows[0];
+      updateFallbackRow("settings", String(fbRow?.id || 1), vkn, { ...(fbRow || {}), ...updates, vkn });
+    } catch {
+      // ignore fallback update error
+    }
+
+    return { savedEfaturaPrefix: nextEf, savedEarsivPrefix: nextEa };
   }
 
   // 1. KolayEntegrasyon Connection, Credit & Alias Test
@@ -1303,7 +1572,126 @@ async function startServer() {
       }
       const targetVkn = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
       const result = await testKolayConnection(creds, targetVkn);
+      if (result.success) {
+        await persistTenantKolayCredentials(vkn, settings, creds);
+        const overwrite = Boolean(req.body?.overwriteAliases);
+        const [saved, savedPrefixes] = await Promise.all([
+          persistTenantKolayAliases(
+            vkn,
+            settings,
+            result.defaultGbAlias || result.gbAliases?.[0] || "",
+            result.defaultPkAlias || result.pkAliases?.[0] || "",
+            overwrite
+          ),
+          persistTenantKolayPrefixes(
+            vkn,
+            settings,
+            result.defaultEfaturaPrefix || "",
+            result.defaultEarsivPrefix || "",
+            result.defaultEfaturaNextSeq,
+            result.defaultEarsivNextSeq,
+            Boolean(req.body?.overwritePrefixes)
+          ),
+        ]);
+        return res.json({
+          ...result,
+          savedGbAlias: saved.savedGbAlias,
+          savedPkAlias: saved.savedPkAlias,
+          savedEfaturaPrefix: savedPrefixes.savedEfaturaPrefix,
+          savedEarsivPrefix: savedPrefixes.savedEarsivPrefix,
+        });
+      }
       return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 1c. Fetch & Auto-Sync Tenant's Registered E-Fatura & E-Arşiv Invoice Series Prefixes
+  app.post("/api/kolayentegrasyon/prefixes", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Lütfen Ayarlar > E-Fatura bölümünden bilgilerinizi girin.",
+        });
+      }
+      const targetVkn = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await fetchPrefixesFromKolay(creds, targetVkn);
+      if (!result.success) {
+        return res.json(result);
+      }
+
+      const autoSave = req.body?.autoSave !== false;
+      const overwrite = Boolean(req.body?.overwrite);
+      let savedEfaturaPrefix = String(settings.prefix_efatura || "").trim();
+      let savedEarsivPrefix = String(settings.prefix_earsiv || "").trim();
+
+      if (autoSave) {
+        await persistTenantKolayCredentials(vkn, settings, creds);
+        const saved = await persistTenantKolayPrefixes(
+          vkn,
+          settings,
+          result.defaultEfaturaPrefix,
+          result.defaultEarsivPrefix,
+          result.defaultEfaturaNextSeq,
+          result.defaultEarsivNextSeq,
+          overwrite
+        );
+        savedEfaturaPrefix = saved.savedEfaturaPrefix;
+        savedEarsivPrefix = saved.savedEarsivPrefix;
+      }
+
+      return res.json({
+        ...result,
+        savedEfaturaPrefix,
+        savedEarsivPrefix,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // 1b. Fetch & Auto-Sync Tenant's Own GB (Gönderici Birimi) & PK (Posta Kutusu) Aliases
+  app.post("/api/kolayentegrasyon/aliases", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Lütfen Ayarlar > E-Fatura bölümünden bilgilerinizi girin.",
+        });
+      }
+      const targetVkn = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await fetchOwnAliasesFromKolay(creds, targetVkn);
+      if (!result.success) {
+        return res.json(result);
+      }
+
+      const autoSave = req.body?.autoSave !== false;
+      const overwrite = Boolean(req.body?.overwrite);
+      let savedGbAlias = String(settings.efatura_gb_alias || "").trim();
+      let savedPkAlias = String(settings.efatura_pk_alias || "").trim();
+
+      if (autoSave) {
+        await persistTenantKolayCredentials(vkn, settings, creds);
+        const saved = await persistTenantKolayAliases(
+          vkn,
+          settings,
+          result.defaultGbAlias,
+          result.defaultPkAlias,
+          overwrite
+        );
+        savedGbAlias = saved.savedGbAlias;
+        savedPkAlias = saved.savedPkAlias;
+      }
+
+      return res.json({
+        ...result,
+        savedGbAlias,
+        savedPkAlias,
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
     }
@@ -1337,6 +1725,10 @@ async function startServer() {
           error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura Entegrasyon sekmesinden tanımlayınız.",
         });
       }
+      // Ensure valid request credentials are also persisted for this tenant
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
+      }
 
       const {
         invoice = {},
@@ -1360,22 +1752,72 @@ async function startServer() {
       let destinationUrn = String(invoice.destinationUrn || customer.pkAlias || "").trim();
 
       // Auto-detect e-Fatura taxpayer & PK alias via KolayEntegrasyon when VKN/TCKN is present
-      if (autoDetectChannel && (customerTaxNumber.length === 10 || customerTaxNumber.length === 11)) {
+      if ((autoDetectChannel || (channel === "E-Fatura" && !destinationUrn)) && (customerTaxNumber.length === 10 || customerTaxNumber.length === 11)) {
         const taxpayerCheck = await checkTaxpayerOnKolay(creds, customerTaxNumber);
         if (taxpayerCheck.success) {
-          channel = taxpayerCheck.isEFaturaUser ? "E-Fatura" : "E-Arşiv";
-          if (taxpayerCheck.isEFaturaUser && !destinationUrn && taxpayerCheck.defaultPkAlias) {
+          if (autoDetectChannel) {
+            channel = taxpayerCheck.isEFaturaUser ? "E-Fatura" : "E-Arşiv";
+          }
+          if (channel === "E-Fatura" && !destinationUrn && taxpayerCheck.defaultPkAlias) {
             destinationUrn = taxpayerCheck.defaultPkAlias;
           }
         }
       }
 
       const isEArchive = channel === "E-Arşiv";
-      const sourceUrn = String(invoice.sourceUrn || settings.efatura_gb_alias || "").trim();
+      let sourceUrn = String(invoice.sourceUrn || settings.efatura_gb_alias || "").trim();
+
+      // Auto-fetch sender's own GB (Gönderici Birimi) & PK (Posta Kutusu) via webservice if missing
+      if (!isEArchive && !sourceUrn) {
+        const supplierVknForAlias = String(settings.taxNumber || vkn || "").replace(/\D/g, "");
+        const ownAliases = await fetchOwnAliasesFromKolay(creds, supplierVknForAlias);
+        if (ownAliases.success) {
+          if (ownAliases.defaultGbAlias) {
+            sourceUrn = ownAliases.defaultGbAlias;
+          }
+          await persistTenantKolayAliases(
+            vkn,
+            settings,
+            ownAliases.defaultGbAlias,
+            ownAliases.defaultPkAlias,
+            false
+          );
+        }
+      }
+
       const autoNumber = settings.efatura_auto_number !== false;
-      const prefix = isEArchive
-        ? String(settings.prefix_earsiv || "EAR").trim()
-        : String(settings.prefix_efatura || "ESL").trim();
+      const supplierVknForWs = String(settings.taxNumber || vkn || "").replace(/\D/g, "");
+      let prefix = String(
+        invoice.documentNoPrefix ||
+          req.body?.documentNoPrefix ||
+          (isEArchive ? settings.prefix_earsiv : settings.prefix_efatura) ||
+          ""
+      ).trim();
+
+      // If series prefix is missing, automatically pull the active registered series from webservice
+      if (!prefix) {
+        const fetchedPrefixes = await fetchPrefixesFromKolay(creds, supplierVknForWs);
+        if (fetchedPrefixes.success) {
+          const portalPrefix = isEArchive
+            ? fetchedPrefixes.defaultEarsivPrefix
+            : fetchedPrefixes.defaultEfaturaPrefix;
+          if (portalPrefix) {
+            prefix = portalPrefix;
+            await persistTenantKolayPrefixes(
+              vkn,
+              settings,
+              fetchedPrefixes.defaultEfaturaPrefix,
+              fetchedPrefixes.defaultEarsivPrefix,
+              fetchedPrefixes.defaultEfaturaNextSeq,
+              fetchedPrefixes.defaultEarsivNextSeq,
+              false
+            );
+          }
+        }
+      }
+      if (!prefix) {
+        prefix = isEArchive ? "EAR" : "ESL";
+      }
 
       let xmlContent = String(invoice.xmlContent || "").trim();
       let documentUUID = String(invoice.uuid || invoice.documentUUID || "").trim();
@@ -1452,7 +1894,7 @@ async function startServer() {
         documentUUID = built.uuid;
       }
 
-      const sendResult = await sendDocumentToKolay(creds, {
+      let sendResult = await sendDocumentToKolay(creds, {
         channel,
         documentUUID,
         xmlContent,
@@ -1467,6 +1909,49 @@ async function startServer() {
         saveAsDraft: Boolean(saveAsDraft),
       });
 
+      // If Kolay rejects the prefix (e.g. unregistered series in portal), fetch real active series from webservice and retry once
+      if (!sendResult.success) {
+        const errText = `${sendResult.explanation || ""} ${sendResult.cause || ""}`.toUpperCase();
+        const isPrefixRejection =
+          errText.includes("ÖN EK") ||
+          errText.includes("ON EK") ||
+          errText.includes("PREFIX") ||
+          errText.includes("SERİ") ||
+          errText.includes("SERI");
+        if (isPrefixRejection) {
+          const fetchedPrefixes = await fetchPrefixesFromKolay(creds, supplierVknForWs);
+          const portalPrefix = isEArchive
+            ? fetchedPrefixes.defaultEarsivPrefix
+            : fetchedPrefixes.defaultEfaturaPrefix;
+          if (fetchedPrefixes.success && portalPrefix && portalPrefix.toUpperCase() !== prefix.slice(0, 3).toUpperCase()) {
+            prefix = portalPrefix;
+            await persistTenantKolayPrefixes(
+              vkn,
+              settings,
+              fetchedPrefixes.defaultEfaturaPrefix,
+              fetchedPrefixes.defaultEarsivPrefix,
+              fetchedPrefixes.defaultEfaturaNextSeq,
+              fetchedPrefixes.defaultEarsivNextSeq,
+              true
+            );
+            sendResult = await sendDocumentToKolay(creds, {
+              channel,
+              documentUUID,
+              xmlContent,
+              sourceUrn,
+              destinationUrn: isEArchive ? String(customer.email || destinationUrn || "") : destinationUrn,
+              documentNoPrefix: prefix,
+              localId: String(invoice.id || documentUUID),
+              documentId: autoNumber ? "" : String(invoice.id || ""),
+              documentDate: issueDate,
+              note: String(invoice.notes || invoice.note || ""),
+              autoGenerateNumber: autoNumber,
+              saveAsDraft: Boolean(saveAsDraft),
+            });
+          }
+        }
+      }
+
       return res.json({
         success: sendResult.success,
         channel,
@@ -1475,6 +1960,8 @@ async function startServer() {
         cause: sendResult.cause,
         documentUUID: sendResult.documentUUID || documentUUID,
         documentID: sendResult.documentID || invoice.id,
+        documentNoPrefix: prefix,
+        sourceUrn,
         destinationUrn,
         xmlContent,
         error: sendResult.success ? undefined : (sendResult.cause ? `${sendResult.explanation} (${sendResult.cause})` : sendResult.explanation),
@@ -1539,12 +2026,15 @@ async function startServer() {
   // 5. Sync Live Incoming E-Invoices (Gelen Kutusu)
   app.post("/api/kolayentegrasyon/inbox", async (req, res) => {
     try {
-      const { creds } = await resolveTenantKolayContext(req);
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
       if (!creds.username || !creds.password) {
         return res.status(400).json({
           success: false,
           error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura sekmesinden tanımlayınız.",
         });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
       }
 
       const today = new Date().toISOString().slice(0, 10);
@@ -1559,7 +2049,7 @@ async function startServer() {
         channel: "E-Fatura",
         startDate,
         endDate,
-        withXML: "YES",
+        withXML: "XML",
       });
 
       return res.json(result);
@@ -1571,12 +2061,15 @@ async function startServer() {
   // 6. Sync Live Outgoing E-Fatura & E-Arşiv (Giden Kutusu)
   app.post("/api/kolayentegrasyon/outbox", async (req, res) => {
     try {
-      const { creds } = await resolveTenantKolayContext(req);
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
       if (!creds.username || !creds.password) {
         return res.status(400).json({
           success: false,
           error: "Esila Efatura kullanıcı adı ve şifresi eksik.",
         });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
       }
 
       const today = new Date().toISOString().slice(0, 10);
@@ -1595,7 +2088,7 @@ async function startServer() {
             channel: "E-Fatura",
             startDate,
             endDate,
-            withXML: "NO",
+            withXML: "NONE",
           })
         );
       }
@@ -1606,7 +2099,7 @@ async function startServer() {
             channel: "E-Arşiv",
             startDate,
             endDate,
-            withXML: "NO",
+            withXML: "NONE",
           })
         );
       }
@@ -1700,6 +2193,840 @@ async function startServer() {
     }
   });
 
+  // ============================================================================
+  // KOLAYENTEGRASYON (ESİLA) E-İRSALİYE TAM ENTEGRASYON ROTALARI
+  // ============================================================================
+
+  let eDespatchesTableEnsured = false;
+  async function ensureEDespatchesTable() {
+    if (eDespatchesTableEnsured) return;
+    const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+    if (!isMySQL) {
+      eDespatchesTableEnsured = true;
+      return;
+    }
+    try {
+      const pool = getPool();
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS e_despatches (
+          vkn VARCHAR(50),
+          id VARCHAR(255) PRIMARY KEY,
+          uuid VARCHAR(100),
+          direction VARCHAR(20) DEFAULT 'outbox',
+          profileId VARCHAR(50) DEFAULT 'TEMELIRSALIYE',
+          despatchType VARCHAR(50) DEFAULT 'SEVK',
+          customerId VARCHAR(255),
+          customerName VARCHAR(255),
+          customerTaxNumber VARCHAR(50),
+          customerTaxOffice VARCHAR(150),
+          customerAddress TEXT,
+          customerCity VARCHAR(100),
+          customerDistrict VARCHAR(100),
+          sourceUrn VARCHAR(255),
+          destinationUrn VARCHAR(255),
+          isGibVirtualPk BOOLEAN DEFAULT FALSE,
+          date VARCHAR(50),
+          issueTime VARCHAR(20),
+          actualDespatchDate VARCHAR(50),
+          actualDespatchTime VARCHAR(20),
+          transportMode VARCHAR(30) DEFAULT 'own',
+          licensePlate VARCHAR(50),
+          trailerPlate VARCHAR(50),
+          drivers JSON,
+          carrier JSON,
+          deliveryAddress JSON,
+          items JSON,
+          totalQuantity DECIMAL(15,4) DEFAULT 0,
+          totalAmount DECIMAL(15,2) DEFAULT 0,
+          currency VARCHAR(10) DEFAULT 'TRY',
+          status VARCHAR(50) DEFAULT 'Taslak',
+          gibStatusCode VARCHAR(50),
+          gibStatusDescription TEXT,
+          envelopeUuid VARCHAR(100),
+          responseCode VARCHAR(30),
+          responseNote TEXT,
+          responseDate VARCHAR(50),
+          receiptAdviceUuid VARCHAR(100),
+          receiptAdviceId VARCHAR(100),
+          orderId VARCHAR(255),
+          linkedInvoiceId VARCHAR(255),
+          notes TEXT,
+          xmlContent LONGTEXT,
+          createdAt VARCHAR(50),
+          updatedAt VARCHAR(50)
+        )
+      `);
+      const settingsCols = [
+        "ALTER TABLE settings ADD COLUMN prefix_eirsaliye VARCHAR(20)",
+        "ALTER TABLE settings ADD COLUMN next_eirsaliye_id INT DEFAULT 1",
+        "ALTER TABLE settings ADD COLUMN eirsaliye_gb_alias VARCHAR(255)",
+        "ALTER TABLE settings ADD COLUMN eirsaliye_pk_alias VARCHAR(255)",
+        "ALTER TABLE settings ADD COLUMN eirsaliye_receipt_prefix VARCHAR(20)",
+      ];
+      for (const ddl of settingsCols) {
+        await pool.query(ddl).catch(() => {});
+      }
+      eDespatchesTableEnsured = true;
+    } catch {
+      // Fallback DB handles e_despatches automatically if MySQL is unreachable
+    }
+  }
+  void ensureEDespatchesTable();
+
+  async function persistTenantDespatchSettings(
+    vkn: string,
+    currentSettings: Record<string, any>,
+    updates: {
+      prefix_eirsaliye?: string;
+      next_eirsaliye_id?: number;
+      eirsaliye_gb_alias?: string;
+      eirsaliye_pk_alias?: string;
+      eirsaliye_receipt_prefix?: string;
+    },
+    overwrite = false
+  ) {
+    const cleanUpdates: Record<string, any> = {};
+
+    const cleanPrefix = String(updates.prefix_eirsaliye || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3);
+    const existingPrefix = String(currentSettings?.prefix_eirsaliye || "").trim().toUpperCase();
+    const isPlaceholderPrefix = !existingPrefix || existingPrefix === "IRS" || existingPrefix === "ESL";
+    if (cleanPrefix && (overwrite || isPlaceholderPrefix)) {
+      cleanUpdates.prefix_eirsaliye = cleanPrefix;
+    }
+
+    const cleanReceiptPrefix = String(updates.eirsaliye_receipt_prefix || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3);
+    const existingReceiptPrefix = String(currentSettings?.eirsaliye_receipt_prefix || "").trim().toUpperCase();
+    const isPlaceholderReceipt = !existingReceiptPrefix || existingReceiptPrefix === "IRY";
+    if (cleanReceiptPrefix && (overwrite || isPlaceholderReceipt)) {
+      cleanUpdates.eirsaliye_receipt_prefix = cleanReceiptPrefix;
+    }
+
+    if (Number.isFinite(updates.next_eirsaliye_id) && Number(updates.next_eirsaliye_id) > 0) {
+      cleanUpdates.next_eirsaliye_id = Number(updates.next_eirsaliye_id);
+    }
+
+    const cleanGb = String(updates.eirsaliye_gb_alias || "").trim();
+    const existingGb = String(currentSettings?.eirsaliye_gb_alias || "").trim();
+    if (cleanGb && (overwrite || !existingGb)) {
+      cleanUpdates.eirsaliye_gb_alias = cleanGb;
+    }
+
+    const cleanPk = String(updates.eirsaliye_pk_alias || "").trim();
+    const existingPk = String(currentSettings?.eirsaliye_pk_alias || "").trim();
+    if (cleanPk && (overwrite || !existingPk)) {
+      cleanUpdates.eirsaliye_pk_alias = cleanPk;
+    }
+
+    if (Object.keys(cleanUpdates).length > 0) {
+      try {
+        const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+        if (isMySQL) {
+          await ensureEDespatchesTable();
+          const pool = getPool();
+          const allowedCols = new Set([
+            "prefix_eirsaliye",
+            "next_eirsaliye_id",
+            "eirsaliye_gb_alias",
+            "eirsaliye_pk_alias",
+            "eirsaliye_receipt_prefix",
+          ]);
+          const safeEntries = Object.entries(cleanUpdates).filter(([k]) => allowedCols.has(k));
+          if (safeEntries.length > 0) {
+            const setParts = safeEntries.map(([k]) => `\`${k}\` = ?`);
+            const vals = safeEntries.map(([, val]) => val);
+            await pool
+              .query(`UPDATE settings SET ${setParts.join(", ")} WHERE vkn = ?`, [...vals, vkn])
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // ignore MySQL error, fallback updated below
+      }
+
+      try {
+        const fbRows = getFallbackTable("settings", vkn);
+        const fbRow = fbRows[0];
+        updateFallbackRow("settings", String(fbRow?.id || 1), vkn, {
+          ...(fbRow || {}),
+          ...cleanUpdates,
+          vkn,
+        });
+      } catch {
+        // ignore fallback update error
+      }
+    }
+
+    return {
+      savedDespatchPrefix: cleanUpdates.prefix_eirsaliye || existingPrefix,
+      savedReceiptPrefix: cleanUpdates.eirsaliye_receipt_prefix || existingReceiptPrefix,
+      savedDespatchGbAlias: cleanUpdates.eirsaliye_gb_alias || existingGb,
+      savedDespatchPkAlias: cleanUpdates.eirsaliye_pk_alias || existingPk,
+    };
+  }
+
+  function buildDespatchInputFromRequest(
+    reqBody: any,
+    settings: Record<string, any>,
+    vkn: string,
+    autoNumber: boolean
+  ) {
+    const { despatch = {}, customer = {}, items = [] } = reqBody || {};
+    let documentUUID = String(despatch.uuid || despatch.documentUUID || "").trim();
+    if (!/^[0-9a-f-]{36}$/i.test(documentUUID)) {
+      documentUUID = generateUuidV4();
+    }
+
+    const rawDate = despatch.date ? new Date(despatch.date) : new Date();
+    const issueDate = !isNaN(rawDate.getTime())
+      ? rawDate.toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    const issueTime = String(despatch.issueTime || "").trim() || new Date().toTimeString().slice(0, 8);
+    const actualDespatchDate = String(despatch.actualDespatchDate || issueDate).slice(0, 10);
+    const actualDespatchTime = String(despatch.actualDespatchTime || issueTime).slice(0, 8);
+
+    const customerTaxNumber = String(
+      customer.taxNumber || customer.tcNo || despatch.customerTaxNumber || ""
+    ).replace(/\D/g, "");
+
+    const rawItems = Array.isArray(items) && items.length > 0
+      ? items
+      : Array.isArray(despatch.items)
+        ? despatch.items
+        : [];
+
+    const normalizedLines = rawItems.length > 0
+      ? rawItems.map((it: any) => ({
+          name: String(it.productName || it.name || "Sevk Edilen Ürün"),
+          code: String(it.code || it.sku || ""),
+          quantity: Math.max(0.0001, Number(it.quantity) || 1),
+          unit: String(it.unit || "Adet"),
+          unitPrice: Number.isFinite(Number(it.unitPrice ?? it.price)) ? Number(it.unitPrice ?? it.price) : undefined,
+          note: String(it.note || "").trim() || undefined,
+        }))
+      : [
+          {
+            name: "Muhtelif Sevk Ürünü",
+            quantity: 1,
+            unit: "Adet",
+          },
+        ];
+
+    const transportMode = String(despatch.transportMode || (despatch.carrier?.taxNumber ? "carrier" : "own"));
+    const rawDrivers = Array.isArray(despatch.drivers) ? despatch.drivers : [];
+    const cleanedDrivers = rawDrivers
+      .map((d: any) => ({
+        firstName: String(d?.firstName || "").trim(),
+        familyName: String(d?.familyName || "").trim(),
+        nationalityId: String(d?.nationalityId || d?.tckn || "").replace(/\D/g, ""),
+      }))
+      .filter((d: any) => d.firstName || d.familyName || d.nationalityId);
+
+    const rawCarrier = despatch.carrier && typeof despatch.carrier === "object" ? despatch.carrier : null;
+    const carrier =
+      transportMode === "carrier" && rawCarrier && (rawCarrier.name || rawCarrier.taxNumber)
+        ? {
+            name: String(rawCarrier.name || "Taşıyıcı Firma").trim(),
+            taxNumber: String(rawCarrier.taxNumber || "").replace(/\D/g, ""),
+            taxOffice: String(rawCarrier.taxOffice || "").trim(),
+            address: String(rawCarrier.address || "").trim(),
+            city: String(rawCarrier.city || "").trim(),
+            district: String(rawCarrier.district || "").trim(),
+            country: String(rawCarrier.country || "Türkiye").trim(),
+          }
+        : null;
+
+    const deliveryAddress = despatch.deliveryAddress && typeof despatch.deliveryAddress === "object"
+      ? {
+          street: String(despatch.deliveryAddress.street || customer.address || despatch.customerAddress || "Merkez"),
+          district: String(despatch.deliveryAddress.district || customer.district || despatch.customerDistrict || "Merkez"),
+          city: String(despatch.deliveryAddress.city || customer.city || despatch.customerCity || "İstanbul"),
+          postalZone: String(despatch.deliveryAddress.postalZone || ""),
+          country: String(despatch.deliveryAddress.country || "Türkiye"),
+        }
+      : {
+          street: String(customer.address || despatch.customerAddress || "Merkez"),
+          district: String(customer.district || despatch.customerDistrict || "Merkez"),
+          city: String(customer.city || despatch.customerCity || "İstanbul"),
+          country: "Türkiye",
+        };
+
+    return {
+      documentUUID,
+      issueDate,
+      customerTaxNumber,
+      ublInput: {
+        uuid: documentUUID,
+        documentId: autoNumber ? "" : String(despatch.id || ""),
+        issueDate,
+        issueTime,
+        actualDespatchDate,
+        actualDespatchTime,
+        profileId: String(despatch.profileId || "TEMELIRSALIYE"),
+        despatchTypeCode: String(despatch.despatchType || "SEVK").toUpperCase() === "MATBUDAN" ? "MATBUDAN" : "SEVK",
+        currency: String(despatch.currency || "TRY"),
+        notes: [despatch.notes, despatch.note].filter(Boolean).map(String),
+        orderId: despatch.orderId ? String(despatch.orderId) : undefined,
+        orderDate: despatch.orderDate ? String(despatch.orderDate).slice(0, 10) : undefined,
+        licensePlate: transportMode === "own" ? String(despatch.licensePlate || "").trim().toUpperCase() : undefined,
+        trailerPlate: transportMode === "own" ? String(despatch.trailerPlate || "").trim().toUpperCase() : undefined,
+        drivers: transportMode === "own" ? cleanedDrivers : [],
+        carrier,
+        deliveryAddress,
+        supplier: {
+          name: settings.companyName || "Firma",
+          taxNumber: String(settings.taxNumber || vkn || "1111111111"),
+          taxOffice: settings.taxOffice || "Vergi Dairesi",
+          address: settings.address || "Merkez",
+          city: settings.city || "İstanbul",
+          district: settings.district || "Merkez",
+          phone: settings.phone || "",
+          email: settings.email || "",
+          website: settings.website || "",
+        },
+        customer: {
+          name: customer.companyName || customer.name || despatch.customerName || "Alıcı",
+          taxNumber: customerTaxNumber || "11111111111",
+          taxOffice: customer.taxOffice || despatch.customerTaxOffice || "",
+          address: customer.address || despatch.customerAddress || "Merkez",
+          city: customer.city || despatch.customerCity || "İstanbul",
+          district: customer.district || despatch.customerDistrict || "Merkez",
+          phone: customer.phone || "",
+          email: customer.email || "",
+        },
+        lines: normalizedLines,
+      },
+    };
+  }
+
+  // D1. Fetch & Auto-Sync Tenant's E-İrsaliye GB & PK Aliases
+  app.post("/api/kolayentegrasyon/despatch/aliases", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura Entegrasyon sekmesinden tanımlayınız.",
+        });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
+      }
+      const targetVkn = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await fetchOwnDespatchAliasesFromKolay(creds, targetVkn);
+      if (!result.success) {
+        return res.json(result);
+      }
+      const autoSave = req.body?.autoSave !== false;
+      const overwrite = Boolean(req.body?.overwrite);
+      let saved = {
+        savedDespatchGbAlias: String(settings.eirsaliye_gb_alias || ""),
+        savedDespatchPkAlias: String(settings.eirsaliye_pk_alias || ""),
+      };
+      if (autoSave) {
+        const persisted = await persistTenantDespatchSettings(
+          vkn,
+          settings,
+          {
+            eirsaliye_gb_alias: result.defaultGbAlias,
+            eirsaliye_pk_alias: result.defaultPkAlias,
+          },
+          overwrite
+        );
+        saved = {
+          savedDespatchGbAlias: persisted.savedDespatchGbAlias,
+          savedDespatchPkAlias: persisted.savedDespatchPkAlias,
+        };
+      }
+      return res.json({ ...result, ...saved });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D2. Fetch & Auto-Sync Tenant's E-İrsaliye & İrsaliye Yanıt Series Prefixes
+  app.post("/api/kolayentegrasyon/despatch/prefixes", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura Entegrasyon sekmesinden tanımlayınız.",
+        });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
+      }
+      const targetVkn = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await fetchDespatchPrefixesFromKolay(creds, targetVkn);
+      if (!result.success) {
+        return res.json(result);
+      }
+      const autoSave = req.body?.autoSave !== false;
+      const overwrite = Boolean(req.body?.overwrite);
+      let savedDespatchPrefix = String(settings.prefix_eirsaliye || "");
+      let savedReceiptPrefix = String(settings.eirsaliye_receipt_prefix || "");
+      if (autoSave) {
+        const persisted = await persistTenantDespatchSettings(
+          vkn,
+          settings,
+          {
+            prefix_eirsaliye: result.defaultDespatchPrefix,
+            next_eirsaliye_id: result.defaultDespatchNextSeq,
+            eirsaliye_receipt_prefix: result.defaultReceiptPrefix,
+          },
+          overwrite
+        );
+        savedDespatchPrefix = persisted.savedDespatchPrefix;
+        savedReceiptPrefix = persisted.savedReceiptPrefix;
+      }
+      return res.json({
+        ...result,
+        savedDespatchPrefix,
+        savedReceiptPrefix,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D3. Check GİB E-İrsaliye Taxpayer & PK Alias (returns GİB Virtual PK fallback when unregistered)
+  app.post("/api/kolayentegrasyon/despatch/check-taxpayer", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi tanımlı değil.",
+        });
+      }
+      const taxNumber = String(req.body?.vkn || req.body?.taxNumber || "").replace(/\D/g, "");
+      const result = await checkDespatchTaxpayerOnKolay(creds, taxNumber);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D4. Validate UBL-TR 1.2 DespatchAdvice XML against GİB XSD & Schematron via controlDespatchXML
+  app.post("/api/kolayentegrasyon/despatch/validate", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik.",
+        });
+      }
+      let xmlContent = String(req.body?.xmlContent || req.body?.despatch?.xmlContent || "").trim();
+      if (!xmlContent.includes("<DespatchAdvice")) {
+        const autoNumber = settings.efatura_auto_number !== false;
+        const { ublInput } = buildDespatchInputFromRequest(req.body, settings, vkn, autoNumber);
+        const built = buildUblTrDespatchXml(ublInput);
+        xmlContent = built.xml;
+      }
+      const result = await controlDespatchXmlOnKolay(creds, xmlContent);
+      return res.json({ ...result, xmlContent });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D5. Build & Send UBL-TR 1.2 E-İrsaliye (DespatchAdvice) via KolayEntegrasyon DespatchWS
+  app.post("/api/kolayentegrasyon/despatch/send", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura Entegrasyon sekmesinden tanımlayınız.",
+        });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
+      }
+
+      const { despatch = {}, customer = {}, saveAsDraft = false } = req.body || {};
+      const autoNumber = settings.efatura_auto_number !== false;
+      const supplierVknForWs = String(settings.taxNumber || vkn || "").replace(/\D/g, "");
+
+      const { documentUUID: initialUuid, issueDate, customerTaxNumber, ublInput } =
+        buildDespatchInputFromRequest(req.body, settings, vkn, autoNumber);
+
+      // 1. Resolve recipient PK alias (or GİB Virtual PK when not registered)
+      let destinationUrn = String(despatch.destinationUrn || customer.despatchPkAlias || "").trim();
+      let isGibVirtualPk = destinationUrn === GIB_VIRTUAL_DESPATCH_PK;
+
+      if (!destinationUrn) {
+        if (customerTaxNumber.length === 10 || customerTaxNumber.length === 11) {
+          const check = await checkDespatchTaxpayerOnKolay(creds, customerTaxNumber);
+          if (check.success && check.defaultPkAlias) {
+            destinationUrn = check.defaultPkAlias;
+            isGibVirtualPk = Boolean(check.isGibVirtualPk);
+          } else {
+            destinationUrn = GIB_VIRTUAL_DESPATCH_PK;
+            isGibVirtualPk = true;
+          }
+        } else {
+          destinationUrn = GIB_VIRTUAL_DESPATCH_PK;
+          isGibVirtualPk = true;
+        }
+      }
+
+      // 2. Resolve sender's own E-İrsaliye GB alias
+      let sourceUrn = String(despatch.sourceUrn || settings.eirsaliye_gb_alias || "").trim();
+      if (!sourceUrn) {
+        const ownAliases = await fetchOwnDespatchAliasesFromKolay(creds, supplierVknForWs);
+        if (ownAliases.success && ownAliases.defaultGbAlias) {
+          sourceUrn = ownAliases.defaultGbAlias;
+          await persistTenantDespatchSettings(
+            vkn,
+            settings,
+            {
+              eirsaliye_gb_alias: ownAliases.defaultGbAlias,
+              eirsaliye_pk_alias: ownAliases.defaultPkAlias,
+            },
+            false
+          );
+        }
+      }
+
+      // 3. Resolve E-İrsaliye series prefix
+      let prefix = String(
+        despatch.documentNoPrefix || req.body?.documentNoPrefix || settings.prefix_eirsaliye || ""
+      ).trim();
+
+      if (!prefix) {
+        const fetchedPrefixes = await fetchDespatchPrefixesFromKolay(creds, supplierVknForWs);
+        if (fetchedPrefixes.success && fetchedPrefixes.defaultDespatchPrefix) {
+          prefix = fetchedPrefixes.defaultDespatchPrefix;
+          await persistTenantDespatchSettings(
+            vkn,
+            settings,
+            {
+              prefix_eirsaliye: fetchedPrefixes.defaultDespatchPrefix,
+              next_eirsaliye_id: fetchedPrefixes.defaultDespatchNextSeq,
+              eirsaliye_receipt_prefix: fetchedPrefixes.defaultReceiptPrefix,
+            },
+            false
+          );
+        }
+      }
+      if (!prefix) {
+        prefix = "IRS";
+      }
+
+      // 4. Build UBL-TR 1.2 DespatchAdvice XML unless caller supplied one
+      let xmlContent = String(despatch.xmlContent || "").trim();
+      let documentUUID = initialUuid;
+      if (!xmlContent.includes("<DespatchAdvice")) {
+        const built = buildUblTrDespatchXml(ublInput);
+        xmlContent = built.xml;
+        documentUUID = built.uuid;
+      }
+
+      let sendResult = await sendDespatchToKolay(creds, {
+        documentUUID,
+        xmlContent,
+        sourceUrn,
+        destinationUrn,
+        documentNoPrefix: prefix,
+        localId: String(despatch.id || documentUUID),
+        documentId: autoNumber ? "" : String(despatch.id || ""),
+        documentDate: issueDate,
+        note: String(despatch.notes || despatch.note || ""),
+        autoGenerateNumber: autoNumber,
+        saveAsDraft: Boolean(saveAsDraft),
+      });
+
+      // Auto-retry once with portal's registered E-İrsaliye prefix if prefix was rejected
+      if (!sendResult.success) {
+        const errText = `${sendResult.explanation || ""} ${sendResult.cause || ""}`.toUpperCase();
+        const isPrefixRejection =
+          errText.includes("ÖN EK") ||
+          errText.includes("ON EK") ||
+          errText.includes("PREFIX") ||
+          errText.includes("SERİ") ||
+          errText.includes("SERI");
+        if (isPrefixRejection) {
+          const fetchedPrefixes = await fetchDespatchPrefixesFromKolay(creds, supplierVknForWs);
+          const portalPrefix = fetchedPrefixes.defaultDespatchPrefix;
+          if (fetchedPrefixes.success && portalPrefix && portalPrefix.toUpperCase() !== prefix.slice(0, 3).toUpperCase()) {
+            prefix = portalPrefix;
+            await persistTenantDespatchSettings(
+              vkn,
+              settings,
+              {
+                prefix_eirsaliye: portalPrefix,
+                next_eirsaliye_id: fetchedPrefixes.defaultDespatchNextSeq,
+                eirsaliye_receipt_prefix: fetchedPrefixes.defaultReceiptPrefix,
+              },
+              true
+            );
+            sendResult = await sendDespatchToKolay(creds, {
+              documentUUID,
+              xmlContent,
+              sourceUrn,
+              destinationUrn,
+              documentNoPrefix: prefix,
+              localId: String(despatch.id || documentUUID),
+              documentId: autoNumber ? "" : String(despatch.id || ""),
+              documentDate: issueDate,
+              note: String(despatch.notes || despatch.note || ""),
+              autoGenerateNumber: autoNumber,
+              saveAsDraft: Boolean(saveAsDraft),
+            });
+          }
+        }
+      }
+
+      return res.json({
+        success: sendResult.success,
+        code: sendResult.code,
+        explanation: sendResult.explanation,
+        cause: sendResult.cause,
+        documentUUID: sendResult.documentUUID || documentUUID,
+        documentID: sendResult.documentID || despatch.id,
+        documentNoPrefix: prefix,
+        sourceUrn,
+        destinationUrn,
+        isGibVirtualPk,
+        xmlContent,
+        error: sendResult.success
+          ? undefined
+          : (sendResult.cause ? `${sendResult.explanation} (${sendResult.cause})` : sendResult.explanation),
+      });
+    } catch (error: any) {
+      console.error("KolayEntegrasyon Despatch Send Err:", error?.message || error);
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D6. Live Status Query for E-İrsaliye (Single or Batch up to 50)
+  app.post("/api/kolayentegrasyon/despatch/status", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik.",
+        });
+      }
+      const list = Array.isArray(req.body?.despatches)
+        ? req.body.despatches
+        : req.body?.uuid || req.body?.documentId
+          ? [req.body]
+          : [];
+
+      if (list.length === 0) {
+        return res.status(400).json({ success: false, error: "Sorgulanacak irsaliye belirtilmedi." });
+      }
+
+      const boundedList = list.slice(0, 50);
+      const results = await Promise.all(
+        boundedList.map(async (item: any) => {
+          const r = await queryDespatchStatusFromKolay(creds, {
+            uuid: item.uuid || item.documentUUID,
+            documentId: item.documentId || item.id,
+            direction: item.direction === "inbox" ? "inbox" : "outbox",
+            withXML: "NONE",
+          });
+          return {
+            id: item.id || item.documentId,
+            uuid: item.uuid || item.documentUUID,
+            ...r,
+          };
+        })
+      );
+      return res.json({ success: true, results });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D7. Sync Live Incoming E-İrsaliye (Gelen E-İrsaliyeler)
+  app.post("/api/kolayentegrasyon/despatch/inbox", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik. Ayarlar > E-Fatura sekmesinden tanımlayınız.",
+        });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const rawStart = String(req.body?.startDate || "").slice(0, 10);
+      const rawEnd = String(req.body?.endDate || "").slice(0, 10);
+      const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : monthAgo;
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : today;
+
+      const result = await queryDespatchesByDateRange(creds, {
+        direction: "inbox",
+        startDate,
+        endDate,
+        withXML: "XML",
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, documents: [], error: String(error?.message || error) });
+    }
+  });
+
+  // D8. Sync Live Outgoing E-İrsaliye (Giden E-İrsaliyeler)
+  app.post("/api/kolayentegrasyon/despatch/outbox", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({
+          success: false,
+          error: "Esila Efatura kullanıcı adı ve şifresi eksik.",
+        });
+      }
+      if (req.body?.username && req.body?.password) {
+        void persistTenantKolayCredentials(vkn, settings, creds);
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const rawStart = String(req.body?.startDate || "").slice(0, 10);
+      const rawEnd = String(req.body?.endDate || "").slice(0, 10);
+      const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : monthAgo;
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : today;
+
+      const result = await queryDespatchesByDateRange(creds, {
+        direction: "outbox",
+        startDate,
+        endDate,
+        withXML: "NONE",
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, documents: [], error: String(error?.message || error) });
+    }
+  });
+
+  // D9. Download Official E-İrsaliye PDF / HTML / XML
+  app.post("/api/kolayentegrasyon/despatch/document", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila Efatura bilgileri eksik." });
+      }
+      const { direction, uuid, documentId, format = "PDF" } = req.body || {};
+      const safeFormat = ["PDF", "HTML", "XML"].includes(String(format).toUpperCase())
+        ? (String(format).toUpperCase() as "PDF" | "HTML" | "XML")
+        : "PDF";
+
+      const result = await queryDespatchStatusFromKolay(creds, {
+        uuid,
+        documentId,
+        direction: direction === "inbox" ? "inbox" : "outbox",
+        withXML: safeFormat,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // D10. Incoming E-İrsaliye ReceiptAdvice / Application Response (KABUL / RED / KISMIKABUL + optional line-level ReceiptAdvice XML)
+  app.post("/api/kolayentegrasyon/despatch/app-response", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila Efatura bilgileri eksik." });
+      }
+
+      const {
+        uuid,
+        despatchId,
+        despatchDate,
+        responseCode,
+        receiptAdviceNote,
+        selectedPrefix,
+        lines,
+        senderParty,
+        receiverParty,
+        sourceUrn,
+        destinationUrn,
+      } = req.body || {};
+
+      const receiptPrefix = String(selectedPrefix || settings.eirsaliye_receipt_prefix || "").trim();
+
+      // If caller provides line-level quantities (e.g. KISMIKABUL with exact received/rejected/shortage amounts),
+      // build & submit a full UBL-TR 1.2 ReceiptAdvice XML
+      if (Array.isArray(lines) && lines.length > 0 && despatchId && uuid) {
+        const builtReceipt = buildUblTrReceiptAdviceXml({
+          despatchId: String(despatchId),
+          despatchUuid: String(uuid),
+          despatchIssueDate: String(despatchDate || new Date().toISOString().slice(0, 10)).slice(0, 10),
+          notes: receiptAdviceNote ? [String(receiptAdviceNote)] : [],
+          sender: senderParty || {
+            name: settings.companyName || "Alıcı Firma",
+            taxNumber: String(settings.taxNumber || vkn || "1111111111"),
+            taxOffice: settings.taxOffice || "Vergi Dairesi",
+            address: settings.address || "Merkez",
+            city: settings.city || "İstanbul",
+            district: settings.district || "Merkez",
+          },
+          receiver: receiverParty || {
+            name: "Gönderici Firma",
+            taxNumber: "1111111111",
+          },
+          lines: lines.map((l: any, idx: number) => ({
+            lineId: l.lineId || idx + 1,
+            itemName: String(l.itemName || l.name || `Kalem ${idx + 1}`),
+            unit: String(l.unit || "Adet"),
+            receivedQuantity: Math.max(0, Number(l.receivedQuantity) || 0),
+            rejectedQuantity: Math.max(0, Number(l.rejectedQuantity) || 0),
+            rejectReason: l.rejectReason ? String(l.rejectReason) : undefined,
+            shortQuantity: Math.max(0, Number(l.shortQuantity) || 0),
+            oversupplyQuantity: Math.max(0, Number(l.oversupplyQuantity) || 0),
+            note: l.note ? String(l.note) : undefined,
+          })),
+        });
+
+        let ownGb = String(sourceUrn || settings.eirsaliye_gb_alias || "").trim();
+        if (!ownGb) {
+          const ownAliases = await fetchOwnDespatchAliasesFromKolay(creds, String(settings.taxNumber || vkn || "").replace(/\D/g, ""));
+          if (ownAliases.success && ownAliases.defaultGbAlias) ownGb = ownAliases.defaultGbAlias;
+        }
+
+        const receiptResult = await sendReceiptAdviceXmlOnKolay(creds, {
+          documentUUID: builtReceipt.uuid,
+          xmlContent: builtReceipt.xml,
+          sourceUrn: ownGb,
+          destinationUrn: String(destinationUrn || ""),
+          documentNoPrefix: receiptPrefix || "IRY",
+          note: String(receiptAdviceNote || ""),
+        });
+        return res.json(receiptResult);
+      }
+
+      // Standard quick response via DespatchWS sendAppResponse (KABUL / RED / KISMIKABUL)
+      const normalizedCode: "KABUL" | "RED" | "KISMIKABUL" =
+        responseCode === "RED"
+          ? "RED"
+          : responseCode === "KISMIKABUL"
+            ? "KISMIKABUL"
+            : "KABUL";
+
+      const result = await sendDespatchAppResponseOnKolay(creds, {
+        despatchUUID: String(uuid || ""),
+        responseCode: normalizedCode,
+        receiptAdviceNote: String(receiptAdviceNote || ""),
+        selectedPrefix: receiptPrefix || undefined,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
   // 10. Persistent E-Invoice Send Queue Endpoints (Bulk Send & Auto-Queue)
   app.get("/api/kolayentegrasyon/queue", async (req, res) => {
     try {
@@ -1715,6 +3042,10 @@ async function startServer() {
     try {
       const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
       const { items, enqueueAllDrafts, processNow = true } = req.body || {};
+      if (req.body?.username && req.body?.password) {
+        const { settings, creds } = await resolveTenantKolayContext(req);
+        await persistTenantKolayCredentials(vkn, settings, creds);
+      }
 
       let result: { enqueued: any[]; skipped: number };
       if (enqueueAllDrafts) {
@@ -3325,7 +4656,7 @@ async function startServer() {
   // Legacy compatibility wrappers using fixed SOAP 1.2 KolayEntegrasyon engine
   app.post("/api/earsiv/send", async (req, res) => {
     try {
-      const { creds } = await resolveTenantKolayContext(req);
+      const { settings, creds } = await resolveTenantKolayContext(req);
       const { invoice } = req.body || {};
       if (!invoice || (!invoice.xmlContent && !invoice.documentUUID)) {
         return res.status(400).json({ success: false, error: "Gönderilecek fatura verisi hatalı." });
@@ -3335,6 +4666,7 @@ async function startServer() {
         documentUUID: String(invoice.documentUUID || generateUuidV4()),
         xmlContent: String(invoice.xmlContent || ""),
         destinationUrn: String(invoice.destinationUrn || ""),
+        documentNoPrefix: String(invoice.documentNoPrefix || settings.prefix_earsiv || "EAR").trim(),
         localId: String(invoice.documentId || ""),
         documentId: String(invoice.documentId || ""),
         documentDate: String(invoice.documentDate || new Date().toISOString().slice(0, 10)),
@@ -3343,7 +4675,7 @@ async function startServer() {
         success: result.success,
         documentUUID: result.documentUUID,
         documentID: result.documentID,
-        error: result.success ? undefined : result.explanation,
+        error: result.success ? undefined : (result.cause ? `${result.explanation} (${result.cause})` : result.explanation),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
@@ -3352,7 +4684,7 @@ async function startServer() {
 
   app.post("/api/efatura/send", async (req, res) => {
     try {
-      const { creds } = await resolveTenantKolayContext(req);
+      const { settings, creds } = await resolveTenantKolayContext(req);
       const { invoice } = req.body || {};
       if (!invoice || (!invoice.xmlContent && !invoice.documentUUID)) {
         return res.status(400).json({ success: false, error: "Gönderilecek fatura verisi hatalı." });
@@ -3361,7 +4693,9 @@ async function startServer() {
         channel: "E-Fatura",
         documentUUID: String(invoice.documentUUID || generateUuidV4()),
         xmlContent: String(invoice.xmlContent || ""),
+        sourceUrn: String(invoice.sourceUrn || settings.efatura_gb_alias || "").trim(),
         destinationUrn: String(invoice.destinationUrn || ""),
+        documentNoPrefix: String(invoice.documentNoPrefix || settings.prefix_efatura || "ESL").trim(),
         localId: String(invoice.documentId || ""),
         documentId: String(invoice.documentId || ""),
         documentDate: String(invoice.documentDate || new Date().toISOString().slice(0, 10)),
@@ -3370,7 +4704,7 @@ async function startServer() {
         success: result.success,
         documentUUID: result.documentUUID,
         documentID: result.documentID,
-        error: result.success ? undefined : result.explanation,
+        error: result.success ? undefined : (result.cause ? `${result.explanation} (${result.cause})` : result.explanation),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
@@ -7257,6 +8591,7 @@ async function startServer() {
     "proposals",
     "service_tickets",
     "e_invoices",
+    "e_despatches",
     "job_applications",
     "reminder_notes",
     "purchase_requests",
@@ -7354,7 +8689,30 @@ async function startServer() {
               }
               const [rows] = await pool.query(query, params);
               const list = Array.isArray(rows) ? rows : [];
-              payload[t] = t === "products" ? normalizeProducts(list) : list;
+              if (t === "settings") {
+                const fbSettings = getFallbackTable("settings", vkn);
+                const fbBest =
+                  fbSettings.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+                  fbSettings[fbSettings.length - 1];
+                const dbBest =
+                  list.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+                  list[list.length - 1];
+                if (dbBest || fbBest) {
+                  const merged: Record<string, any> = { ...(fbBest || {}) };
+                  for (const [k, val] of Object.entries(dbBest || {})) {
+                    if (val !== null && val !== undefined && String(val).trim() !== "") {
+                      merged[k] = val;
+                    } else if (!(k in merged)) {
+                      merged[k] = val;
+                    }
+                  }
+                  payload[t] = [merged];
+                } else {
+                  payload[t] = [];
+                }
+              } else {
+                payload[t] = t === "products" ? normalizeProducts(list) : list;
+              }
             } catch (_err) {
               const fb = getFallbackTable(t, vkn);
               payload[t] = t === "products" ? normalizeProducts(fb) : fb;
@@ -7386,6 +8744,7 @@ async function startServer() {
     "customer_transactions",
     "cash_transactions",
     "e_invoices",
+    "e_despatches",
     "service_tickets",
     "cheque_notes",
     "waybills",
@@ -7550,9 +8909,31 @@ async function startServer() {
         }
         
         const [rows] = await pool.query(query, params);
+        if (table === "settings") {
+          const list = Array.isArray(rows) ? rows : [];
+          const fbSettings = getFallbackTable("settings", vkn);
+          const fbBest =
+            fbSettings.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+            fbSettings[fbSettings.length - 1];
+          const dbBest =
+            list.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+            list[list.length - 1];
+          if (dbBest || fbBest) {
+            const merged: Record<string, any> = { ...(fbBest || {}) };
+            for (const [k, val] of Object.entries(dbBest || {})) {
+              if (val !== null && val !== undefined && String(val).trim() !== "") {
+                merged[k] = val;
+              } else if (!(k in merged)) {
+                merged[k] = val;
+              }
+            }
+            return res.json([merged]);
+          }
+          return res.json([]);
+        }
         res.json(rows);
       } catch (e) {
-        const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+        const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
         res.json(getFallbackTable(table, vkn));
       }
     });
@@ -7657,11 +9038,22 @@ async function startServer() {
               }
             : req.body;
 
+        if (table === "settings") {
+          // Always mirror settings to tenant fallbackDb immediately so credentials & preferences are never lost on transient DB errors
+          try {
+            const existingFb = getFallbackTable("settings", vkn);
+            const fbId = String(existingFb[0]?.id || recordId || 1);
+            updateFallbackRow("settings", fbId, vkn, payloadBody);
+          } catch {}
+        }
+
         if (
           !process.env.DATABASE_URL ||
           !process.env.DATABASE_URL.startsWith("mysql")
         ) {
-          updateFallbackRow(table, recordId, vkn, payloadBody);
+          if (table !== "settings") {
+            updateFallbackRow(table, recordId, vkn, payloadBody);
+          }
           return res.json({ id: recordId, ...payloadBody });
         }
         const pool = getPool();
@@ -7702,18 +9094,40 @@ async function startServer() {
         const [result]: any = await pool.query(query, [...values, recordId, vkn]);
         
         if (result.affectedRows === 0) {
-           const insertQuery = `INSERT INTO \`${table}\` (id, vkn, ${keys.map(k => backtick + k + backtick).join(', ')}) VALUES (?, ?, ${keys.map(() => '?').join(', ')}) ON DUPLICATE KEY UPDATE ${keys.map(k => backtick + k + backtick + ' = VALUES(' + backtick + k + backtick + ')').join(', ')}`;
-           await pool.query(insertQuery, [recordId, vkn, ...values]);
+           if (table === "settings") {
+             const [byVknRes]: any = await pool.query(`UPDATE \`settings\` SET ${setString} WHERE vkn = ?`, [...values, vkn]);
+             if (!byVknRes || byVknRes.affectedRows === 0) {
+               const insertQuery = `INSERT INTO \`settings\` (id, vkn, ${keys.map(k => backtick + k + backtick).join(', ')}) VALUES (?, ?, ${keys.map(() => '?').join(', ')}) ON DUPLICATE KEY UPDATE ${keys.map(k => backtick + k + backtick + ' = VALUES(' + backtick + k + backtick + ')').join(', ')}`;
+               await pool.query(insertQuery, [recordId, vkn, ...values]);
+             }
+           } else {
+             const insertQuery = `INSERT INTO \`${table}\` (id, vkn, ${keys.map(k => backtick + k + backtick).join(', ')}) VALUES (?, ?, ${keys.map(() => '?').join(', ')}) ON DUPLICATE KEY UPDATE ${keys.map(k => backtick + k + backtick + ' = VALUES(' + backtick + k + backtick + ')').join(', ')}`;
+             await pool.query(insertQuery, [recordId, vkn, ...values]);
+           }
         }
 
-        try { updateFallbackRow(table, recordId, vkn, payloadBody); } catch {}
-        res.json({ id: recordId, ...data });
+        if (table !== "settings") {
+          try { updateFallbackRow(table, recordId, vkn, payloadBody); } catch {}
+        }
+        res.json({ id: recordId, ...payloadBody });
       } catch (e: any) {
-        console.error(`PUT /api/${table}/${req.params.id} error:`, e);
-        if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || ['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ER_ACCESS_DENIED_ERROR', 'PROTOCOL_CONNECTION_LOST'].includes(e?.code)) {
+        if (e?.code === "ER_BAD_FIELD_ERROR") {
+          delete tableColumnsCache[table];
+        }
+        console.error(`PUT /api/${table}/${req.params.id} error:`, e?.code || e?.message || "unknown");
+        if (
+          table === "settings" ||
+          !process.env.DATABASE_URL ||
+          !process.env.DATABASE_URL.startsWith("mysql") ||
+          ['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ER_ACCESS_DENIED_ERROR', 'PROTOCOL_CONNECTION_LOST'].includes(e?.code)
+        ) {
           const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
           const recordId = sanitizeRecordId(req.params.id);
-          if (recordId) updateFallbackRow(table, recordId, vkn, req.body);
+          if (recordId) {
+            const existingFb = table === "settings" ? getFallbackTable("settings", vkn) : [];
+            const targetId = table === "settings" ? String(existingFb[0]?.id || recordId) : recordId;
+            updateFallbackRow(table, targetId, vkn, req.body);
+          }
           return res.json({ id: recordId, ...req.body });
         }
         res.status(500).json({ error: String(e) });
@@ -7787,7 +9201,7 @@ async function startServer() {
       const ALL_TABLES = [
         "users", "settings", "categories", "brands", "products", "warehouses", "stock_transfers",
         "customers", "customer_transactions", "cash_transactions", "personnel", "personnel_records", 
-        "orders", "proposals", "reconciliations", "service_tickets", "e_invoices", 
+        "orders", "proposals", "reconciliations", "service_tickets", "e_invoices", "e_despatches", 
         "email_logs", "reminder_notes", "job_applications", "purchase_requests", "cheque_notes",
         "notifications", "campaigns", "meeting_notes"
       ];
@@ -7841,11 +9255,12 @@ async function startServer() {
         if (backupJSON.transactions) { backupJSON.customer_transactions = backupJSON.transactions; }
         if (backupJSON.cashTransactions) { backupJSON.cash_transactions = backupJSON.cashTransactions; }
         if (backupJSON.eInvoices) { backupJSON.e_invoices = backupJSON.eInvoices; }
+        if (backupJSON.eDespatches) { backupJSON.e_despatches = backupJSON.eDespatches; }
         if (backupJSON.serviceTickets) { backupJSON.service_tickets = backupJSON.serviceTickets; }
 
         const fs = await import('fs');
         const isMySQL = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql");
-        const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
+        const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'e_despatches', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
 
         if (isMySQL) {
             const pool = getPool();
@@ -7945,7 +9360,7 @@ async function startServer() {
       }
 
       const isMySQL = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql");
-      const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
+      const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'e_despatches', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
 
       if (isMySQL) {
           const pool = getPool();

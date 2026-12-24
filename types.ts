@@ -458,6 +458,8 @@ export interface Settings {
   next_efatura_id?: number;
   prefix_earsiv?: string;
   next_earsiv_id?: number;
+  prefix_eirsaliye?: string;
+  next_eirsaliye_id?: number;
   prefix_service?: string;
   next_service_id?: number;
   
@@ -466,12 +468,15 @@ export interface Settings {
   email_template_reconciliation?: string;
   email_template_personnel?: string;
   
-  // E-Fatura Entegrasyon (KolayEntegrasyon)
+  // E-Fatura & E-İrsaliye Entegrasyon (KolayEntegrasyon)
   efatura_username?: string;
   efatura_password?: string;
   efatura_apikey?: string;
   efatura_gb_alias?: string;
   efatura_pk_alias?: string;
+  eirsaliye_gb_alias?: string;
+  eirsaliye_pk_alias?: string;
+  eirsaliye_receipt_prefix?: string;
   efatura_auto_number?: boolean;
   efatura_auto_queue?: boolean;
 
@@ -484,6 +489,87 @@ export interface Settings {
   reminder_3_days_before?: boolean;
   reminder_1_day_before?: boolean;
   reminder_overdue?: boolean;
+}
+
+export interface EDespatchItem {
+  productId?: string;
+  productName: string;
+  code?: string;
+  quantity: number;
+  unit: string;
+  unitPrice?: number;
+  note?: string;
+}
+
+export interface EDespatchDriver {
+  firstName: string;
+  familyName: string;
+  nationalityId: string;
+}
+
+export interface EDespatchCarrier {
+  name: string;
+  taxNumber: string;
+  taxOffice?: string;
+  address?: string;
+  city?: string;
+  district?: string;
+  country?: string;
+}
+
+export interface EDespatchDeliveryAddress {
+  street?: string;
+  district?: string;
+  city?: string;
+  postalZone?: string;
+  country?: string;
+}
+
+export interface EDespatch {
+  id: string;
+  uuid?: string;
+  direction: 'outbox' | 'inbox';
+  profileId?: string; // TEMELIRSALIYE
+  despatchType?: 'SEVK' | 'MATBUDAN';
+  customerId?: string;
+  customerName: string;
+  customerTaxNumber?: string;
+  customerTaxOffice?: string;
+  customerAddress?: string;
+  customerCity?: string;
+  customerDistrict?: string;
+  sourceUrn?: string;
+  destinationUrn?: string;
+  isGibVirtualPk?: boolean;
+  date: string;
+  issueTime?: string;
+  actualDespatchDate?: string;
+  actualDespatchTime?: string;
+  transportMode?: 'own' | 'carrier';
+  licensePlate?: string;
+  trailerPlate?: string;
+  drivers?: EDespatchDriver[];
+  carrier?: EDespatchCarrier | null;
+  deliveryAddress?: EDespatchDeliveryAddress;
+  items: EDespatchItem[];
+  totalQuantity?: number;
+  totalAmount?: number;
+  currency?: string;
+  status: string;
+  gibStatusCode?: string;
+  gibStatusDescription?: string;
+  envelopeUuid?: string;
+  responseCode?: 'KABUL' | 'RED' | 'KISMIKABUL' | string;
+  responseNote?: string;
+  responseDate?: string;
+  receiptAdviceUuid?: string;
+  receiptAdviceId?: string;
+  orderId?: string;
+  linkedInvoiceId?: string;
+  notes?: string;
+  xmlContent?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export enum ServiceTicketStatus {

@@ -39,6 +39,21 @@ const RICH_HTML_KEYS = new Set([
   'content'
 ]);
 
+const CREDENTIAL_KEYS = new Set([
+  'password',
+  'efatura_password',
+  'efatura_username',
+  'efatura_apikey',
+  'apiKey',
+  'smtp_pass',
+  'sms_api_key',
+  'sms_api_hash',
+  'sms_token',
+  'accessToken',
+  'merchantKey',
+  'merchantSalt'
+]);
+
 export function sanitizeClientText(input: string, maxLength = 10000): string {
   if (typeof input !== 'string') return '';
   return input
@@ -62,6 +77,9 @@ export function sanitizeClientRichHtml(html: string): string {
 
 export function containsClientAttackPayload(value: unknown, keyName = ''): { malicious: boolean; type?: 'SQLi' | 'XSS' } {
   if (typeof value === 'string') {
+    if (CREDENTIAL_KEYS.has(keyName)) {
+      return { malicious: false };
+    }
     if (EXEMPT_BINARY_KEYS.has(keyName)) {
       if (/<\s*script\b/i.test(value) || /data\s*:\s*text\/html/i.test(value)) {
         return { malicious: true, type: 'XSS' };
@@ -94,6 +112,9 @@ export function containsClientAttackPayload(value: unknown, keyName = ''): { mal
 
 export function sanitizeClientPayload<T>(value: T, keyName = ''): T {
   if (typeof value === 'string') {
+    if (CREDENTIAL_KEYS.has(keyName)) {
+      return value.replace(/\x00/g, '').slice(0, 512) as unknown as T;
+    }
     if (EXEMPT_BINARY_KEYS.has(keyName)) {
       return value.replace(/\x00/g, '') as unknown as T;
     }
@@ -185,7 +206,7 @@ export function initClientSecurityGuard() {
   // 4. Global DOM Input & Form Sanitizer + Validation Layer (blocks XSS & SQLi in any input/textarea/form)
   const inspectAndSanitizeElement = (el: HTMLInputElement | HTMLTextAreaElement): boolean => {
     if (!el || typeof el.value !== 'string' || !el.value) return false;
-    if (el.type === 'file' || el.type === 'color' || el.type === 'range') return false;
+    if (el.type === 'file' || el.type === 'color' || el.type === 'range' || el.type === 'password') return false;
 
     const check = containsClientAttackPayload(el.value);
     const sanitized = sanitizeClientText(el.value);

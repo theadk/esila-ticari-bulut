@@ -256,6 +256,9 @@ export async function issueAutoEArsivInvoice(
         items: normalizedItems,
         channel: 'E-Arşiv',
         autoDetectChannel: false,
+        username: settings.efatura_username || '',
+        password: settings.efatura_password || '',
+        apiKey: settings.efatura_apikey || '',
       }),
     });
 

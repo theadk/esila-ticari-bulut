@@ -429,7 +429,12 @@ export const Satislar: React.FC = () => {
         const res = await apiFetch('/api/kolayentegrasyon/check-taxpayer', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ vkn: cleanVkn }),
+          body: JSON.stringify({
+            vkn: cleanVkn,
+            username: store.settings.efatura_username || '',
+            password: store.settings.efatura_password || '',
+            apiKey: store.settings.efatura_apikey || '',
+          }),
         });
         const data = await res.json();
         if (data.success) {
@@ -606,6 +611,9 @@ export const Satislar: React.FC = () => {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
+                username: store.settings.efatura_username || '',
+                password: store.settings.efatura_password || '',
+                apiKey: store.settings.efatura_apikey || '',
                 items: [
                   {
                     invoice: baseInvoice,
@@ -653,6 +661,9 @@ export const Satislar: React.FC = () => {
           items: enrichedItems,
           channel: invoiceChannel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv',
           autoDetectChannel: !taxpayerInfo?.checked,
+          username: store.settings.efatura_username || '',
+          password: store.settings.efatura_password || '',
+          apiKey: store.settings.efatura_apikey || '',
         }),
       });
       const data = await res.json();
@@ -732,7 +743,12 @@ export const Satislar: React.FC = () => {
             const tpRes = await apiFetch('/api/kolayentegrasyon/check-taxpayer', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ vkn: cleanVkn }),
+              body: JSON.stringify({
+                vkn: cleanVkn,
+                username: store.settings.efatura_username || '',
+                password: store.settings.efatura_password || '',
+                apiKey: store.settings.efatura_apikey || '',
+              }),
             });
             const tpData = await tpRes.json();
             if (tpData.success && tpData.isEFaturaUser) {
@@ -794,6 +810,9 @@ export const Satislar: React.FC = () => {
               customer: customer || { name: baseInvoice.customerName },
               items: enrichedItems,
               autoDetectChannel: true,
+              username: store.settings.efatura_username || '',
+              password: store.settings.efatura_password || '',
+              apiKey: store.settings.efatura_apikey || '',
             }),
           });
           const data = await sendRes.json();
@@ -841,6 +860,9 @@ export const Satislar: React.FC = () => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              username: store.settings.efatura_username || '',
+              password: store.settings.efatura_password || '',
+              apiKey: store.settings.efatura_apikey || '',
               items: chunk,
               processNow: offset + 100 >= queuePayloads.length,
             }),

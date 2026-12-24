@@ -7,6 +7,7 @@ type ShortcutMap = {
 export const useKeyboardShortcuts = (shortcuts: ShortcutMap) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string' || !e.key) return;
       // Create a string representation of the key combo
       const keys = [];
       if (e.ctrlKey || e.metaKey) keys.push('ctrl');

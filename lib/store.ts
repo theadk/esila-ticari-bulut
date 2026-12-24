@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
-import { Customer, CustomerTransaction, CashTransaction, Personnel, Order, OrderStatus, Proposal, ProposalStatus, Settings, Product, User, ServiceTicket, JobApplication, ReminderNote, BOM, WorkOrder, AppNotification, AttendanceRecord, SalaryAdjustment, PersonnelKPI, PersonnelTask, MeetingNote, Campaign, BankAccount, PayrollApproval, PerformanceScore } from '../types';
+import { Customer, CustomerTransaction, CashTransaction, Personnel, Order, OrderStatus, Proposal, ProposalStatus, Settings, Product, User, ServiceTicket, JobApplication, ReminderNote, BOM, WorkOrder, AppNotification, AttendanceRecord, SalaryAdjustment, PersonnelKPI, PersonnelTask, MeetingNote, Campaign, BankAccount, PayrollApproval, PerformanceScore, EDespatch } from '../types';
 import { primeApiCache, invalidateApiCache } from './api';
 import { sanitizeClientPayload } from './securityGuard';
 
@@ -36,7 +36,7 @@ function normalizeCustomerRecord(d: any): Customer {
   };
 }
 
-let globalSettings: Settings = {
+const DEFAULT_SETTINGS: Settings = {
   companyName: 'Esila Örnek Şirket Ltd. Şti.',
   address: 'Örnek Mah. Atatürk Cad. No:1, İstanbul',
   phone: '0850 123 45 67',
@@ -82,6 +82,8 @@ let globalSettings: Settings = {
   printer_auto_print_pos: true,
   plumbingChecklistTemplate: ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği'],
 };
+
+let globalSettings: Settings = { ...DEFAULT_SETTINGS };
 
 function loadCachedUser(): User[] {
   try {
@@ -165,6 +167,7 @@ export interface EInvoice {
   exceptionCode?: string;
 }
 let globalEInvoices: EInvoice[] = [];
+let globalEDespatches: EDespatch[] = [];
 let globalOrders: Order[] = [];
 
 let globalBoms: BOM[] = [];
@@ -390,12 +393,19 @@ async function syncObject(table: string, oldObj: any, newObj: any) {
       const timer = setTimeout(() => {
         objectSyncTimers.delete(table);
         const cleanObj = sanitizeClientPayload(newObj);
+        const targetId = String((newObj as any)?.id || 1);
         invalidateEtagEntries(table);
-        apiFetch(`/api/${table}/1`, {
+        apiFetch(`/api/${table}/${encodeURIComponent(targetId)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(cleanObj)
         })
+          .then(async (res) => {
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              console.error(`PUT /api/${table}/${targetId} failed:`, res.status, errData?.error || '');
+            }
+          })
           .catch(console.error)
           .finally(() => invalidateEtagEntries(table));
       }, 250);
@@ -403,6 +413,34 @@ async function syncObject(table: string, oldObj: any, newObj: any) {
     }
   } catch (err) {
     console.error("Sync object error:", err);
+  }
+}
+
+export async function saveSettingsNow(newSettings: Settings): Promise<{ ok: boolean; error?: string }> {
+  const existingTimer = objectSyncTimers.get('settings');
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    objectSyncTimers.delete('settings');
+  }
+  globalSettings = { ...newSettings };
+  emit();
+  try {
+    const cleanObj = sanitizeClientPayload(newSettings);
+    const targetId = String((newSettings as any)?.id || 1);
+    invalidateEtagEntries('settings');
+    const res = await apiFetch(`/api/settings/${encodeURIComponent(targetId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cleanObj)
+    });
+    invalidateEtagEntries('settings');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      return { ok: false, error: errData?.error || `Sunucu hatası (${res.status})` };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Sunucuya bağlanılamadı.' };
   }
 }
 
@@ -436,6 +474,7 @@ export function clearSessionStore() {
   activeBootstrapPromise = null;
   cachedTenantInfo = null;
   lastBootstrappedTenantId = null;
+  globalSettings = { ...DEFAULT_SETTINGS };
   globalUsers = [];
   globalCustomers = [];
   globalProducts = [];
@@ -445,6 +484,7 @@ export function clearSessionStore() {
   globalOrders = [];
   globalProposals = [];
   globalEInvoices = [];
+  globalEDespatches = [];
   etagCache.clear();
   invalidateApiCache();
   try {
@@ -479,8 +519,10 @@ export const refreshProposalsFromServer = async () => {
 
 export async function initializeStore(force = false): Promise<any> {
   const currentTenantId = typeof window !== 'undefined' ? (localStorage.getItem('esila_tenant_id') || '1111111111') : '1111111111';
-  if (lastBootstrappedTenantId && lastBootstrappedTenantId !== currentTenantId) {
+  const isTenantSwitch = Boolean(lastBootstrappedTenantId && lastBootstrappedTenantId !== currentTenantId);
+  if (isTenantSwitch) {
     // Switching tenants: reset stale records from previous tenant while keeping logged-in user
+    globalSettings = { ...DEFAULT_SETTINGS };
     globalCustomers = [];
     globalProducts = [];
     globalWarehouses = [];
@@ -489,6 +531,7 @@ export async function initializeStore(force = false): Promise<any> {
     globalOrders = [];
     globalProposals = [];
     globalEInvoices = [];
+    globalEDespatches = [];
     etagCache.clear();
     invalidateApiCache();
     isInitialized = false;
@@ -516,10 +559,20 @@ export async function initializeStore(force = false): Promise<any> {
           }
         } },
         { name: 'settings', ref: (data: any) => { 
-          if (data.length > 0) {
-            const setting = data[0];
+          if (Array.isArray(data) && data.length > 0) {
+            const setting =
+              data.find((r: any) => String(r?.efatura_username || '').trim() && String(r?.efatura_password || '').trim()) ||
+              data[data.length - 1] ||
+              data[0];
+            const prevSameTenant = !isTenantSwitch ? globalSettings : ({} as Partial<Settings>);
             globalSettings = {
+              ...DEFAULT_SETTINGS,
               ...setting,
+              efatura_username: String(setting.efatura_username || '').trim() || String(prevSameTenant.efatura_username || '').trim() || '',
+              efatura_password: String(setting.efatura_password || '').trim() || String(prevSameTenant.efatura_password || '').trim() || '',
+              efatura_apikey: String(setting.efatura_apikey || '').trim() || String(prevSameTenant.efatura_apikey || '').trim() || '',
+              efatura_gb_alias: String(setting.efatura_gb_alias || '').trim() || String(prevSameTenant.efatura_gb_alias || '').trim() || '',
+              efatura_pk_alias: String(setting.efatura_pk_alias || '').trim() || String(prevSameTenant.efatura_pk_alias || '').trim() || '',
               plumbingChecklistTemplate: typeof setting.plumbingChecklistTemplate === 'string' ? safeJSONParse(setting.plumbingChecklistTemplate, ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği']) : (setting.plumbingChecklistTemplate || ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği'])
             };
           } 
@@ -619,6 +672,19 @@ export async function initializeStore(force = false): Promise<any> {
             total: d.total !== undefined && d.total !== null ? Number(d.total) : undefined,
             items: safeJSONParse(d.items, []),
             isProcessed: d.isProcessed == 1 || d.isProcessed === true || d.isProcessed === 'true'
+          }));
+        } },
+        { name: 'e_despatches', ref: (data: any) => {
+          globalEDespatches = (Array.isArray(data) ? data : []).map((d: any) => ({
+            ...d,
+            direction: d.direction === 'inbox' ? 'inbox' : 'outbox',
+            totalQuantity: Number(d.totalQuantity) || 0,
+            totalAmount: Number(d.totalAmount) || 0,
+            items: safeJSONParse(d.items, []),
+            drivers: safeJSONParse(d.drivers, []),
+            carrier: typeof d.carrier === 'string' ? safeJSONParse(d.carrier, null) : (d.carrier || null),
+            deliveryAddress: typeof d.deliveryAddress === 'string' ? safeJSONParse(d.deliveryAddress, undefined) : d.deliveryAddress,
+            isGibVirtualPk: d.isGibVirtualPk == 1 || d.isGibVirtualPk === true || d.isGibVirtualPk === 'true',
           }));
         } },
         { name: 'service_tickets', ref: (data: any) => {
@@ -875,6 +941,17 @@ export const useAppStore = () => {
     },
     hydrateEInvoices(eInvoicesList: EInvoice[]) {
       globalEInvoices = Array.isArray(eInvoicesList) ? eInvoicesList : [];
+      emit();
+    },
+    get eDespatches() { return globalEDespatches; },
+    setEDespatches(updater: any) {
+      const old = [...globalEDespatches];
+      globalEDespatches = typeof updater === 'function' ? updater(globalEDespatches) : updater;
+      syncArray('e_despatches', old, globalEDespatches);
+      emit();
+    },
+    hydrateEDespatches(eDespatchesList: EDespatch[]) {
+      globalEDespatches = Array.isArray(eDespatchesList) ? eDespatchesList : [];
       emit();
     },
     get settings() { return globalSettings; },

@@ -1,9 +1,11 @@
 import crypto from "crypto";
 import { getPool, isMysqlConnected } from "./db.js";
-import { getFallbackTable } from "./fallbackDb.js";
+import { getFallbackTable, updateFallbackRow } from "./fallbackDb.js";
 import {
   buildUblTrInvoiceXml,
   extractUblTypeFieldsFromInvoice,
+  fetchOwnAliasesFromKolay,
+  fetchPrefixesFromKolay,
   checkTaxpayerOnKolay,
   generateUuidV4,
   sendDocumentToKolay,
@@ -111,17 +113,44 @@ function sanitizeJobForClient(row: any): InvoiceQueueJob {
 }
 
 async function loadTenantSettings(vkn: string): Promise<Record<string, any>> {
+  let fbSettings: Record<string, any> = {};
+  try {
+    const fb = getFallbackTable("settings", vkn);
+    if (Array.isArray(fb) && fb.length > 0) {
+      fbSettings =
+        fb.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+        fb[fb.length - 1] ||
+        {};
+    }
+  } catch {
+    fbSettings = {};
+  }
+
+  let dbSettings: Record<string, any> = {};
   if (isMySqlActive()) {
     try {
       const pool = getPool();
-      const [rows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ? LIMIT 1", [vkn]);
-      if (Array.isArray(rows) && rows.length > 0) return rows[0];
+      const [rows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ?", [vkn]);
+      if (Array.isArray(rows) && rows.length > 0) {
+        dbSettings =
+          rows.find((r: any) => String(r?.efatura_username || "").trim() && String(r?.efatura_password || "").trim()) ||
+          rows[rows.length - 1] ||
+          {};
+      }
     } catch {
-      // fall through
+      // fall through to fallbackDb
     }
   }
-  const fb = getFallbackTable("settings", vkn);
-  return Array.isArray(fb) && fb.length > 0 ? fb[0] : {};
+
+  const merged: Record<string, any> = { ...fbSettings };
+  for (const [k, val] of Object.entries(dbSettings)) {
+    if (val !== null && val !== undefined && String(val).trim() !== "") {
+      merged[k] = val;
+    } else if (!(k in merged)) {
+      merged[k] = val;
+    }
+  }
+  return merged;
 }
 
 async function resolveInvoiceRelationsFromDb(
@@ -565,22 +594,61 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
         : "E-Arşiv";
     let destinationUrn = String(invoice.destinationUrn || customer.pkAlias || "").trim();
 
-    if (payload.autoDetectChannel !== false && (customerTaxNumber.length === 10 || customerTaxNumber.length === 11)) {
+    if ((payload.autoDetectChannel !== false || (channel === "E-Fatura" && !destinationUrn)) && (customerTaxNumber.length === 10 || customerTaxNumber.length === 11)) {
       const tp = await checkTaxpayerOnKolay(creds, customerTaxNumber);
       if (tp.success) {
-        channel = tp.isEFaturaUser ? "E-Fatura" : "E-Arşiv";
-        if (tp.isEFaturaUser && !destinationUrn && tp.defaultPkAlias) {
+        if (payload.autoDetectChannel !== false) {
+          channel = tp.isEFaturaUser ? "E-Fatura" : "E-Arşiv";
+        }
+        if (channel === "E-Fatura" && !destinationUrn && tp.defaultPkAlias) {
           destinationUrn = tp.defaultPkAlias;
         }
       }
     }
 
     const isEArchive = channel === "E-Arşiv";
-    const sourceUrn = String(invoice.sourceUrn || settings.efatura_gb_alias || "").trim();
+    let sourceUrn = String(invoice.sourceUrn || settings.efatura_gb_alias || "").trim();
+    if (!isEArchive && !sourceUrn) {
+      const ownAliases = await fetchOwnAliasesFromKolay(creds, String(settings.taxNumber || vkn || "").replace(/\D/g, ""));
+      if (ownAliases.success && ownAliases.defaultGbAlias) {
+        sourceUrn = ownAliases.defaultGbAlias;
+        try {
+          if (isMysqlConnected()) {
+            const pool = getPool();
+            const pkToSave = String(settings.efatura_pk_alias || ownAliases.defaultPkAlias || "").trim();
+            await pool.query(
+              "UPDATE settings SET efatura_gb_alias = ?, efatura_pk_alias = COALESCE(NULLIF(efatura_pk_alias, ''), ?) WHERE vkn = ?",
+              [sourceUrn, pkToSave, vkn]
+            );
+          }
+          const fbRow = getFallbackTable("settings", vkn)[0];
+          updateFallbackRow("settings", String(fbRow?.id || 1), vkn, {
+            ...(fbRow || {}),
+            efatura_gb_alias: sourceUrn,
+            efatura_pk_alias: String(fbRow?.efatura_pk_alias || ownAliases.defaultPkAlias || "").trim(),
+            vkn,
+          });
+        } catch {
+          // ignore settings cache persistence errors
+        }
+      }
+    }
     const autoNumber = settings.efatura_auto_number !== false;
-    const prefix = isEArchive
-      ? String(settings.prefix_earsiv || "EAR").trim()
-      : String(settings.prefix_efatura || "ESL").trim();
+    const supplierVknForWs = String(settings.taxNumber || vkn || "").replace(/\D/g, "");
+    let prefix = String(
+      invoice.documentNoPrefix ||
+        (isEArchive ? settings.prefix_earsiv : settings.prefix_efatura) ||
+        ""
+    ).trim();
+    if (!prefix) {
+      const fetched = await fetchPrefixesFromKolay(creds, supplierVknForWs);
+      if (fetched.success) {
+        prefix = (isEArchive ? fetched.defaultEarsivPrefix : fetched.defaultEfaturaPrefix) || "";
+      }
+    }
+    if (!prefix) {
+      prefix = isEArchive ? "EAR" : "ESL";
+    }
 
     let xmlContent = String(invoice.xmlContent || "").trim();
     let documentUUID = String(invoice.uuid || invoice.documentUUID || "").trim();
@@ -655,7 +723,7 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
       documentUUID = built.uuid;
     }
 
-    const sendRes = await sendDocumentToKolay(creds, {
+    let sendRes = await sendDocumentToKolay(creds, {
       channel,
       documentUUID,
       xmlContent,
@@ -669,6 +737,50 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
       autoGenerateNumber: autoNumber,
       saveAsDraft: false,
     });
+
+    if (!sendRes.success) {
+      const errText = `${sendRes.explanation || ""} ${sendRes.cause || ""}`.toUpperCase();
+      if (
+        errText.includes("ÖN EK") ||
+        errText.includes("ON EK") ||
+        errText.includes("PREFIX") ||
+        errText.includes("SERİ") ||
+        errText.includes("SERI")
+      ) {
+        const fetched = await fetchPrefixesFromKolay(creds, supplierVknForWs);
+        const portalPrefix = isEArchive ? fetched.defaultEarsivPrefix : fetched.defaultEfaturaPrefix;
+        if (fetched.success && portalPrefix && portalPrefix.toUpperCase() !== prefix.slice(0, 3).toUpperCase()) {
+          prefix = portalPrefix;
+          try {
+            if (isMysqlConnected()) {
+              const pool = getPool();
+              const col = isEArchive ? "prefix_earsiv" : "prefix_efatura";
+              await pool.query(`UPDATE settings SET \`${col}\` = ? WHERE vkn = ?`, [prefix, vkn]);
+            }
+            const fbRow = getFallbackTable("settings", vkn)[0];
+            updateFallbackRow("settings", String(fbRow?.id || 1), vkn, {
+              ...(fbRow || {}),
+              ...(isEArchive ? { prefix_earsiv: prefix } : { prefix_efatura: prefix }),
+              vkn,
+            });
+          } catch {}
+          sendRes = await sendDocumentToKolay(creds, {
+            channel,
+            documentUUID,
+            xmlContent,
+            sourceUrn,
+            destinationUrn: isEArchive ? String(customer.email || destinationUrn || "") : destinationUrn,
+            documentNoPrefix: prefix,
+            localId: String(invoice.id || documentUUID),
+            documentId: autoNumber ? "" : String(invoice.id || ""),
+            documentDate: issueDate,
+            note: String(invoice.notes || invoice.note || ""),
+            autoGenerateNumber: autoNumber,
+            saveAsDraft: false,
+          });
+        }
+      }
+    }
 
     if (!sendRes.success) {
       const msg = sendRes.cause ? `${sendRes.explanation} (${sendRes.cause})` : sendRes.explanation;

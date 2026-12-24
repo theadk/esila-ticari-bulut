@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, Home, Users, Package, ShoppingCart, Settings, Box, FileText, ClipboardList } from 'lucide-react';
+import { Search, Home, Users, Package, ShoppingCart, Settings, Box, FileText, ClipboardList, Truck } from 'lucide-react';
 import { useKeyboardShortcuts } from '../lib/useKeyboardShortcuts';
 
 interface CommandPaletteProps {
@@ -18,6 +18,7 @@ const pages = [
   { id: 'satinalma', name: 'Satın Alma', icon: ShoppingCart, shortcut: 'M' },
   { id: 'uretim', name: 'Üretim & Reçete (BOM)', icon: Box, shortcut: 'B' },
   { id: 'efatura', name: 'E-Fatura / E-Arşiv', icon: FileText, shortcut: 'E' },
+  { id: 'eirsaliye', name: 'E-İrsaliye', icon: Truck, shortcut: 'I' },
   { id: 'depo', name: 'Depo & Transfer', icon: Box, shortcut: 'W' },
   { id: 'sayim', name: 'Stok Sayım', icon: ClipboardList, shortcut: 'K' },
   { id: 'kasa', name: 'Kasa & Banka', icon: ClipboardList, shortcut: 'F' },

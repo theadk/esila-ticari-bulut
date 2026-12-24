@@ -25,6 +25,7 @@ export const ALLOWED_TABLES = new Set([
   'reconciliations',
   'service_tickets',
   'e_invoices',
+  'e_despatches',
   'email_logs',
   'reminder_notes',
   'job_applications',
@@ -184,8 +185,28 @@ const RICH_HTML_KEYS = new Set([
   'content'
 ]);
 
+// Credential/secret fields are only passed to parameterized SQL or XML-escaped SOAP headers,
+// never rendered as raw HTML — exempt them from HTML/regex stripping so special characters survive intact.
+const CREDENTIAL_KEYS = new Set([
+  'password',
+  'efatura_password',
+  'efatura_username',
+  'efatura_apikey',
+  'apiKey',
+  'smtp_pass',
+  'sms_api_key',
+  'sms_api_hash',
+  'sms_token',
+  'accessToken',
+  'merchantKey',
+  'merchantSalt'
+]);
+
 function containsSqlInjection(value: unknown, keyName: string = ''): boolean {
   if (typeof value === 'string') {
+    if (CREDENTIAL_KEYS.has(keyName)) {
+      return /\x00/.test(value);
+    }
     if (BINARY_OR_XML_KEYS.has(keyName) || RICH_HTML_KEYS.has(keyName)) {
       return /\bFROM\s+INFORMATION_SCHEMA\b/i.test(value) || /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i.test(value);
     }
@@ -218,6 +239,9 @@ function containsSqlInjection(value: unknown, keyName: string = ''): boolean {
 
 function containsXssPayload(value: unknown, keyName: string = ''): boolean {
   if (typeof value === 'string') {
+    if (CREDENTIAL_KEYS.has(keyName)) {
+      return /\x00/.test(value);
+    }
     if (BINARY_OR_XML_KEYS.has(keyName)) {
       // Allow base64 image data URIs (data:image/...) but block data:text/html or <script>
       return /<\s*script\b/i.test(value) || /data\s*:\s*text\/html/i.test(value);
@@ -253,6 +277,9 @@ function containsXssPayload(value: unknown, keyName: string = ''): boolean {
 // Recursively sanitize all string inputs in an object/array in-place
 export function sanitizePayloadDeep<T>(value: T, keyName: string = ''): T {
   if (typeof value === 'string') {
+    if (CREDENTIAL_KEYS.has(keyName)) {
+      return value.replace(/\x00/g, '').slice(0, 512) as unknown as T;
+    }
     if (BINARY_OR_XML_KEYS.has(keyName)) {
       return value.replace(/\x00/g, '') as unknown as T;
     }

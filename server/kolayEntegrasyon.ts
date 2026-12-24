@@ -364,18 +364,20 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   const lineXmlParts = preparedLines.map((p, index) => {
     const { line, qty, taxRate, netUnitPrice, grossLine, discountRate, discountAmt, netLine } = p;
 
+    const roundedNetLine = Number(netLine.toFixed(2));
+    const roundedDiscountAmt = Number(discountAmt.toFixed(2));
     const lineTaxableForKdv =
       isSpecialBaseType && specialBaseTotal > 0 && sumNetLines > 0
-        ? Number(((netLine / sumNetLines) * specialBaseTotal).toFixed(2))
-        : netLine;
+        ? Number(((roundedNetLine / sumNetLines) * specialBaseTotal).toFixed(2))
+        : roundedNetLine;
     const lineTax = Number(((lineTaxableForKdv * taxRate) / 100).toFixed(2));
     const lineAccommodationTax =
       isAccommodationType && accommodationRate > 0
-        ? Number(((netLine * accommodationRate) / 100).toFixed(2))
+        ? Number(((roundedNetLine * accommodationRate) / 100).toFixed(2))
         : 0;
 
-    lineExtensionTotal += netLine;
-    totalDiscount += discountAmt;
+    lineExtensionTotal += roundedNetLine;
+    totalDiscount += roundedDiscountAmt;
     totalKdvAmount += lineTax;
     totalAccommodationTaxAmount += lineAccommodationTax;
 
@@ -383,23 +385,31 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     let exCode: string | undefined;
     let exReason: string | undefined;
     if (isExceptionType) {
-      exCode = line.exceptionCode || input.exceptionCode || "351";
-      exReason = line.exceptionReason || input.exceptionReason || activeException?.name || "KDV İstisnası";
-    } else if (isInvestmentIncentiveType) {
-      exCode = input.investmentIncentiveCode || input.exceptionCode || "308";
-      exReason = input.exceptionReason || "13/d Teşvikli Yatırım Mallarının Teslimi";
-    } else if (isSpecialBaseType) {
-      exCode = input.specialBaseCode || "812";
-      exReason = input.specialBaseReason || activeSpecialBase?.name || "Özel Matrah Şekline Tabi İşlem";
-    } else if (isExportRegisteredType) {
-      exCode = input.exportRegisteredCode || "701";
+      exCode = String(line.exceptionCode || input.exceptionCode || "351").trim() || "351";
+      const matchedEx = getExceptionByCode(exCode);
       exReason =
-        input.exportRegisteredReason ||
-        activeExportRegistered?.name ||
+        String(line.exceptionReason || input.exceptionReason || activeException?.name || matchedEx?.name || "").trim() ||
+        "KDV - İstisna Olmayan Diğer";
+    } else if (isInvestmentIncentiveType) {
+      exCode = String(input.investmentIncentiveCode || input.exceptionCode || "308").trim() || "308";
+      exReason = String(input.exceptionReason || "").trim() || "13/d Teşvikli Yatırım Mallarının Teslimi";
+    } else if (isSpecialBaseType) {
+      exCode = String(input.specialBaseCode || "812").trim() || "812";
+      exReason =
+        String(input.specialBaseReason || activeSpecialBase?.name || "").trim() ||
+        "Özel Matrah Şekline Tabi İşlem";
+    } else if (isExportRegisteredType) {
+      exCode = String(input.exportRegisteredCode || "701").trim() || "701";
+      exReason =
+        String(input.exportRegisteredReason || activeExportRegistered?.name || "").trim() ||
         "3065 s. KDV Kanununun 11/1-c Maddesi Kapsamındaki İhraç Kayıtlı Satışlar";
-    } else if (taxRate === 0 && (line.exceptionCode || input.exceptionCode)) {
-      exCode = line.exceptionCode || input.exceptionCode;
-      exReason = line.exceptionReason || input.exceptionReason || "KDV İstisnası";
+    } else if (taxRate === 0 || lineTax === 0) {
+      // GİB UBL-TR Schematron: Vergi miktarı 0 olan 0015 KDV için TaxExemptionReasonCode & TaxExemptionReason zorunludur
+      exCode = String(line.exceptionCode || input.exceptionCode || "351").trim() || "351";
+      const matchedEx = getExceptionByCode(exCode);
+      exReason =
+        String(line.exceptionReason || input.exceptionReason || matchedEx?.name || "").trim() ||
+        "KDV - İstisna Olmayan Diğer";
     }
 
     const kdvBucketKey = `0015|${taxRate}|${exCode || ""}`;
@@ -425,29 +435,29 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
         taxableAmount: 0,
         taxAmount: 0,
       };
-      accBucket.taxableAmount += netLine;
+      accBucket.taxableAmount += roundedNetLine;
       accBucket.taxAmount += lineAccommodationTax;
       taxBuckets.set(accKey, accBucket);
     }
 
     const unitCode = mapUnitToUblCode(line.unit);
-    const allowanceXml = discountAmt > 0
+    const allowanceXml = roundedDiscountAmt > 0
       ? `
     <cac:AllowanceCharge>
       <cbc:ChargeIndicator>false</cbc:ChargeIndicator>
       <cbc:MultiplierFactorNumeric>${(discountRate / 100).toFixed(4)}</cbc:MultiplierFactorNumeric>
-      <cbc:Amount currencyID="${escapeXml(currency)}">${discountAmt.toFixed(2)}</cbc:Amount>
-      <cbc:BaseAmount currencyID="${escapeXml(currency)}">${grossLine.toFixed(2)}</cbc:BaseAmount>
+      <cbc:Amount currencyID="${escapeXml(currency)}">${roundedDiscountAmt.toFixed(2)}</cbc:Amount>
+      <cbc:BaseAmount currencyID="${escapeXml(currency)}">${(roundedNetLine + roundedDiscountAmt).toFixed(2)}</cbc:BaseAmount>
     </cac:AllowanceCharge>`
       : "";
 
     const shouldEmitExemption = Boolean(
-      exCode && (taxRate === 0 || isSpecialBaseType || isExportRegisteredType || isInvestmentIncentiveType)
+      exCode && (taxRate === 0 || lineTax === 0 || isSpecialBaseType || isExportRegisteredType || isInvestmentIncentiveType)
     );
     const exemptionXml = shouldEmitExemption
       ? `
           <cbc:TaxExemptionReasonCode>${escapeXml(exCode)}</cbc:TaxExemptionReasonCode>
-          <cbc:TaxExemptionReason>${escapeXml(exReason || "KDV İstisnası")}</cbc:TaxExemptionReason>`
+          <cbc:TaxExemptionReason>${escapeXml(exReason || "KDV - İstisna Olmayan Diğer")}</cbc:TaxExemptionReason>`
       : "";
 
     const sellersIdXml = line.code
@@ -478,7 +488,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
       isAccommodationType && accommodationRate > 0
         ? `
       <cac:TaxSubtotal>
-        <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${netLine.toFixed(2)}</cbc:TaxableAmount>
+        <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${roundedNetLine.toFixed(2)}</cbc:TaxableAmount>
         <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineAccommodationTax.toFixed(2)}</cbc:TaxAmount>
         <cbc:CalculationSequenceNumeric>2</cbc:CalculationSequenceNumeric>
         <cbc:Percent>${accommodationRate}</cbc:Percent>
@@ -520,7 +530,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
     return `  <cac:InvoiceLine>
     <cbc:ID>${index + 1}</cbc:ID>
     <cbc:InvoicedQuantity unitCode="${escapeXml(unitCode)}">${qty}</cbc:InvoicedQuantity>
-    <cbc:LineExtensionAmount currencyID="${escapeXml(currency)}">${netLine.toFixed(2)}</cbc:LineExtensionAmount>${allowanceXml}
+    <cbc:LineExtensionAmount currencyID="${escapeXml(currency)}">${roundedNetLine.toFixed(2)}</cbc:LineExtensionAmount>${allowanceXml}
     <cac:TaxTotal>
       <cbc:TaxAmount currencyID="${escapeXml(currency)}">${lineTotalTax.toFixed(2)}</cbc:TaxAmount>
       <cac:TaxSubtotal>
@@ -619,15 +629,21 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
 
   const taxSubtotalsXml = Array.from(taxBuckets.values())
     .map((b, idx) => {
+      const isZeroKdv = b.taxTypeCode === "0015" && (b.percent === 0 || Number(b.taxAmount.toFixed(2)) === 0);
       const showEx = Boolean(
-        b.taxTypeCode === "0015" &&
-          b.exemptionCode &&
-          (b.percent === 0 || isSpecialBaseType || isExportRegisteredType || isInvestmentIncentiveType)
+        isZeroKdv ||
+          (b.taxTypeCode === "0015" &&
+            b.exemptionCode &&
+            (isSpecialBaseType || isExportRegisteredType || isInvestmentIncentiveType))
       );
+      const resolvedExCode = String(b.exemptionCode || "351").trim() || "351";
+      const resolvedExReason =
+        String(b.exemptionReason || getExceptionByCode(resolvedExCode)?.name || "").trim() ||
+        "KDV - İstisna Olmayan Diğer";
       const exXml = showEx
         ? `
-        <cbc:TaxExemptionReasonCode>${escapeXml(b.exemptionCode)}</cbc:TaxExemptionReasonCode>
-        <cbc:TaxExemptionReason>${escapeXml(b.exemptionReason || "KDV İstisnası")}</cbc:TaxExemptionReason>`
+        <cbc:TaxExemptionReasonCode>${escapeXml(resolvedExCode)}</cbc:TaxExemptionReasonCode>
+        <cbc:TaxExemptionReason>${escapeXml(resolvedExReason)}</cbc:TaxExemptionReason>`
         : "";
       return `    <cac:TaxSubtotal>
       <cbc:TaxableAmount currencyID="${escapeXml(currency)}">${b.taxableAmount.toFixed(2)}</cbc:TaxableAmount>
@@ -687,9 +703,9 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   if (isEArchive) {
     additionalDocRefs.push(`
   <cac:AdditionalDocumentReference>
-    <cbc:ID>${escapeXml(uuid)}</cbc:ID>
+    <cbc:ID>ELEKTRONIK</cbc:ID>
     <cbc:IssueDate>${escapeXml(issueDate)}</cbc:IssueDate>
-    <cbc:DocumentTypeCode>SendingType</cbc:DocumentTypeCode>
+    <cbc:DocumentTypeCode>GONDERIM_SEKLI</cbc:DocumentTypeCode>
     <cbc:DocumentType>ELEKTRONIK</cbc:DocumentType>
   </cac:AdditionalDocumentReference>`);
   }
@@ -770,7 +786,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   </cac:AdditionalDocumentReference>`);
   }
 
-  const eArchiveRefXml = `${invoicePeriodXml}${additionalDocRefs.join("")}`;
+  const additionalDocRefsXml = additionalDocRefs.join("");
 
   const docWithholdingXml = activeTevkifat && roundedWithholdingTotal > 0
     ? `
@@ -789,6 +805,49 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
       </cac:TaxCategory>
     </cac:TaxSubtotal>
   </cac:WithholdingTaxTotal>`
+    : "";
+
+  const supplierWebsiteXml = String(input.supplier.website || "").trim()
+    ? `
+      <cbc:WebsiteURI>${escapeXml(String(input.supplier.website).trim())}</cbc:WebsiteURI>`
+    : "";
+
+  const supplierContactParts: string[] = [];
+  if (String(input.supplier.phone || "").trim()) {
+    supplierContactParts.push(`        <cbc:Telephone>${escapeXml(String(input.supplier.phone).trim())}</cbc:Telephone>`);
+  }
+  if (String(input.supplier.email || "").trim()) {
+    supplierContactParts.push(`        <cbc:ElectronicMail>${escapeXml(String(input.supplier.email).trim())}</cbc:ElectronicMail>`);
+  }
+  const supplierContactXml = supplierContactParts.length > 0
+    ? `
+      <cac:Contact>
+${supplierContactParts.join("\n")}
+      </cac:Contact>`
+    : "";
+
+  const customerTaxOfficeTrim = String(input.customer.taxOffice || "").trim();
+  const customerTaxSchemeXml = customerTaxOfficeTrim
+    ? `
+      <cac:PartyTaxScheme>
+        <cac:TaxScheme>
+          <cbc:Name>${escapeXml(customerTaxOfficeTrim)}</cbc:Name>
+        </cac:TaxScheme>
+      </cac:PartyTaxScheme>`
+    : "";
+
+  const customerContactParts: string[] = [];
+  if (String(input.customer.phone || "").trim()) {
+    customerContactParts.push(`        <cbc:Telephone>${escapeXml(String(input.customer.phone).trim())}</cbc:Telephone>`);
+  }
+  if (String(input.customer.email || "").trim()) {
+    customerContactParts.push(`        <cbc:ElectronicMail>${escapeXml(String(input.customer.email).trim())}</cbc:ElectronicMail>`);
+  }
+  const customerContactXml = customerContactParts.length > 0
+    ? `
+      <cac:Contact>
+${customerContactParts.join("\n")}
+      </cac:Contact>`
     : "";
 
   const supplierPersonXml = supplierScheme === "TCKN"
@@ -818,8 +877,17 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
          xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
          xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
          xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2"
+         xmlns:ds="http://www.w3.org/2000/09/xmldsig#"
+         xmlns:xades="http://uri.etsi.org/01903/v1.3.2#"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2 UBL-Invoice-2.1.xsd">
+  <ext:UBLExtensions>
+    <ext:UBLExtension>
+      <ext:ExtensionContent>
+        <n4:auto-generated_for_wildcard xmlns:n4="http://www.altova.com/samplexml/other-namespace"/>
+      </ext:ExtensionContent>
+    </ext:UBLExtension>
+  </ext:UBLExtensions>
   <cbc:UBLVersionID>2.1</cbc:UBLVersionID>
   <cbc:CustomizationID>TR1.2</cbc:CustomizationID>
   <cbc:ProfileID>${escapeXml(profileId)}</cbc:ProfileID>
@@ -831,7 +899,7 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
   <cbc:InvoiceTypeCode>${escapeXml(invoiceTypeCode)}</cbc:InvoiceTypeCode>
 ${notesXml}
   <cbc:DocumentCurrencyCode>${escapeXml(currency)}</cbc:DocumentCurrencyCode>
-  <cbc:LineCountNumeric>${rawLines.length}</cbc:LineCountNumeric>${orderRefXml}${billingRefXml}${eArchiveRefXml}
+  <cbc:LineCountNumeric>${rawLines.length}</cbc:LineCountNumeric>${invoicePeriodXml}${orderRefXml}${billingRefXml}${additionalDocRefsXml}
   <cac:Signature>
     <cbc:ID schemeID="VKN_TCKN">${escapeXml(supplierVkn)}</cbc:ID>
     <cac:SignatoryParty>
@@ -854,8 +922,7 @@ ${notesXml}
     </cac:DigitalSignatureAttachment>
   </cac:Signature>
   <cac:AccountingSupplierParty>
-    <cac:Party>
-      <cbc:WebsiteURI>${escapeXml(input.supplier.website || "")}</cbc:WebsiteURI>
+    <cac:Party>${supplierWebsiteXml}
       <cac:PartyIdentification>
         <cbc:ID schemeID="${supplierScheme}">${escapeXml(supplierVkn)}</cbc:ID>
       </cac:PartyIdentification>
@@ -874,11 +941,7 @@ ${notesXml}
         <cac:TaxScheme>
           <cbc:Name>${escapeXml(input.supplier.taxOffice || "Vergi Dairesi")}</cbc:Name>
         </cac:TaxScheme>
-      </cac:PartyTaxScheme>
-      <cac:Contact>
-        <cbc:Telephone>${escapeXml(input.supplier.phone || "")}</cbc:Telephone>
-        <cbc:ElectronicMail>${escapeXml(input.supplier.email || "")}</cbc:ElectronicMail>
-      </cac:Contact>${supplierPersonXml}
+      </cac:PartyTaxScheme>${supplierContactXml}${supplierPersonXml}
     </cac:Party>
   </cac:AccountingSupplierParty>
   <cac:AccountingCustomerParty>
@@ -896,16 +959,7 @@ ${notesXml}
         <cac:Country>
           <cbc:Name>${escapeXml(input.customer.country || "Türkiye")}</cbc:Name>
         </cac:Country>
-      </cac:PostalAddress>
-      <cac:PartyTaxScheme>
-        <cac:TaxScheme>
-          <cbc:Name>${escapeXml(input.customer.taxOffice || "")}</cbc:Name>
-        </cac:TaxScheme>
-      </cac:PartyTaxScheme>
-      <cac:Contact>
-        <cbc:Telephone>${escapeXml(input.customer.phone || "")}</cbc:Telephone>
-        <cbc:ElectronicMail>${escapeXml(input.customer.email || "")}</cbc:ElectronicMail>
-      </cac:Contact>${customerPersonXml}
+      </cac:PostalAddress>${customerTaxSchemeXml}${customerContactXml}${customerPersonXml}
     </cac:Party>
   </cac:AccountingCustomerParty>${exchangeRateXml}
   <cac:TaxTotal>
@@ -1095,6 +1149,32 @@ export function decodeBase64DocumentContent(base64Content?: string): {
   return { rawBuffer: buf, xmlText: buf.toString("utf-8"), isZip: false, isPdf: false };
 }
 
+export function isKolaySuccessCode(code: unknown, explanation?: unknown, cause?: unknown): boolean {
+  const clean = String(code ?? "").trim().toUpperCase();
+  if (/^0+$/.test(clean) || clean === "200" || clean === "OK" || clean === "SUCCESS") {
+    return true;
+  }
+  const causeText = String(cause ?? "").trim();
+  const expLower = String(explanation ?? "").trim().toLowerCase();
+  if (
+    !causeText &&
+    expLower &&
+    !expLower.includes("hata") &&
+    !expLower.includes("başarısız") &&
+    !expLower.includes("basarisiz") &&
+    (expLower.includes("başarıyla alındı") ||
+      expLower.includes("basariyla alindi") ||
+      expLower.includes("başarıyla gönderildi") ||
+      expLower.includes("basariyla gonderildi") ||
+      expLower.includes("başarıyla kaydedildi") ||
+      expLower.includes("başarıyla iptal edildi") ||
+      expLower.includes("başarıyla tamamlandı"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function mapGibStatusCode(
   stateCode?: string | number,
   stateExplanation?: string,
@@ -1114,7 +1194,7 @@ export function mapGibStatusCode(
   }
   if (
     codeStr === "1300" ||
-    codeStr === "0" ||
+    /^0+$/.test(codeStr) ||
     respUpper === "KABUL" ||
     expLower.includes("başarıyla tamamlandı") ||
     expLower.includes("basariyla tamamlandi") ||
@@ -1143,13 +1223,438 @@ export function mapGibStatusCode(
   return "Gönderildi";
 }
 
-export async function testKolayConnection(creds: KolayCredentials, vkn: string) {
+function normalizeUrnAlias(raw: unknown): string {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  return value;
+}
+
+function classifyAliasRole(alias: string, typeHint?: string): "GB" | "PK" | "UNKNOWN" {
+  const hint = String(typeHint || "").trim().toUpperCase();
+  const lower = alias.toLowerCase();
+  if (hint === "GB" || hint.includes("GONDERICI") || hint.includes("GÖNDERİCİ") || hint.includes("SENDER")) {
+    return "GB";
+  }
+  if (hint === "PK" || hint.includes("POSTA") || hint.includes("ALICI") || hint.includes("RECEIVER")) {
+    return "PK";
+  }
+  if (lower.includes("defaultgb") || lower.includes(":gb") || lower.includes("_gb") || lower.includes("-gb") || /urn:mail:[^@]*gb@/i.test(lower)) {
+    return "GB";
+  }
+  if (lower.includes("defaultpk") || lower.includes(":pk") || lower.includes("_pk") || lower.includes("-pk") || /urn:mail:[^@]*pk@/i.test(lower)) {
+    return "PK";
+  }
+  return "UNKNOWN";
+}
+
+function pickPreferredAlias(aliases: string[], kind: "GB" | "PK"): string {
+  if (!aliases.length) return "";
+  const preferredToken = kind === "GB" ? "defaultgb" : "defaultpk";
+  const exactPreferred = aliases.find((a) => a.toLowerCase().includes(preferredToken));
+  return exactPreferred || aliases[0];
+}
+
+function extractAliasesFromUserQueryResponse(res: any): Array<{ alias: string; title?: string; type?: string; vkn?: string }> {
+  const ret = res?.body?.return;
+  if (!ret) return [];
+  const items = toArray(ret.users || ret.user || ret.aliases || ret);
+  const out: Array<{ alias: string; title?: string; type?: string; vkn?: string }> = [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      const cleaned = normalizeUrnAlias(item);
+      if (cleaned.includes("urn:") || cleaned.includes("@")) {
+        out.push({ alias: cleaned });
+      }
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const alias = normalizeUrnAlias(item.etiket || item.alias || item.identifier || item.urn);
+    if (!alias) continue;
+    out.push({
+      alias,
+      title: item.unvan_ad ? String(item.unvan_ad) : (item.title ? String(item.title) : undefined),
+      type: item.etiketKayitTuru ? String(item.etiketKayitTuru) : (item.tip ? String(item.tip) : undefined),
+      vkn: item.vkn_tckn ? String(item.vkn_tckn).replace(/\D/g, "") : undefined,
+    });
+  }
+  return out;
+}
+
+function extractAliasesFromUserAddressInfo(res: any): {
+  gbList: string[];
+  pkList: string[];
+  vkn?: string;
+} {
+  const retList = toArray(res?.body?.return);
+  const gbSet = new Set<string>();
+  const pkSet = new Set<string>();
+  let vkn: string | undefined;
+
+  for (const item of retList) {
+    if (!item || typeof item !== "object") continue;
+    if (!vkn && item.vkn_tckn) {
+      vkn = String(item.vkn_tckn).replace(/\D/g, "");
+    }
+    // Official KolayEntegrasyon InvoiceWS UserAddresInfo fields: gbList & pkList
+    const rawGb = toArray(item.gbList || item.senderboxAliases || item.gbAliases);
+    for (const entry of rawGb) {
+      const a = normalizeUrnAlias(typeof entry === "string" ? entry : entry?.alias || entry?.etiket);
+      if (a) gbSet.add(a);
+    }
+    const rawPk = toArray(item.pkList || item.receiverboxAliases || item.pkAliases || item.aliases);
+    for (const entry of rawPk) {
+      const a = normalizeUrnAlias(typeof entry === "string" ? entry : entry?.alias || entry?.etiket);
+      if (a) pkSet.add(a);
+    }
+  }
+
+  return {
+    gbList: Array.from(gbSet),
+    pkList: Array.from(pkSet),
+    vkn,
+  };
+}
+
+export async function fetchOwnAliasesFromKolay(creds: KolayCredentials, vkn?: string) {
   const cleanVkn = String(vkn || "").replace(/\D/g, "");
-  const [creditRes, gbRes, pkRes, prefixRes] = await Promise.all([
-    callKolaySoap("invoice", "getCustomerCreditCount", `<vkn_tckn>${escapeXml(cleanVkn)}</vkn_tckn>`, creds),
+  const hasValidVkn = cleanVkn.length === 10 || cleanVkn.length === 11;
+
+  const calls: Array<Promise<{ ok: boolean; status: number; rawXml: string; body: any; fault?: string }>> = [
     callKolaySoap("invoice", "getCustomerGBList", "", creds),
     callKolaySoap("invoice", "getCustomerPKList", "", creds),
+  ];
+
+  if (hasValidVkn) {
+    calls.push(
+      callKolaySoap("invoice", "getUserAliases", `<vknTcknList>${escapeXml(cleanVkn)}</vknTcknList>`, creds),
+      callKolaySoap("query", "GetPKList", `<vknTckn>${escapeXml(cleanVkn)}</vknTckn>`, creds)
+    );
+  }
+
+  const results = await Promise.all(calls);
+  const [gbRes, pkRes, userAliasRes, queryPkRes] = results;
+
+  const anyOk = results.some((r) => r && r.ok);
+  if (!anyOk) {
+    return {
+      success: false,
+      gbAliases: [] as string[],
+      pkAliases: [] as string[],
+      defaultGbAlias: "",
+      defaultPkAlias: "",
+      error: gbRes?.fault || pkRes?.fault || userAliasRes?.fault || queryPkRes?.fault || "GB / PK etiketleri web servisten çekilemedi.",
+    };
+  }
+
+  const gbSet = new Set<string>();
+  const pkSet = new Set<string>();
+
+  // 1. Direct customer GB list from InvoiceWS.getCustomerGBList
+  if (gbRes?.ok) {
+    for (const item of extractAliasesFromUserQueryResponse(gbRes)) {
+      if (!hasValidVkn || !item.vkn || item.vkn === cleanVkn) {
+        gbSet.add(item.alias);
+      }
+    }
+    if (gbSet.size === 0) {
+      for (const item of extractAliasesFromUserQueryResponse(gbRes)) {
+        gbSet.add(item.alias);
+      }
+    }
+  }
+
+  // 2. Direct customer PK list from InvoiceWS.getCustomerPKList
+  if (pkRes?.ok) {
+    for (const item of extractAliasesFromUserQueryResponse(pkRes)) {
+      if (!hasValidVkn || !item.vkn || item.vkn === cleanVkn) {
+        pkSet.add(item.alias);
+      }
+    }
+    if (pkSet.size === 0) {
+      for (const item of extractAliasesFromUserQueryResponse(pkRes)) {
+        pkSet.add(item.alias);
+      }
+    }
+  }
+
+  // 3. InvoiceWS.getUserAliases(vknTcknList) -> UserAddresInfo { gbList, pkList }
+  if (userAliasRes?.ok) {
+    const addrInfo = extractAliasesFromUserAddressInfo(userAliasRes);
+    addrInfo.gbList.forEach((a) => gbSet.add(a));
+    addrInfo.pkList.forEach((a) => pkSet.add(a));
+  }
+
+  // 4. QueryDocumentWS.GetPKList(vknTckn)
+  if (queryPkRes?.ok) {
+    for (const item of extractAliasesFromUserQueryResponse(queryPkRes)) {
+      const role = classifyAliasRole(item.alias, item.type);
+      if (role === "GB") gbSet.add(item.alias);
+      else pkSet.add(item.alias);
+    }
+  }
+
+  const gbAliases = Array.from(gbSet);
+  const pkAliases = Array.from(pkSet);
+
+  return {
+    success: true,
+    gbAliases,
+    pkAliases,
+    defaultGbAlias: pickPreferredAlias(gbAliases, "GB"),
+    defaultPkAlias: pickPreferredAlias(pkAliases, "PK"),
+  };
+}
+
+export interface KolayPrefixItem {
+  prefix: string; // 3-char series code (e.g. "EAR", "ESL")
+  rawKey: string; // raw key returned by webservice (e.g. "EAR" or "EAR2026")
+  channel: "E-Fatura" | "E-Arşiv";
+  active: boolean;
+  lastInvoiceId?: string;
+  lastInvoiceDate?: string;
+  nextSequence?: number;
+}
+
+function parseRawPrefixDocs(
+  res: any,
+  defaultChannel: "E-Fatura" | "E-Arşiv"
+): KolayPrefixItem[] {
+  const ret = res?.body?.return;
+  if (!ret) return [];
+  const rawList = toArray(ret.documents || ret.prefixList || ret.prefixCodeList || ret);
+  const items: KolayPrefixItem[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of rawList) {
+    if (!entry) continue;
+    let rawKey = "";
+    let typeHint = "";
+    let active = true;
+
+    if (typeof entry === "string") {
+      rawKey = entry.trim();
+    } else if (typeof entry === "object") {
+      // Official KolayEntegrasyon DocumentQueryResponse -> ResponseDocument uses document_id (or prefixKey/prefix/code)
+      rawKey = String(
+        entry.document_id ||
+          entry.prefixKey ||
+          entry.prefix ||
+          entry.code ||
+          entry.reserved1 ||
+          ""
+      ).trim();
+      typeHint = String(
+        entry.prefixType ||
+          entry.document_type_code ||
+          entry.document_profile ||
+          entry.reserved2 ||
+          entry.state_explanation ||
+          ""
+      ).trim();
+
+      const activeRaw = entry.active ?? entry.isOk ?? entry.state_code ?? entry.reserved3 ?? entry.cancelled;
+      if (activeRaw !== undefined && activeRaw !== null && activeRaw !== "") {
+        const s = String(activeRaw).trim().toLowerCase();
+        if (s === "false" || s === "0" || s === "pasif" || s === "passive" || s === "iptal") {
+          active = false;
+        }
+      }
+      if (String(entry.cancelled || "").trim().toLowerCase() === "true") {
+        active = false;
+      }
+    }
+
+    if (!rawKey) continue;
+    const cleaned = rawKey.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    // Valid GİB series prefix is 3 alphanumeric chars (e.g. "EAR") or 3 chars + 4-digit year (e.g. "EAR2026")
+    if (cleaned.length < 3) continue;
+    const prefix3 = cleaned.slice(0, 3);
+    if (!/^[A-Z0-9]{3}$/.test(prefix3)) continue;
+
+    let channel: "E-Fatura" | "E-Arşiv" = defaultChannel;
+    const upperHint = typeHint.toUpperCase();
+    if (upperHint.includes("EARSIV") || upperHint.includes("E-ARSIV") || upperHint.includes("ARSIV")) {
+      channel = "E-Arşiv";
+    } else if (upperHint.includes("EFATURA") || upperHint === "PREFIXCODE") {
+      channel = "E-Fatura";
+    } else if (
+      upperHint.includes("DESPATCH") ||
+      upperHint.includes("VOUCHER") ||
+      upperHint.includes("RECEIPT") ||
+      upperHint.includes("EXCHANGE") ||
+      upperHint.includes("EXPENSE") ||
+      upperHint.includes("SIGORTA")
+    ) {
+      // Skip non-invoice prefixes (e-İrsaliye, e-SMM, e-MM, etc.)
+      continue;
+    }
+
+    const dedupeKey = `${channel}|${prefix3}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    items.push({
+      prefix: prefix3,
+      rawKey: cleaned,
+      channel,
+      active,
+    });
+  }
+
+  // Active prefixes first
+  items.sort((a, b) => Number(b.active) - Number(a.active));
+  return items;
+}
+
+function extractSequenceFromInvoiceId(invoiceId?: string): number | undefined {
+  const clean = String(invoiceId || "").trim().toUpperCase();
+  const match = clean.match(/^[A-Z0-9]{3}\d{4}(\d{1,9})$/);
+  if (!match) return undefined;
+  const num = parseInt(match[1], 10);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+export async function fetchPrefixesFromKolay(creds: KolayCredentials, vkn?: string) {
+  const cleanVkn = String(vkn || "").replace(/\D/g, "");
+  const hasValidVkn = cleanVkn.length === 10 || cleanVkn.length === 11;
+
+  const [invPrefixRes, earPrefixRes] = await Promise.all([
     callKolaySoap("invoice", "getPrefixList", "", creds),
+    callKolaySoap("earchive", "getPrefixList", "", creds),
+  ]);
+
+  if (!invPrefixRes.ok && !earPrefixRes.ok) {
+    return {
+      success: false,
+      efaturaPrefixes: [] as KolayPrefixItem[],
+      earsivPrefixes: [] as KolayPrefixItem[],
+      defaultEfaturaPrefix: "",
+      defaultEarsivPrefix: "",
+      defaultEfaturaNextSeq: undefined as number | undefined,
+      defaultEarsivNextSeq: undefined as number | undefined,
+      prefixes: [] as string[],
+      error: invPrefixRes.fault || earPrefixRes.fault || "Fatura seri ön ekleri web servisten çekilemedi.",
+    };
+  }
+
+  const parsedInv = invPrefixRes.ok ? parseRawPrefixDocs(invPrefixRes, "E-Fatura") : [];
+  const parsedEar = earPrefixRes.ok ? parseRawPrefixDocs(earPrefixRes, "E-Arşiv") : [];
+
+  const efMap = new Map<string, KolayPrefixItem>();
+  const eaMap = new Map<string, KolayPrefixItem>();
+
+  for (const item of [...parsedInv, ...parsedEar]) {
+    const targetMap = item.channel === "E-Arşiv" ? eaMap : efMap;
+    if (!targetMap.has(item.prefix) || (item.active && !targetMap.get(item.prefix)?.active)) {
+      targetMap.set(item.prefix, item);
+    }
+  }
+
+  const efaturaPrefixes = Array.from(efMap.values()).sort((a, b) => Number(b.active) - Number(a.active));
+  const earsivPrefixes = Array.from(eaMap.values()).sort((a, b) => Number(b.active) - Number(a.active));
+
+  // Optionally enrich top prefixes with GetLastInvoiceIdAndDate when VKN is available
+  if (hasValidVkn) {
+    const yearStr = String(new Date().getFullYear());
+    const buildPrefixQueryArgs = (list: KolayPrefixItem[]) =>
+      list
+        .slice(0, 10)
+        .map((p) => `<documentIdPrefix>${escapeXml(`${p.prefix}${yearStr}`)}</documentIdPrefix>`)
+        .join("");
+
+    const lastCalls: Array<Promise<void>> = [];
+
+    if (efaturaPrefixes.length > 0) {
+      lastCalls.push(
+        callKolaySoap(
+          "query",
+          "GetLastInvoiceIdAndDate",
+          `<source_id>${escapeXml(cleanVkn)}</source_id>${buildPrefixQueryArgs(efaturaPrefixes)}`,
+          creds,
+          12000
+        )
+          .then((r) => {
+            if (!r.ok) return;
+            const docs = toArray(r.body?.return?.documents);
+            for (const d of docs) {
+              const docId = String(d?.document_id || "").trim().toUpperCase();
+              const docDate = String(d?.document_issue_date || d?.system_creation_time || "").slice(0, 10);
+              if (docId.length >= 3) {
+                const matchItem = efaturaPrefixes.find((p) => p.prefix === docId.slice(0, 3));
+                if (matchItem) {
+                  matchItem.lastInvoiceId = docId;
+                  if (docDate) matchItem.lastInvoiceDate = docDate;
+                  const seq = extractSequenceFromInvoiceId(docId);
+                  if (seq !== undefined) matchItem.nextSequence = seq + 1;
+                }
+              }
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (earsivPrefixes.length > 0) {
+      lastCalls.push(
+        callKolaySoap(
+          "earchive",
+          "GetLastInvoiceIdAndDate",
+          `<source_id>${escapeXml(cleanVkn)}</source_id>${buildPrefixQueryArgs(earsivPrefixes)}`,
+          creds,
+          12000
+        )
+          .then((r) => {
+            if (!r.ok) return;
+            const docs = toArray(r.body?.return?.documents);
+            for (const d of docs) {
+              const docId = String(d?.document_id || "").trim().toUpperCase();
+              const docDate = String(d?.document_issue_date || d?.system_creation_time || "").slice(0, 10);
+              if (docId.length >= 3) {
+                const matchItem = earsivPrefixes.find((p) => p.prefix === docId.slice(0, 3));
+                if (matchItem) {
+                  matchItem.lastInvoiceId = docId;
+                  if (docDate) matchItem.lastInvoiceDate = docDate;
+                  const seq = extractSequenceFromInvoiceId(docId);
+                  if (seq !== undefined) matchItem.nextSequence = seq + 1;
+                }
+              }
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (lastCalls.length > 0) {
+      await Promise.all(lastCalls);
+    }
+  }
+
+  const defaultEf = efaturaPrefixes.find((p) => p.active) || efaturaPrefixes[0];
+  const defaultEa = earsivPrefixes.find((p) => p.active) || earsivPrefixes[0];
+
+  return {
+    success: true,
+    efaturaPrefixes,
+    earsivPrefixes,
+    defaultEfaturaPrefix: defaultEf?.prefix || "",
+    defaultEarsivPrefix: defaultEa?.prefix || "",
+    defaultEfaturaNextSeq: defaultEf?.nextSequence,
+    defaultEarsivNextSeq: defaultEa?.nextSequence,
+    prefixes: Array.from(
+      new Set([
+        ...efaturaPrefixes.map((p) => p.prefix),
+        ...earsivPrefixes.map((p) => p.prefix),
+      ])
+    ),
+  };
+}
+
+export async function testKolayConnection(creds: KolayCredentials, vkn: string) {
+  const cleanVkn = String(vkn || "").replace(/\D/g, "");
+  const [creditRes, ownAliases, prefixData] = await Promise.all([
+    callKolaySoap("invoice", "getCustomerCreditCount", `<vkn_tckn>${escapeXml(cleanVkn)}</vkn_tckn>`, creds),
+    fetchOwnAliasesFromKolay(creds, cleanVkn),
+    fetchPrefixesFromKolay(creds, cleanVkn),
   ]);
 
   if (!creditRes.ok) {
@@ -1160,8 +1665,8 @@ export async function testKolayConnection(creds: KolayCredentials, vkn: string) 
   }
 
   const creditReturn = creditRes.body?.return || {};
-  const code = String(creditReturn.code ?? "");
-  if (code && code !== "0" && code !== "200") {
+  const code = String(creditReturn.code ?? "").trim();
+  if (code && !isKolaySuccessCode(code, creditReturn.explanation)) {
     return {
       success: false,
       code,
@@ -1169,101 +1674,286 @@ export async function testKolayConnection(creds: KolayCredentials, vkn: string) 
     };
   }
 
-  const parseAliasList = (res: any): string[] => {
-    const ret = res?.body?.return;
-    if (!ret) return [];
-    const items = toArray(ret.users || ret.user || ret.aliases || ret);
-    const list: string[] = [];
-    for (const item of items) {
-      if (typeof item === "string" && item.includes("urn:")) list.push(item);
-      else if (item?.etiket) list.push(String(item.etiket));
-      else if (item?.alias) list.push(String(item.alias));
-      else if (item?.identifier) list.push(String(item.identifier));
-    }
-    return Array.from(new Set(list));
-  };
-
-  const prefixes = toArray(prefixRes?.body?.return?.prefixList || prefixRes?.body?.return)
-    .map((p: any) => (typeof p === "string" ? p : p?.prefix || p?.code || ""))
-    .filter(Boolean);
-
   return {
     success: true,
     code: code || "0",
     explanation: creditReturn.explanation || "Esila Efatura servisine başarıyla bağlanıldı.",
     totalCredit: Number(creditReturn.totalCredit) || 0,
     remainCredit: Number(creditReturn.remainCredit) || 0,
-    gbAliases: parseAliasList(gbRes),
-    pkAliases: parseAliasList(pkRes),
-    prefixes,
+    gbAliases: ownAliases.gbAliases,
+    pkAliases: ownAliases.pkAliases,
+    defaultGbAlias: ownAliases.defaultGbAlias,
+    defaultPkAlias: ownAliases.defaultPkAlias,
+    prefixes: prefixData.prefixes,
+    efaturaPrefixes: prefixData.efaturaPrefixes,
+    earsivPrefixes: prefixData.earsivPrefixes,
+    defaultEfaturaPrefix: prefixData.defaultEfaturaPrefix,
+    defaultEarsivPrefix: prefixData.defaultEarsivPrefix,
+    defaultEfaturaNextSeq: prefixData.defaultEfaturaNextSeq,
+    defaultEarsivNextSeq: prefixData.defaultEarsivNextSeq,
   };
 }
 
 export async function checkTaxpayerOnKolay(creds: KolayCredentials, vknTckn: string) {
   const cleanVkn = String(vknTckn || "").replace(/\D/g, "");
   if (cleanVkn.length !== 10 && cleanVkn.length !== 11) {
-    return { success: false, isEFaturaUser: false, aliases: [], error: "Geçerli 10 veya 11 haneli VKN/TCKN giriniz." };
-  }
-
-  const [isUserRes, aliasRes, queryUserRes] = await Promise.all([
-    callKolaySoap("earchive", "isEFaturaUser", `<vkn_tckn>${escapeXml(cleanVkn)}</vkn_tckn>`, creds),
-    callKolaySoap("invoice", "getUserAliases", `<vknTcknList>${escapeXml(cleanVkn)}</vknTcknList>`, creds),
-    callKolaySoap("query", "QueryUsers", `<startdate></startdate><finishDate></finishDate><vkn_tckn>${escapeXml(cleanVkn)}</vkn_tckn>`, creds),
-  ]);
-
-  if (!isUserRes.ok && !aliasRes.ok && !queryUserRes.ok) {
     return {
       success: false,
       isEFaturaUser: false,
       aliases: [],
-      error: isUserRes.fault || aliasRes.fault || queryUserRes.fault || "Mükellef sorgulanamadı.",
+      pkAliases: [],
+      gbAliases: [],
+      defaultPkAlias: "",
+      defaultGbAlias: "",
+      error: "Geçerli 10 veya 11 haneli VKN/TCKN giriniz.",
     };
   }
 
-  const aliases: Array<{ alias: string; title?: string; type?: string }> = [];
+  const [isUserRes, aliasRes, getPkRes, queryUserRes] = await Promise.all([
+    callKolaySoap("earchive", "isEFaturaUser", `<vkn_tckn>${escapeXml(cleanVkn)}</vkn_tckn>`, creds),
+    callKolaySoap("invoice", "getUserAliases", `<vknTcknList>${escapeXml(cleanVkn)}</vknTcknList>`, creds),
+    callKolaySoap("query", "GetPKList", `<vknTckn>${escapeXml(cleanVkn)}</vknTckn>`, creds),
+    callKolaySoap("query", "QueryUsers", `<startdate></startdate><finishDate></finishDate><vkn_tckn>${escapeXml(cleanVkn)}</vkn_tckn>`, creds),
+  ]);
 
-  // Extract from QueryUsers
-  const qUsers = toArray(queryUserRes?.body?.return?.users);
-  for (const u of qUsers) {
-    if (u?.etiket) {
-      aliases.push({
-        alias: String(u.etiket),
-        title: u.unvan_ad ? String(u.unvan_ad) : undefined,
-        type: u.etiketKayitTuru ? String(u.etiketKayitTuru) : (u.tip ? String(u.tip) : undefined),
-      });
+  if (!isUserRes.ok && !aliasRes.ok && !getPkRes.ok && !queryUserRes.ok) {
+    return {
+      success: false,
+      isEFaturaUser: false,
+      aliases: [],
+      pkAliases: [],
+      gbAliases: [],
+      defaultPkAlias: "",
+      defaultGbAlias: "",
+      error: isUserRes.fault || aliasRes.fault || getPkRes.fault || queryUserRes.fault || "Mükellef sorgulanamadı.",
+    };
+  }
+
+  const pkMap = new Map<string, { alias: string; title?: string; type: string }>();
+  const gbMap = new Map<string, { alias: string; title?: string; type: string }>();
+  let resolvedTitle = "";
+
+  const addPk = (alias: string, title?: string, type = "PK") => {
+    const clean = normalizeUrnAlias(alias);
+    if (!clean) return;
+    if (title && !resolvedTitle) resolvedTitle = title;
+    if (!pkMap.has(clean)) {
+      pkMap.set(clean, { alias: clean, title: title || resolvedTitle || undefined, type });
+    } else if (title && !pkMap.get(clean)?.title) {
+      pkMap.set(clean, { ...pkMap.get(clean)!, title });
+    }
+  };
+
+  const addGb = (alias: string, title?: string, type = "GB") => {
+    const clean = normalizeUrnAlias(alias);
+    if (!clean) return;
+    if (title && !resolvedTitle) resolvedTitle = title;
+    if (!gbMap.has(clean)) {
+      gbMap.set(clean, { alias: clean, title: title || resolvedTitle || undefined, type });
+    } else if (title && !gbMap.get(clean)?.title) {
+      gbMap.set(clean, { ...gbMap.get(clean)!, title });
+    }
+  };
+
+  // 1. InvoiceWS.getUserAliases -> authoritative separated pkList & gbList
+  if (aliasRes.ok) {
+    const addr = extractAliasesFromUserAddressInfo(aliasRes);
+    addr.pkList.forEach((a) => addPk(a, undefined, "PK"));
+    addr.gbList.forEach((a) => addGb(a, undefined, "GB"));
+  }
+
+  // 2. QueryDocumentWS.GetPKList -> PK aliases + company title
+  if (getPkRes.ok) {
+    for (const u of extractAliasesFromUserQueryResponse(getPkRes)) {
+      if (u.title && !resolvedTitle) resolvedTitle = u.title;
+      const role = classifyAliasRole(u.alias, u.type);
+      if (role === "GB") addGb(u.alias, u.title, u.type || "GB");
+      else addPk(u.alias, u.title, u.type || "PK");
     }
   }
 
-  // Extract from getUserAliases if QueryUsers was empty
-  if (aliases.length === 0 && aliasRes.ok) {
-    const retList = toArray(aliasRes?.body?.return);
-    for (const item of retList) {
-      const pkList = toArray(item?.receiverboxAliases || item?.pkAliases || item?.aliases);
-      for (const pk of pkList) {
-        const a = typeof pk === "string" ? pk : pk?.alias || pk?.etiket;
-        if (a) {
-          aliases.push({
-            alias: String(a),
-            title: item?.title ? String(item.title) : undefined,
-            type: "PK",
-          });
-        }
-      }
+  // 3. QueryDocumentWS.QueryUsers -> title + PK/GB aliases
+  if (queryUserRes.ok) {
+    for (const u of extractAliasesFromUserQueryResponse(queryUserRes)) {
+      if (u.title && !resolvedTitle) resolvedTitle = u.title;
+      const role = classifyAliasRole(u.alias, u.type);
+      if (role === "GB") addGb(u.alias, u.title, u.type || "GB");
+      else addPk(u.alias, u.title, u.type || "PK");
     }
   }
+
+  // Fill title onto any entries parsed before QueryUsers/GetPKList ran
+  if (resolvedTitle) {
+    for (const [k, v] of pkMap.entries()) {
+      if (!v.title) pkMap.set(k, { ...v, title: resolvedTitle });
+    }
+    for (const [k, v] of gbMap.entries()) {
+      if (!v.title) gbMap.set(k, { ...v, title: resolvedTitle });
+    }
+  }
+
+  const pkEntries = Array.from(pkMap.values());
+  const gbEntries = Array.from(gbMap.values());
+  const pkAliasStrings = pkEntries.map((e) => e.alias);
+  const gbAliasStrings = gbEntries.map((e) => e.alias);
+
+  // `aliases` stays backward-compatible for receiver PK dropdowns (PK aliases first)
+  const aliases = pkEntries.length > 0 ? pkEntries : gbEntries;
+  const defaultPkAlias = pickPreferredAlias(pkAliasStrings, "PK") || gbAliasStrings[0] || "";
+  const defaultGbAlias = pickPreferredAlias(gbAliasStrings, "GB");
 
   const isUserRaw = String(isUserRes?.body?.return ?? "").toLowerCase();
-  const isEFaturaUser = isUserRaw === "true" || isUserRaw === "1" || aliases.length > 0;
+  const isEFaturaUser = isUserRaw === "true" || isUserRaw === "1" || pkEntries.length > 0 || gbEntries.length > 0;
 
   return {
     success: true,
     vknTckn: cleanVkn,
     isEFaturaUser,
     recommendedChannel: isEFaturaUser ? ("E-Fatura" as const) : ("E-Arşiv" as const),
-    defaultPkAlias: aliases[0]?.alias || "",
-    title: aliases[0]?.title || "",
+    defaultPkAlias,
+    defaultGbAlias,
+    title: resolvedTitle,
     aliases,
+    pkAliases: pkAliasStrings,
+    gbAliases: gbAliasStrings,
   };
+}
+
+function normalizeKolayDocumentNoPrefix(
+  rawPrefix: string | undefined,
+  documentDate: string | undefined,
+  isEArchive: boolean
+): { prefix3: string; prefixWithYear: string } {
+  const fallback3 = isEArchive ? "EAR" : "ESL";
+  const trMap: Record<string, string> = {
+    ç: "C", Ç: "C", ğ: "G", Ğ: "G", ı: "I", İ: "I",
+    ö: "O", Ö: "O", ş: "S", Ş: "S", ü: "U", Ü: "U",
+  };
+  const transliterated = String(rawPrefix || "")
+    .trim()
+    .replace(/[çÇğĞıİöÖşŞüÜ]/g, (ch) => trMap[ch] || ch)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+
+  const yearMatch = String(documentDate || "").match(/^(\d{4})/);
+  const invoiceYear = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
+
+  let prefix3 = transliterated.slice(0, 3);
+  if (prefix3.length < 3) {
+    prefix3 = (prefix3 + fallback3).slice(0, 3);
+  }
+
+  return {
+    prefix3,
+    prefixWithYear: `${prefix3}${invoiceYear}`,
+  };
+}
+
+const UBL_EXTENSION_PLACEHOLDER =
+  '<n4:auto-generated_for_wildcard xmlns:n4="http://www.altova.com/samplexml/other-namespace"/>';
+
+function ensureUblTrExtensions(xml: string, isEArchive = false, issueDate?: string): string {
+  let out = String(xml || "");
+  if (!out || !/<Invoice[\s>]/i.test(out)) {
+    return out;
+  }
+  if (!/UBLExtensions/i.test(out)) {
+    out = out.replace(/<Invoice(\s[^>]*)?>/i, (openTag) => {
+      let updatedOpenTag = openTag;
+      if (!/xmlns:ext\s*=/i.test(updatedOpenTag)) {
+        updatedOpenTag = updatedOpenTag.replace(
+          />$/,
+          ' xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2">'
+        );
+      }
+      return `${updatedOpenTag}\n  <ext:UBLExtensions>\n    <ext:UBLExtension>\n      <ext:ExtensionContent>\n        ${UBL_EXTENSION_PLACEHOLDER}\n      </ext:ExtensionContent>\n    </ext:UBLExtension>\n  </ext:UBLExtensions>`;
+    });
+  } else {
+    // If an existing XML has an empty ExtensionContent tag, populate the required ##other wildcard element
+    out = out.replace(
+      /<([a-zA-Z0-9_-]+:)?ExtensionContent\s*\/>/g,
+      (_m, pfx) => `<${pfx || "ext:"}ExtensionContent>${UBL_EXTENSION_PLACEHOLDER}</${pfx || "ext:"}ExtensionContent>`
+    );
+    out = out.replace(
+      /<([a-zA-Z0-9_-]+:)?ExtensionContent(\s[^>]*)?>\s*<\/([a-zA-Z0-9_-]+:)?ExtensionContent>/g,
+      (_m, pfx, attrs, closePfx) =>
+        `<${pfx || "ext:"}ExtensionContent${attrs || ""}>${UBL_EXTENSION_PLACEHOLDER}</${closePfx || pfx || "ext:"}ExtensionContent>`
+    );
+  }
+
+  // GİB E-Arşiv Schematron: EARSIVFATURA MUST have GONDERIM_SEKLI = ELEKTRONIK
+  const looksLikeEArchive = isEArchive || /<cbc:ProfileID>\s*EARSIVFATURA\s*<\/cbc:ProfileID>/i.test(out);
+  if (looksLikeEArchive) {
+    // Upgrade legacy SendingType to GONDERIM_SEKLI
+    out = out.replace(
+      /<cbc:DocumentTypeCode>\s*SendingType\s*<\/cbc:DocumentTypeCode>/gi,
+      "<cbc:DocumentTypeCode>GONDERIM_SEKLI</cbc:DocumentTypeCode>"
+    );
+    // Ensure GONDERIM_SEKLI always uses ELEKTRONIK for webservice invoices
+    out = out.replace(
+      /(<cbc:DocumentTypeCode>\s*GONDERIM_SEKLI\s*<\/cbc:DocumentTypeCode>\s*<cbc:DocumentType>)[^<]*(<\/cbc:DocumentType>)/gi,
+      "$1ELEKTRONIK$2"
+    );
+    if (!/<cbc:DocumentTypeCode>\s*GONDERIM_SEKLI\s*<\/cbc:DocumentTypeCode>/i.test(out)) {
+      const safeDate =
+        (issueDate && /^\d{4}-\d{2}-\d{2}/.test(issueDate) ? issueDate.slice(0, 10) : "") ||
+        (out.match(/<cbc:IssueDate>\s*(\d{4}-\d{2}-\d{2})\s*<\/cbc:IssueDate>/i)?.[1]) ||
+        new Date().toISOString().slice(0, 10);
+      const refXml = `  <cac:AdditionalDocumentReference>\n    <cbc:ID>ELEKTRONIK</cbc:ID>\n    <cbc:IssueDate>${escapeXml(safeDate)}</cbc:IssueDate>\n    <cbc:DocumentTypeCode>GONDERIM_SEKLI</cbc:DocumentTypeCode>\n    <cbc:DocumentType>ELEKTRONIK</cbc:DocumentType>\n  </cac:AdditionalDocumentReference>\n`;
+      if (/<cac:Signature[\s>]/i.test(out)) {
+        out = out.replace(/(\s*<cac:Signature[\s>])/i, `\n${refXml}$1`);
+      } else if (/<cac:AccountingSupplierParty[\s>]/i.test(out)) {
+        out = out.replace(/(\s*<cac:AccountingSupplierParty[\s>])/i, `\n${refXml}$1`);
+      }
+    }
+  }
+
+  // GİB UBL-TR Schematron: Vergi miktarı 0 olan 0015 KDV için TaxExemptionReasonCode & TaxExemptionReason zorunludur
+  out = out.replace(/<cac:TaxSubtotal>[\s\S]*?<\/cac:TaxSubtotal>/g, (block) => {
+    if (!/<cbc:TaxTypeCode>\s*0015\s*<\/cbc:TaxTypeCode>/i.test(block)) {
+      return block;
+    }
+    const taxAmtMatch = block.match(/<cbc:TaxAmount\b[^>]*>\s*([^<\s]+)\s*<\/cbc:TaxAmount>/i);
+    const pctMatch = block.match(/<cbc:Percent>\s*([^<\s]+)\s*<\/cbc:Percent>/i);
+    const taxAmtVal = taxAmtMatch ? Number(String(taxAmtMatch[1]).replace(",", ".")) : NaN;
+    const pctVal = pctMatch ? Number(String(pctMatch[1]).replace(",", ".")) : NaN;
+    const isZeroKdv =
+      (Number.isFinite(taxAmtVal) && Math.abs(taxAmtVal) < 0.0001) ||
+      (Number.isFinite(pctVal) && pctVal === 0);
+    if (!isZeroKdv) {
+      return block;
+    }
+    let updated = block;
+    updated = updated.replace(
+      /<cbc:TaxExemptionReasonCode\s*\/>|<cbc:TaxExemptionReasonCode>\s*<\/cbc:TaxExemptionReasonCode>/gi,
+      "<cbc:TaxExemptionReasonCode>351</cbc:TaxExemptionReasonCode>"
+    );
+    updated = updated.replace(
+      /<cbc:TaxExemptionReason\s*\/>|<cbc:TaxExemptionReason>\s*<\/cbc:TaxExemptionReason>/gi,
+      "<cbc:TaxExemptionReason>KDV - İstisna Olmayan Diğer</cbc:TaxExemptionReason>"
+    );
+    const hasCode = /<cbc:TaxExemptionReasonCode>\s*[^<\s]+[\s\S]*?<\/cbc:TaxExemptionReasonCode>/i.test(updated);
+    const hasReason = /<cbc:TaxExemptionReason>\s*[^<\s]+[\s\S]*?<\/cbc:TaxExemptionReason>/i.test(updated);
+    if (!hasCode && !hasReason) {
+      updated = updated.replace(
+        /(<cac:TaxScheme[\s>])/i,
+        `<cbc:TaxExemptionReasonCode>351</cbc:TaxExemptionReasonCode>\n          <cbc:TaxExemptionReason>KDV - İstisna Olmayan Diğer</cbc:TaxExemptionReason>\n          $1`
+      );
+    } else if (!hasCode && hasReason) {
+      updated = updated.replace(
+        /(<cbc:TaxExemptionReason[\s>])/i,
+        `<cbc:TaxExemptionReasonCode>351</cbc:TaxExemptionReasonCode>\n          $1`
+      );
+    } else if (hasCode && !hasReason) {
+      updated = updated.replace(
+        /(<cac:TaxScheme[\s>])/i,
+        `<cbc:TaxExemptionReason>KDV - İstisna Olmayan Diğer</cbc:TaxExemptionReason>\n          $1`
+      );
+    }
+    return updated;
+  });
+
+  return out;
 }
 
 export async function sendDocumentToKolay(
@@ -1288,21 +1978,14 @@ export async function sendDocumentToKolay(
   const useAutoNumber = params.autoGenerateNumber || !hasOfficialDocId;
 
   const listTag = isEArchive ? "invoiceXMLList" : "inputDocumentList";
-  const prefix = (params.documentNoPrefix || (isEArchive ? "EAR" : "ESL")).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || (isEArchive ? "EAR" : "ESL");
+  const { prefix3, prefixWithYear } = normalizeKolayDocumentNoPrefix(
+    params.documentNoPrefix,
+    params.documentDate,
+    isEArchive
+  );
 
-  const docXml = `
-    <${listTag}>
-      <documentUUID>${escapeXml(params.documentUUID)}</documentUUID>
-      <xmlContent><![CDATA[${escapeCdata(params.xmlContent)}]]></xmlContent>
-      <sourceUrn>${escapeXml(params.sourceUrn || "")}</sourceUrn>
-      <destinationUrn>${escapeXml(params.destinationUrn || "")}</destinationUrn>
-      <documentNoPrefix>${escapeXml(prefix)}</documentNoPrefix>
-      <localId>${escapeXml(params.localId || params.documentId || params.documentUUID)}</localId>
-      <documentId>${escapeXml(useAutoNumber ? "" : (params.documentId || ""))}</documentId>
-      <submitForApproval>false</submitForApproval>
-      <documentDate>${escapeXml(params.documentDate)}</documentDate>
-      <note>${escapeXml(params.note || "")}</note>
-    </${listTag}>`;
+  // KolayEntegrasyon EArchiveInvoiceWS & InvoiceWS expect [ABCYYYY] format (e.g. EAR2026)
+  const primaryPrefix = prefixWithYear;
 
   let service: "invoice" | "earchive" = isEArchive ? "earchive" : "invoice";
   let method = "sendInvoice";
@@ -1312,7 +1995,27 @@ export async function sendDocumentToKolay(
     method = isEArchive ? "sendInvoiceWithoutId" : "sendInvoiceWithoutDocumentId";
   }
 
-  const res = await callKolaySoap(service, method, docXml, creds);
+  const normalizedXmlContent = ensureUblTrExtensions(params.xmlContent, isEArchive, params.documentDate);
+
+  const executeSend = async (prefixToSend: string) => {
+    const docXml = `
+    <${listTag}>
+      <documentUUID>${escapeXml(params.documentUUID)}</documentUUID>
+      <xmlContent><![CDATA[${escapeCdata(normalizedXmlContent)}]]></xmlContent>
+      <sourceUrn>${escapeXml(params.sourceUrn || "")}</sourceUrn>
+      <destinationUrn>${escapeXml(params.destinationUrn || "")}</destinationUrn>
+      <documentNoPrefix>${escapeXml(prefixToSend)}</documentNoPrefix>
+      <localId>${escapeXml(params.localId || params.documentId || params.documentUUID)}</localId>
+      <documentId>${escapeXml(useAutoNumber ? "" : (params.documentId || ""))}</documentId>
+      <submitForApproval>false</submitForApproval>
+      <documentDate>${escapeXml(params.documentDate)}</documentDate>
+      <note>${escapeXml(params.note || "")}</note>
+    </${listTag}>`;
+
+    return callKolaySoap(service, method, docXml, creds);
+  };
+
+  let res = await executeSend(primaryPrefix);
   if (!res.ok) {
     return {
       success: false,
@@ -1322,11 +2025,37 @@ export async function sendDocumentToKolay(
     };
   }
 
-  const ret = toArray(res.body?.return)[0] || {};
-  const code = String(ret.code ?? "");
-  const explanation = String(ret.explanation || "");
-  const cause = String(ret.cause || "");
-  const success = code === "0" || code === "200";
+  let ret = toArray(res.body?.return)[0] || {};
+  let code = String(ret.code ?? "").trim();
+  let explanation = String(ret.explanation || "");
+  let cause = String(ret.cause || "");
+  let success = isKolaySuccessCode(code, explanation, cause);
+
+  // Automatic format fallback: if an endpoint rejects 7-char [ABCYYYY] and expects 3-char [ABC], retry once
+  if (!success) {
+    const combinedErr = `${explanation} ${cause}`.toUpperCase();
+    const isPrefixFormatErr =
+      (combinedErr.includes("ÖN EK") || combinedErr.includes("ON EK") || combinedErr.includes("PREFIX")) &&
+      !combinedErr.includes("2018") &&
+      !/\[[A-Z]{3}\d{4}\]/i.test(combinedErr);
+    if (isPrefixFormatErr && primaryPrefix !== prefix3) {
+      const retryRes = await executeSend(prefix3);
+      if (retryRes.ok) {
+        const retryRet = toArray(retryRes.body?.return)[0] || {};
+        const retryCode = String(retryRet.code ?? "").trim();
+        const retryExp = String(retryRet.explanation || "");
+        const retryCause = String(retryRet.cause || "");
+        if (isKolaySuccessCode(retryCode, retryExp, retryCause)) {
+          res = retryRes;
+          ret = retryRet;
+          code = retryCode;
+          explanation = retryExp;
+          cause = retryCause;
+          success = true;
+        }
+      }
+    }
+  }
 
   return {
     success,
@@ -1424,52 +2153,157 @@ export async function queryDocumentsByDateRange(
     channel: "E-Fatura" | "E-Arşiv";
     startDate: string; // YYYY-MM-DD
     endDate: string;   // YYYY-MM-DD
-    withXML?: "YES" | "NO" | "NONE" | "XML" | "PDF";
+    withXML?: "YES" | "NO" | "NONE" | "XML" | "PDF" | "HTML";
   }
 ) {
-  const start = `${params.startDate.slice(0, 10)} 00:00:00`;
-  const end = `${params.endDate.slice(0, 10)} 23:59:59`;
-  const withXML = params.withXML || (params.direction === "inbox" ? "YES" : "NO");
+  const rawStartDate = String(params.startDate || "").slice(0, 10);
+  const rawEndDate = String(params.endDate || "").slice(0, 10);
 
-  let res;
-  if (params.channel === "E-Arşiv") {
-    res = await callKolaySoap(
-      "earchive",
-      "QueryInvoicesWithDocumentDate",
-      `<startDate>${escapeXml(start)}</startDate><endDate>${escapeXml(end)}</endDate><withXML>${escapeXml(withXML)}</withXML><minRecordId>0</minRecordId>`,
-      creds,
-      35000
-    );
-  } else {
-    const method = params.direction === "inbox"
-      ? "QueryInboxDocumentsWithDocumentDate"
-      : "QueryOutboxDocumentsWithDocumentDate";
-    res = await callKolaySoap(
+  // Normalize withXML to canonical {XML, PDF, HTML, NONE} accepted across EArchiveInvoiceWS & QueryDocumentWS
+  const normalizeWithXml = (val?: string): string => {
+    const upper = String(val || "").trim().toUpperCase();
+    if (upper === "XML" || upper === "PDF" || upper === "HTML" || upper === "NONE") return upper;
+    if (upper === "YES") return "XML";
+    if (upper === "NO") return "NONE";
+    return params.direction === "inbox" ? "XML" : "NONE";
+  };
+
+  let activeWithXml = normalizeWithXml(params.withXML);
+  let useTimeSuffix = true;
+
+  const invokePage = async (minRecordId: number, withXmlVal: string, includeTime: boolean) => {
+    const startVal = includeTime ? `${rawStartDate} 00:00:00` : rawStartDate;
+    const endVal = includeTime ? `${rawEndDate} 23:59:59` : rawEndDate;
+
+    if (params.channel === "E-Arşiv") {
+      return callKolaySoap(
+        "earchive",
+        "QueryInvoicesWithDocumentDate",
+        `<startDate>${escapeXml(startVal)}</startDate><endDate>${escapeXml(endVal)}</endDate><withXML>${escapeXml(withXmlVal)}</withXML><minRecordId>${escapeXml(String(minRecordId))}</minRecordId>`,
+        creds,
+        35000
+      );
+    }
+
+    if (params.direction === "inbox") {
+      // Live WSDL QueryInboxDocumentsWithDocumentDate sequence:
+      // startDate, endDate, documentType, queried, withXML, takenFromEntegrator, minRecordId
+      return callKolaySoap(
+        "query",
+        "QueryInboxDocumentsWithDocumentDate",
+        `<startDate>${escapeXml(startVal)}</startDate><endDate>${escapeXml(endVal)}</endDate><documentType>1</documentType><queried>ALL</queried><withXML>${escapeXml(withXmlVal)}</withXML><takenFromEntegrator>ALL</takenFromEntegrator><minRecordId>${escapeXml(String(minRecordId))}</minRecordId>`,
+        creds,
+        35000
+      );
+    }
+
+    // Live WSDL QueryOutboxDocumentsWithDocumentDate sequence (NO takenFromEntegrator!):
+    // startDate, endDate, documentType, queried, withXML, minRecordId
+    return callKolaySoap(
       "query",
-      method,
-      `<startDate>${escapeXml(start)}</startDate><endDate>${escapeXml(end)}</endDate><documentType>1</documentType><queried>ALL</queried><withXML>${escapeXml(withXML)}</withXML><takenFromEntegrator>ALL</takenFromEntegrator><minRecordId>0</minRecordId>`,
+      "QueryOutboxDocumentsWithDocumentDate",
+      `<startDate>${escapeXml(startVal)}</startDate><endDate>${escapeXml(endVal)}</endDate><documentType>1</documentType><queried>ALL</queried><withXML>${escapeXml(withXmlVal)}</withXML><minRecordId>${escapeXml(String(minRecordId))}</minRecordId>`,
       creds,
       35000
     );
+  };
+
+  const allRawDocs: any[] = [];
+  const seenKeys = new Set<string>();
+  let minRecordId = 0;
+
+  for (let page = 0; page < 5; page++) {
+    let res = await invokePage(minRecordId, activeWithXml, useTimeSuffix);
+
+    // Inspect error for withXML or date-format fallback on first page
+    const extractErrText = (r: typeof res) =>
+      `${r.fault || ""} ${r.body?.return?.stateExplanation || ""}`.trim();
+
+    if (page === 0) {
+      let errText = extractErrText(res);
+      if ((!res.ok || Number(res.body?.return?.queryState) !== 0) && /withXML/i.test(errText)) {
+        const altWithXml =
+          activeWithXml === "NONE" ? "NO" : activeWithXml === "XML" ? "YES" : activeWithXml === "NO" ? "NONE" : "XML";
+        const retryRes = await invokePage(minRecordId, altWithXml, useTimeSuffix);
+        if (retryRes.ok && !/withXML/i.test(extractErrText(retryRes))) {
+          activeWithXml = altWithXml;
+          res = retryRes;
+          errText = extractErrText(res);
+        }
+      }
+      if ((!res.ok || Number(res.body?.return?.queryState) !== 0) && /startDate|endDate|tarih|date/i.test(errText) && useTimeSuffix) {
+        const retryRes = await invokePage(minRecordId, activeWithXml, false);
+        if (retryRes.ok && !/startDate|endDate|tarih|date/i.test(extractErrText(retryRes))) {
+          useTimeSuffix = false;
+          res = retryRes;
+        }
+      }
+    }
+
+    if (!res.ok) {
+      if (allRawDocs.length > 0) break;
+      return { success: false, documents: [], error: res.fault || "Faturalar sorgulanamadı." };
+    }
+
+    const ret = res.body?.return || {};
+    const pageDocs = toArray(ret.documents);
+    const queryState = Number(ret.queryState);
+    const explanation = String(ret.stateExplanation || "").trim();
+
+    if (Number.isFinite(queryState) && queryState !== 0 && pageDocs.length === 0) {
+      if (
+        allRawDocs.length > 0 ||
+        /bulunamad|kayıt\s*yok|kayit\s*yok|belge\s*yok|no\s*document|not\s*found/i.test(explanation)
+      ) {
+        break;
+      }
+      return {
+        success: false,
+        documents: [],
+        error: explanation || "Belge sorgulama başarısız oldu.",
+      };
+    }
+
+    for (const doc of pageDocs) {
+      const key = String(doc.document_uuid || doc.document_id || "");
+      if (key && seenKeys.has(key)) continue;
+      if (key) seenKeys.add(key);
+      allRawDocs.push(doc);
+    }
+
+    const maxRecId = Number(ret.maxRecordIdinList || 0);
+    const docsCount = Number(ret.documentsCount || pageDocs.length);
+    if (pageDocs.length < 100 || docsCount < 100 || !Number.isFinite(maxRecId) || maxRecId <= minRecordId) {
+      break;
+    }
+    minRecordId = maxRecId;
   }
 
-  if (!res.ok) {
-    return { success: false, documents: [], error: res.fault || "Faturalar sorgulanamadı." };
-  }
-
-  const ret = res.body?.return || {};
-  const queryState = Number(ret.queryState);
-  if (Number.isFinite(queryState) && queryState !== 0 && !toArray(ret.documents).length) {
-    return {
-      success: false,
-      documents: [],
-      error: ret.stateExplanation || "Belge sorgulama başarısız oldu.",
-    };
-  }
-
-  const docs = toArray(ret.documents).map((doc: any) => {
+  const docs = allRawDocs.map((doc: any) => {
     const decoded = doc.document_content ? decodeBase64DocumentContent(String(doc.document_content)) : null;
     const mappedStatus = mapGibStatusCode(doc.state_code, doc.state_explanation, doc.cancelled, doc.response_code);
+
+    const sourcePerson = [doc.suplierPersonName, doc.supplierPersonMiddleName, doc.supplierPersonFamilyName]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    const destPerson = [doc.customerPersonName, doc.customerPersonMiddleName, doc.customerPersonFamilyName]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    const buyerPerson = [doc.buyerCustomerPersonName, doc.buyerCustomerPersonFamilyName]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+
+    const amount = Number(doc.invoice_total || doc.taxInclusiveAmount || 0) || 0;
+    const subTotal = Number(doc.taxExlusiveAmount || doc.lineExtensionAmount || 0) || 0;
+    const taxInfoSum = toArray(doc.taxInfo).reduce((sum, t: any) => sum + (Number(t?.taxAmount || 0) || 0), 0);
+    const taxTotal =
+      Number(doc.taxAmount0015 || 0) ||
+      taxInfoSum ||
+      (subTotal > 0 && amount >= subTotal ? Number((amount - subTotal).toFixed(2)) : 0);
+
     return {
       documentUUID: String(doc.document_uuid || ""),
       documentID: String(doc.document_id || ""),
@@ -1478,15 +2312,15 @@ export async function queryDocumentsByDateRange(
       invoiceType: String(doc.document_type_code || "SATIS"),
       issueDate: String(doc.document_issue_date || doc.system_creation_time || "").slice(0, 10),
       sourceId: String(doc.source_id || ""),
-      sourceTitle: String(doc.source_title || ""),
+      sourceTitle: String(doc.source_title || sourcePerson || "").trim(),
       sourceUrn: String(doc.source_urn || ""),
       destinationId: String(doc.destination_id || ""),
-      destinationTitle: String(doc.destination_title || ""),
+      destinationTitle: String(doc.destination_title || destPerson || doc.buyerCustomerPartyName || buyerPerson || "").trim(),
       destinationUrn: String(doc.destination_urn || ""),
       currency: String(doc.currency_code || "TRY"),
-      amount: Number(doc.invoice_total || doc.taxInclusiveAmount || 0) || 0,
-      subTotal: Number(doc.taxExlusiveAmount || doc.lineExtensionAmount || 0) || 0,
-      taxTotal: Number(doc.taxAmount0015 || 0) || 0,
+      amount,
+      subTotal,
+      taxTotal,
       stateCode: String(doc.state_code || ""),
       stateExplanation: String(doc.state_explanation || ""),
       status: mappedStatus,
@@ -1532,8 +2366,8 @@ export async function cancelDocumentOnKolay(
     return { success: false, error: res.fault || "Fatura iptal edilemedi." };
   }
   const ret = res.body?.return || {};
-  const code = String(ret.code ?? "");
-  const success = code === "0" || code === "200";
+  const code = String(ret.code ?? "").trim();
+  const success = isKolaySuccessCode(code, ret.explanation, ret.cause);
   return {
     success,
     code,
@@ -1560,8 +2394,8 @@ export async function sendApplicationResponseOnKolay(
     return { success: false, error: res.fault || "Uygulama yanıtı gönderilemedi." };
   }
   const ret = res.body?.return || {};
-  const code = String(ret.code ?? "");
-  const success = code === "0" || code === "200";
+  const code = String(ret.code ?? "").trim();
+  const success = isKolaySuccessCode(code, ret.explanation, ret.cause);
   return {
     success,
     code,

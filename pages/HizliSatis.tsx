@@ -530,6 +530,8 @@ export const HizliSatis: React.FC = () => {
             paymentMethod,
             date: new Date().toISOString(),
             items: mappedPrintItems,
+            subTotal: result.invoiceRecord?.subTotal,
+            taxTotal: result.invoiceRecord?.taxTotal,
             total: totalAmount,
             pricesIncludeTax: true,
             autoPrint: autoPrintEnabled,

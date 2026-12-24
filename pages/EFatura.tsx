@@ -513,6 +513,112 @@ export const EFatura: React.FC = () => {
     }
   };
 
+  const [aliasInfo, setAliasInfo] = useState<{
+    gbAliases: string[];
+    pkAliases: string[];
+    defaultGbAlias: string;
+    defaultPkAlias: string;
+  }>({
+    gbAliases: store.settings.efatura_gb_alias ? [store.settings.efatura_gb_alias] : [],
+    pkAliases: store.settings.efatura_pk_alias ? [store.settings.efatura_pk_alias] : [],
+    defaultGbAlias: store.settings.efatura_gb_alias || "",
+    defaultPkAlias: store.settings.efatura_pk_alias || "",
+  });
+  const [isSyncingAliases, setIsSyncingAliases] = useState(false);
+
+  const syncAliasesIntoStore = (data: any, overwrite = false) => {
+    const gbList: string[] = Array.isArray(data.gbAliases) ? data.gbAliases : [];
+    const pkList: string[] = Array.isArray(data.pkAliases) ? data.pkAliases : [];
+    const resolvedGb = overwrite
+      ? (data.defaultGbAlias || gbList[0] || store.settings.efatura_gb_alias || "")
+      : (store.settings.efatura_gb_alias || data.savedGbAlias || data.defaultGbAlias || gbList[0] || "");
+    const resolvedPk = overwrite
+      ? (data.defaultPkAlias || pkList[0] || store.settings.efatura_pk_alias || "")
+      : (store.settings.efatura_pk_alias || data.savedPkAlias || data.defaultPkAlias || pkList[0] || "");
+
+    if (gbList.length > 0 || pkList.length > 0 || resolvedGb || resolvedPk) {
+      setAliasInfo((prev) => ({
+        gbAliases: gbList.length > 0 ? gbList : (resolvedGb ? [resolvedGb] : prev.gbAliases),
+        pkAliases: pkList.length > 0 ? pkList : (resolvedPk ? [resolvedPk] : prev.pkAliases),
+        defaultGbAlias: resolvedGb || prev.defaultGbAlias,
+        defaultPkAlias: resolvedPk || prev.defaultPkAlias,
+      }));
+    }
+
+    const curEf = String(store.settings.prefix_efatura || "").trim().toUpperCase();
+    const curEa = String(store.settings.prefix_earsiv || "").trim().toUpperCase();
+    const isPlaceholderEf = !curEf || curEf === "ESL" || curEf === "FAT";
+    const isPlaceholderEa = !curEa || curEa === "EAR" || curEa === "ARS";
+    const portalEf = String(data.defaultEfaturaPrefix || data.savedEfaturaPrefix || "").trim().toUpperCase();
+    const portalEa = String(data.defaultEarsivPrefix || data.savedEarsivPrefix || "").trim().toUpperCase();
+
+    const nextEf = overwrite ? (portalEf || curEf) : (isPlaceholderEf && portalEf ? portalEf : curEf || portalEf);
+    const nextEa = overwrite ? (portalEa || curEa) : (isPlaceholderEa && portalEa ? portalEa : curEa || portalEa);
+
+    const patch: Record<string, any> = {};
+    if (resolvedGb && resolvedGb !== (store.settings.efatura_gb_alias || "")) patch.efatura_gb_alias = resolvedGb;
+    if (resolvedPk && resolvedPk !== (store.settings.efatura_pk_alias || "")) patch.efatura_pk_alias = resolvedPk;
+    if (nextEf && nextEf !== curEf) patch.prefix_efatura = nextEf;
+    if (nextEa && nextEa !== curEa) patch.prefix_earsiv = nextEa;
+    if (Number.isFinite(Number(data.defaultEfaturaNextSeq)) && Number(data.defaultEfaturaNextSeq) > 0) {
+      patch.next_efatura_id = Number(data.defaultEfaturaNextSeq);
+    }
+    if (Number.isFinite(Number(data.defaultEarsivNextSeq)) && Number(data.defaultEarsivNextSeq) > 0) {
+      patch.next_earsiv_id = Number(data.defaultEarsivNextSeq);
+    }
+
+    if (store.setSettings && Object.keys(patch).length > 0) {
+      store.setSettings((prev) => ({
+        ...prev,
+        ...patch,
+      }));
+    }
+  };
+
+  const getKolayCredsBody = () => ({
+    username: store.settings.efatura_username || "",
+    password: store.settings.efatura_password || "",
+    apiKey: store.settings.efatura_apikey || "",
+  });
+
+  const handleSyncOwnAliases = async (silent = false) => {
+    if (!store.settings.efatura_username) {
+      if (!silent) toast.error("Esila Efatura bilgileri eksik. Ayarlar > E-Fatura sekmesinden tanımlayınız.");
+      return;
+    }
+    setIsSyncingAliases(true);
+    try {
+      const credsBody = getKolayCredsBody();
+      const [aliasRes, prefixRes] = await Promise.all([
+        apiFetch("/api/kolayentegrasyon/aliases", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...credsBody, autoSave: true, overwrite: !silent }),
+        }),
+        apiFetch("/api/kolayentegrasyon/prefixes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...credsBody, autoSave: true, overwrite: !silent }),
+        }),
+      ]);
+      const [aliasData, prefixData] = await Promise.all([aliasRes.json(), prefixRes.json()]);
+      if (aliasData.success || prefixData.success) {
+        syncAliasesIntoStore({ ...aliasData, ...prefixData }, !silent);
+        if (!silent) {
+          toast.success(
+            `Web servisten güncellendi (GB: ${(aliasData.gbAliases || []).length}, PK: ${(aliasData.pkAliases || []).length}, Seri: ${prefixData.defaultEfaturaPrefix || "-"}/${prefixData.defaultEarsivPrefix || "-"})`
+          );
+        }
+      } else if (!silent) {
+        toast.error(aliasData.error || prefixData.error || "GB / PK ve seri bilgileri çekilemedi.");
+      }
+    } catch (err: any) {
+      if (!silent) toast.error("Web servis sorgulama hatası: " + (err?.message || ""));
+    } finally {
+      setIsSyncingAliases(false);
+    }
+  };
+
   const handleLoadCredit = async (silent = false) => {
     if (!store.settings.efatura_username) {
       if (!silent) toast.error("Esila Efatura bilgileri eksik. Ayarlar > E-Fatura sekmesinden tanımlayınız.");
@@ -523,7 +629,7 @@ export const EFatura: React.FC = () => {
       const res = await apiFetch("/api/kolayentegrasyon/test-connection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify(getKolayCredsBody()),
       });
       const data = await res.json();
       if (data.success) {
@@ -531,6 +637,7 @@ export const EFatura: React.FC = () => {
           remainCredit: Number(data.remainCredit) || 0,
           totalCredit: Number(data.totalCredit) || 0,
         });
+        syncAliasesIntoStore(data, false);
         if (!silent) toast.success(`Kalan Kontör: ${Number(data.remainCredit || 0).toLocaleString("tr-TR")}`);
       } else if (!silent) {
         toast.error(data.error || "Kontör bilgisi alınamadı.");
@@ -561,7 +668,7 @@ export const EFatura: React.FC = () => {
       const res = await apiFetch("/api/kolayentegrasyon/check-taxpayer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ vkn: cleanVkn }),
+        body: JSON.stringify({ ...getKolayCredsBody(), vkn: cleanVkn }),
       });
       const data = await res.json();
       if (data.success) {
@@ -778,6 +885,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           items: drafts.map(buildQueueEntryForInvoice),
           processNow: true,
         }),
@@ -942,6 +1050,7 @@ export const EFatura: React.FC = () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            ...getKolayCredsBody(),
             invoices: chunk.map((inv: any) => ({
               id: inv.id,
               documentId: inv.id,
@@ -1046,6 +1155,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           invoices: [
             {
               id: inv.id,
@@ -1114,6 +1224,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           invoices: [
             {
               id: isUuid ? localMatch?.id : raw,
@@ -1164,6 +1275,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           startDate: syncStartDate,
           endDate: syncEndDate,
         }),
@@ -1259,6 +1371,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           startDate: syncStartDate,
           endDate: syncEndDate,
           channel: "ALL",
@@ -1343,6 +1456,11 @@ export const EFatura: React.FC = () => {
     }
   };
 
+  const handleSyncAllFromKolay = async () => {
+    await handleSyncOutboxFromKolay();
+    await handleSyncInboxFromKolay();
+  };
+
   const handleDownloadOfficialDoc = async (inv: any, format: "PDF" | "XML") => {
     setDownloadingId(`${inv.id}-${format}`);
     try {
@@ -1357,6 +1475,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           channel: isEArchive ? "E-Arşiv" : "E-Fatura",
           direction: isIncoming ? "inbox" : "outbox",
           uuid: inv.uuid || "",
@@ -1427,6 +1546,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           channel: isEArchive ? "E-Arşiv" : "E-Fatura",
           uuid: cancelModalInvoice.uuid,
           cancelReason: cancelReason.trim() || "Müşteri talebi ile iptal",
@@ -1468,6 +1588,7 @@ export const EFatura: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...getKolayCredsBody(),
           uuid: invoice.uuid,
           responseCode,
           responseExplanation:
@@ -1952,6 +2073,9 @@ export const EFatura: React.FC = () => {
           customer,
           items: invoiceItems,
           autoDetectChannel: true,
+          username: store.settings.efatura_username || "",
+          password: store.settings.efatura_password || "",
+          apiKey: store.settings.efatura_apikey || "",
         }),
       });
 
@@ -2025,6 +2149,9 @@ export const EFatura: React.FC = () => {
             customer: customer || { name: invToP.customerName },
             items: invoiceItems,
             autoDetectChannel: true,
+            username: store.settings.efatura_username || "",
+            password: store.settings.efatura_password || "",
+            apiKey: store.settings.efatura_apikey || "",
           }),
         });
         const data = await res.json();
@@ -2687,6 +2814,15 @@ const handleBulkPrint = () => {
             >
               <Search size={12} /> Mükellef Sorgula
             </button>
+            <button
+              type="button"
+              onClick={handleSyncAllFromKolay}
+              disabled={isSyncingInbox || isSyncingOutbox}
+              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-400 text-white rounded-md text-xs font-medium inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <CloudDownload size={13} className={isSyncingInbox || isSyncingOutbox ? "animate-pulse" : ""} />
+              {isSyncingInbox || isSyncingOutbox ? "Portaldan Çekiliyor..." : "Portaldan Gelen & Giden Çek"}
+            </button>
             {canCreate && (
               <button
                 type="button"
@@ -2704,6 +2840,38 @@ const handleBulkPrint = () => {
           <p className="text-gray-500 text-sm">
             Esila Efatura üzerinden e-Fatura / e-Arşiv gönderim, durum sorgulama ve gelen kutusu yönetimi
           </p>
+          {store.settings.efatura_username && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 max-w-full">
+                <span className="font-semibold text-slate-500 shrink-0">GB:</span>
+                <span className="font-mono truncate max-w-[220px] sm:max-w-[280px]" title={store.settings.efatura_gb_alias || aliasInfo.defaultGbAlias || "Tanımlı değil"}>
+                  {store.settings.efatura_gb_alias || aliasInfo.defaultGbAlias || "Çekiliyor..."}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 max-w-full">
+                <span className="font-semibold text-slate-500 shrink-0">PK:</span>
+                <span className="font-mono truncate max-w-[220px] sm:max-w-[280px]" title={store.settings.efatura_pk_alias || aliasInfo.defaultPkAlias || "Tanımlı değil"}>
+                  {store.settings.efatura_pk_alias || aliasInfo.defaultPkAlias || "Çekiliyor..."}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                <span className="font-semibold text-emerald-700 shrink-0">Seri:</span>
+                <span className="font-mono">
+                  EF:{store.settings.prefix_efatura || "ESL"} / EA:{store.settings.prefix_earsiv || "EAR"}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSyncOwnAliases(false)}
+                disabled={isSyncingAliases}
+                title="Gönderici Birimi (GB), Posta Kutusu (PK) ve Fatura Serilerini web servisten yeniden çek"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={11} className={isSyncingAliases ? "animate-spin" : ""} />
+                <span>{isSyncingAliases ? "Çekiliyor..." : "GB/PK & Seri Yenile"}</span>
+              </button>
+            </div>
+          )}
         </div>
         <div className="flex bg-gray-100 p-1 rounded-lg flex-wrap">
           <button
@@ -4507,6 +4675,18 @@ const handleBulkPrint = () => {
                       {taxpayerResult.aliases.map((a: any, i: number) => (
                         <div key={i} className="text-xs bg-white px-2.5 py-1.5 rounded border border-emerald-200 font-mono text-gray-800 break-all">
                           {a.alias}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {Array.isArray(taxpayerResult.gbAliases) && taxpayerResult.gbAliases.length > 0 && (
+                  <div className="mt-2">
+                    <div className="text-xs font-semibold text-gray-700 mb-1">Gönderici Birimi (GB) Etiketleri:</div>
+                    <div className="space-y-1 max-h-28 overflow-y-auto">
+                      {taxpayerResult.gbAliases.map((gb: string, i: number) => (
+                        <div key={i} className="text-xs bg-white px-2.5 py-1.5 rounded border border-blue-200 font-mono text-gray-800 break-all">
+                          {gb}
                         </div>
                       ))}
                     </div>
