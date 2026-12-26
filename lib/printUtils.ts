@@ -542,6 +542,7 @@ export interface ThermalEArsivOptions {
   total: number;
   pricesIncludeTax?: boolean;
   qrSvgMarkup?: string;
+  exchangeRateNote?: string;
   headerText?: string;
   footerText?: string;
   settings?: Record<string, any>;
@@ -916,6 +917,7 @@ export function generate80mmEArsivHtml(options: ThermalEArsivOptions): string {
       <span>${formatMoney(finalTotal)} ₺</span>
     </div>
     ${showWordsTotal ? `<div class="words-box"><strong>Yalnız:</strong> ${escapeHtml(amountInWords)}</div>` : ''}
+    ${options.exchangeRateNote ? `<div class="ettn-box"><strong>Döviz Kuru:</strong> ${escapeHtml(options.exchangeRateNote)}</div>` : ''}
   </div>
 
   ${

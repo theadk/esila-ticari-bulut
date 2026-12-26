@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import { 
   Plus, Search, ShoppingCart, User, Send, FileText, 
-  X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2, Receipt, Loader2, CheckCircle2, Truck
+  X, Package, Filter, ArrowUpDown, ChevronDown, Printer, Trash2, Receipt, Loader2, CheckCircle2, Truck, Eye, Wrench
 } from 'lucide-react';
 import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
 import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
@@ -172,6 +172,29 @@ export const Siparisler: React.FC = () => {
     }));
 
     if (existingInvoice) {
+      const hasInvoiceItems = Array.isArray(existingInvoice.items) && existingInvoice.items.length > 0;
+      const invoiceReceiptItems = hasInvoiceItems
+        ? existingInvoice.items.map((i: any) => {
+            const p = Number(i.price ?? i.unitPrice ?? 0);
+            const q = Number(i.quantity) || 1;
+            return {
+              name: i.productName || i.name || 'Ürün / Hizmet',
+              quantity: q,
+              unit: i.unit || 'Adet',
+              price: p,
+              total: p * q,
+              taxRate: i.taxRate ?? 20,
+            };
+          })
+        : receiptItems;
+      const invoiceTcmbNote =
+        existingInvoice.originalCurrency && existingInvoice.originalCurrency !== 'TRY' && Number(existingInvoice.exchangeRate) > 0
+          ? String(existingInvoice.notes || existingInvoice.note || '')
+              .split('|')
+              .map((s: string) => s.trim())
+              .filter((s: string) => /TCMB|Orijinal Satış/i.test(s))
+              .join(' | ') || `1 ${existingInvoice.originalCurrency} = ${Number(existingInvoice.exchangeRate).toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })} TL`
+          : undefined;
       printEArsivThermalCopy({
         settings: store.settings,
         documentID: existingInvoice.id,
@@ -179,12 +202,14 @@ export const Siparisler: React.FC = () => {
         orderId: order.id,
         customer,
         customerName: order.customerName || 'Müşteri',
-        date: order.date,
-        items: receiptItems,
-        subTotal: order.subTotal,
-        taxTotal: order.taxTotal,
-        total: order.total,
-        pricesIncludeTax: !pricesAreNet,
+        date: existingInvoice.date || order.date,
+        items: invoiceReceiptItems,
+        subTotal: typeof existingInvoice.subTotal === 'number' ? existingInvoice.subTotal : order.subTotal,
+        taxTotal: typeof existingInvoice.taxTotal === 'number' ? existingInvoice.taxTotal : order.taxTotal,
+        total: Number(existingInvoice.total ?? existingInvoice.amount ?? order.total),
+        currency: existingInvoice.currency || 'TRY',
+        exchangeRateNote: invoiceTcmbNote,
+        pricesIncludeTax: hasInvoiceItems ? true : !pricesAreNet,
         autoPrint: true,
       });
     } else {
@@ -232,6 +257,8 @@ export const Siparisler: React.FC = () => {
         subTotal: order.subTotal,
         taxTotal: order.taxTotal,
         total: order.total,
+        currency: order.currency || 'TRY',
+        exchangeRate: order.exchangeRate,
         notes: order.notes,
         pricesIncludeTax: !pricesAreNet,
         settings: store.settings,
@@ -328,6 +355,8 @@ export const Siparisler: React.FC = () => {
           subTotal: totalsSnapshot.subTotal,
           taxTotal: totalsSnapshot.taxTotal,
           total: totalsSnapshot.total,
+          currency: newOrder.currency || 'TRY',
+          exchangeRate: newOrder.exchangeRate,
           notes: notesSnapshot,
           pricesIncludeTax: false,
           settings: store.settings,
@@ -711,9 +740,30 @@ export const Siparisler: React.FC = () => {
                                 className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-40"
                               />
                             </td>
-                            <td className="px-6 py-4 text-sm font-medium text-gray-900">{order.id}</td>
+                            <td className="px-6 py-4 text-sm font-medium text-gray-900">
+                              <div className="flex flex-col gap-1">
+                                <span>{order.id}</span>
+                                {order.serviceTicketId && (
+                                  <span className="inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                                    <Wrench size={11} />
+                                    Arıza: {order.serviceTicketId}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-6 py-4 text-sm text-gray-500">{new Date(order.date).toLocaleDateString('tr-TR')}</td>
-                            <td className="px-6 py-4 text-sm text-gray-900">{order.customerName}</td>
+                            <td className="px-6 py-4 text-sm text-gray-900">
+                              <div className="font-medium text-gray-900">{order.customerName}</div>
+                              {Array.isArray(order.items) && order.items.length > 0 && (
+                                <div className="text-xs text-gray-500 mt-0.5 line-clamp-2 max-w-xs">
+                                  {order.items
+                                    .slice(0, 2)
+                                    .map((it: any) => `${it.productName || it.name || 'Ürün'} (${it.quantity} ${it.unit || 'Adet'})`)
+                                    .join(', ')}
+                                  {order.items.length > 2 ? ` +${order.items.length - 2} kalem` : ''}
+                                </div>
+                              )}
+                            </td>
                             <td className="px-6 py-4 text-sm font-semibold text-gray-900 text-right">{order.total?.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</td>
                             <td className="px-6 py-4 text-center">
                               <div className="flex flex-col items-center gap-1">
@@ -745,6 +795,15 @@ export const Siparisler: React.FC = () => {
                             </td>
                             <td className="px-6 py-4 text-right">
                               <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrder(order)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors"
+                                  title="Sipariş Kalemlerini Görüntüle"
+                                >
+                                  <Eye size={14} />
+                                  Detay
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => printOrderThermal(order, existingInv)}
@@ -800,6 +859,103 @@ export const Siparisler: React.FC = () => {
           </div>
         )}
       </div>
+
+      {selectedOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-gray-900/50 flex items-center justify-center p-4"
+          onClick={() => setSelectedOrder(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gray-50">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">Sipariş Detayı</h3>
+                <div className="text-xs text-gray-500 mt-0.5 flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-semibold text-gray-700">{selectedOrder.id}</span>
+                  <span>·</span>
+                  <span>{selectedOrder.customerName}</span>
+                  {selectedOrder.serviceTicketId && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                      <Wrench size={11} />
+                      Arıza Ref: {selectedOrder.serviceTicketId}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-200 rounded-lg"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="border border-gray-200 rounded-xl overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 border-b border-gray-200">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-semibold text-gray-600">Ürün / Hizmet</th>
+                      <th className="px-4 py-2.5 text-center font-semibold text-gray-600">Miktar</th>
+                      <th className="px-4 py-2.5 text-right font-semibold text-gray-600">Birim Fiyat</th>
+                      <th className="px-4 py-2.5 text-right font-semibold text-gray-600">KDV</th>
+                      <th className="px-4 py-2.5 text-right font-semibold text-gray-600">Toplam</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {(selectedOrder.items || []).map((item, idx) => (
+                      <tr key={idx}>
+                        <td className="px-4 py-2.5 font-medium text-gray-900">{item.productName}</td>
+                        <td className="px-4 py-2.5 text-center text-gray-600">
+                          {item.quantity} {item.unit || 'Adet'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-gray-600">
+                          {(Number(item.price) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-gray-500">%{item.taxRate ?? 20}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold text-gray-900">
+                          {((Number(item.price) || 0) * (Number(item.quantity) || 1)).toLocaleString('tr-TR', {
+                            minimumFractionDigits: 2,
+                          })}{' '}
+                          ₺
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex justify-end">
+                <div className="w-64 bg-gray-50 rounded-xl p-4 border border-gray-100 space-y-1.5 text-sm">
+                  {selectedOrder.subTotal != null && (
+                    <div className="flex justify-between text-gray-600">
+                      <span>Ara Toplam</span>
+                      <span>{Number(selectedOrder.subTotal).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                    </div>
+                  )}
+                  {selectedOrder.taxTotal != null && (
+                    <div className="flex justify-between text-gray-600">
+                      <span>KDV Toplamı</span>
+                      <span>{Number(selectedOrder.taxTotal).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between font-bold text-gray-900 pt-2 border-t border-gray-200 text-base">
+                    <span>Genel Toplam</span>
+                    <span>{(Number(selectedOrder.total) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                  </div>
+                </div>
+              </div>
+              {selectedOrder.notes && (
+                <div className="bg-amber-50 border border-amber-100 rounded-xl p-3 text-xs text-amber-900 whitespace-pre-wrap">
+                  <div className="font-semibold mb-1">Notlar</div>
+                  {selectedOrder.notes}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <QuickEDespatchModal
         isOpen={Boolean(despatchModalPrefill)}

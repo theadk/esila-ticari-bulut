@@ -5,17 +5,25 @@ import {
   FileText, Search, Filter, ShoppingCart, ShoppingBag, ArrowUpRight, 
   Eye, Calendar, Box, Package, User, Hash, FileCheck, CircleDollarSign, X, RotateCcw,
   Download, Trash2, CheckSquare, Square, Receipt, Printer, Send, ShieldCheck, RefreshCw, AlertCircle, Layers,
-  LayoutGrid, List, BarChart3, CheckCircle2, Clock, Truck, XCircle, PackageCheck, TrendingUp
+  CheckCircle2, Clock, Truck, XCircle, PackageCheck, TrendingUp, Wrench
 } from 'lucide-react';
 import { Order, OrderStatus } from '../types';
-import { SatislarAnalytics } from '../components/SatislarAnalytics';
+import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
+import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
 import {
   isAutoEArsivEnabled,
   printEArsivThermalCopy,
   printInfoReceiptThermal,
   reprintThermalHtml,
 } from '../lib/autoEArsiv';
-import { fetchTcmbRateForCurrency, normalizeCurrencyCode } from '../lib/currency';
+import {
+  fetchTcmbRateForCurrency,
+  normalizeCurrencyCode,
+  formatTcmbConversionNote,
+  appendTcmbConversionNote,
+  roundCurrency2,
+  roundUnitPrice4,
+} from '../lib/currency';
 import {
   GIB_INVOICE_TYPES,
   GIB_TEVKIFAT_CODES,
@@ -41,14 +49,14 @@ export const Satislar: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'invoiced' | 'uninvoiced'>('all');
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'pos' | 'proposal'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'pos' | 'proposal' | 'service'>('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'this_week' | 'this_month' | 'custom'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
-  const [showAnalytics, setShowAnalytics] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [despatchModalPrefill, setDespatchModalPrefill] = useState<QuickEDespatchPrefill | null>(null);
+  const [bulkDespatchPrefills, setBulkDespatchPrefills] = useState<QuickEDespatchPrefill[] | null>(null);
 
   // Single E-Fatura / E-Arşiv creation modal state
   const [invoiceModalOrder, setInvoiceModalOrder] = useState<Order | null>(null);
@@ -108,6 +116,9 @@ export const Satislar: React.FC = () => {
   const [previewFrameHeight, setPreviewFrameHeight] = useState<number>(560);
 
   const getOrderSource = (order: Order) => {
+    if (order.serviceTicketId) {
+      return { label: 'Arıza Formundan', color: 'bg-amber-100 text-amber-700', icon: Wrench };
+    }
     if (order.proposalId) {
       return { label: 'Tekliften', color: 'bg-indigo-100 text-indigo-700', icon: FileCheck };
     }
@@ -120,12 +131,69 @@ export const Satislar: React.FC = () => {
     );
   };
 
+  const findOrderEDespatch = (orderId: string) => {
+    return (store.eDespatches || []).find(
+      (d) => String(d.orderId || '') === String(orderId) && d.status !== 'İptal Edildi'
+    );
+  };
+
+  const buildSaleDespatchPrefill = (order: Order): QuickEDespatchPrefill => {
+    const { customer, enrichedItems } = buildOrderInvoiceData(order);
+    return {
+      sourceLabel: `Satış #${order.id}`,
+      orderId: order.id,
+      customerId: customer?.id || order.customerId,
+      customerName: customer?.companyName || customer?.name || order.customerName || 'Müşteri',
+      customerTaxNumber: customer?.taxNumber || (customer as any)?.tcNo || '',
+      customerTaxOffice: customer?.taxOffice || '',
+      customerAddress: customer?.address || '',
+      customerCity: customer?.city || 'İstanbul',
+      customerDistrict: customer?.district || 'Merkez',
+      items: enrichedItems.map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        quantity: Number(it.quantity) || 1,
+        unit: it.unit || 'Adet',
+        unitPrice: Number(it.netPrice ?? it.price) || 0,
+      })),
+      notes: order.notes ? `${order.id} no'lu satış sevkiyatı. ${order.notes}` : `${order.id} no'lu satış sevkiyatı.`,
+      transportMode: order.cargoProvider && order.cargoProvider !== 'Kendi Aracımız' ? 'carrier' : 'own',
+      carrierName: order.cargoProvider && order.cargoProvider !== 'Kendi Aracımız' ? order.cargoProvider : undefined,
+    };
+  };
+
+  const openEDespatchForOrder = (order: Order) => {
+    setDespatchModalPrefill(buildSaleDespatchPrefill(order));
+  };
+
+  const handleOpenBulkDespatch = () => {
+    const targets = (store.orders || []).filter(
+      (o) => selectedOrderIds.includes(o.id) && o.status !== OrderStatus.CANCELLED
+    );
+    if (targets.length === 0) {
+      toast.error('Toplu E-İrsaliye kesmek için en az bir aktif satış seçin.');
+      return;
+    }
+    setBulkDespatchPrefills(targets.map((o) => buildSaleDespatchPrefill(o)));
+  };
+
   const buildOrderInvoiceData = (order: Order) => {
     const customer = (store.customers || []).find(
       (c: any) =>
         (order.customerId && String(c.id) === String(order.customerId)) ||
         (order.customerName && (c.name === order.customerName || c.companyName === order.customerName))
     );
+
+    const rawItemsSum = (order.items || []).reduce(
+      (s, it: any) => s + (Number(it.price) || 0) * (Number(it.quantity) || 1) * (1 - (Number(it.discount) || 0) / 100),
+      0
+    );
+    const hasExplicitNetSubTotal =
+      typeof order.subTotal === 'number' &&
+      order.subTotal > 0 &&
+      typeof order.taxTotal === 'number' &&
+      order.taxTotal > 0 &&
+      Math.abs(rawItemsSum - order.subTotal) <= Math.abs(rawItemsSum - (Number(order.total) || 0)) + 0.05;
 
     const enrichedItems = (order.items || []).map((item: any) => {
       const product = (store.products || []).find((p: any) => String(p.id) === String(item.productId));
@@ -134,13 +202,21 @@ export const Satislar: React.FC = () => {
         : Number.isFinite(Number(product?.taxRate))
           ? Number(product?.taxRate)
           : 20;
+      const rawPrice = Number(item.price) || 0;
+      const netPrice = hasExplicitNetSubTotal
+        ? rawPrice
+        : Math.round(((rawPrice / (1 + taxRate / 100)) + Number.EPSILON) * 100) / 100;
+      const grossPrice = hasExplicitNetSubTotal
+        ? Math.round((rawPrice * (1 + taxRate / 100) + Number.EPSILON) * 100) / 100
+        : rawPrice;
       return {
         productId: item.productId,
-        productName: item.productName || product?.name || 'Ürün / Hizmet',
+        productName: item.productName || item.name || product?.name || 'Ürün / Hizmet',
         code: product?.code || product?.barcode || '',
         quantity: Number(item.quantity) || 1,
         unit: item.unit || product?.unit || 'Adet',
-        price: Number(item.price) || 0,
+        netPrice,
+        price: grossPrice,
         taxRate,
         discount: Number(item.discount) || 0,
       };
@@ -191,6 +267,42 @@ export const Satislar: React.FC = () => {
     if (mode === 'earsiv') {
       const documentID = linkedInvoice?.id || order.id;
       const documentUUID = linkedInvoice?.uuid || '';
+      const hasLinkedItems =
+        linkedInvoice && Array.isArray((linkedInvoice as any).items) && (linkedInvoice as any).items.length > 0;
+      const thermalItems = hasLinkedItems
+        ? (linkedInvoice as any).items.map((it: any) => {
+            const p = Number(it.price ?? it.unitPrice ?? 0);
+            const q = Number(it.quantity) || 1;
+            const d = Number(it.discount ?? it.discountRate ?? 0);
+            return {
+              name: it.productName || it.name || 'Ürün / Hizmet',
+              quantity: q,
+              unit: it.unit || 'Adet',
+              price: p,
+              total: Number((p * q * (1 - d / 100)).toFixed(2)),
+              taxRate: it.taxRate ?? 20,
+              discount: d,
+            };
+          })
+        : receiptItems;
+      const linkedTcmbNote =
+        linkedInvoice &&
+        (linkedInvoice as any).originalCurrency &&
+        (linkedInvoice as any).originalCurrency !== 'TRY' &&
+        Number((linkedInvoice as any).exchangeRate) > 0
+          ? String((linkedInvoice as any).notes || (linkedInvoice as any).note || '')
+              .split('|')
+              .map((s: string) => s.trim())
+              .filter((s: string) => /TCMB|Orijinal Satış/i.test(s))
+              .join(' | ') ||
+            formatTcmbConversionNote({
+              originalCurrency: (linkedInvoice as any).originalCurrency,
+              exchangeRate: Number((linkedInvoice as any).exchangeRate),
+              exchangeRateDate: (linkedInvoice as any).exchangeRateDate,
+              originalTotal: Number((linkedInvoice as any).originalTotal || 0),
+              tryTotal: Number((linkedInvoice as any).total ?? (linkedInvoice as any).amount ?? total),
+            })
+          : undefined;
       const html = printEArsivThermalCopy({
         settings: store.settings,
         documentID,
@@ -199,11 +311,13 @@ export const Satislar: React.FC = () => {
         customer,
         customerName: resolvedCustomerName,
         paymentMethod,
-        date: order.date,
-        items: receiptItems,
-        subTotal,
-        taxTotal,
-        total,
+        date: (linkedInvoice as any)?.date || order.date,
+        items: thermalItems,
+        subTotal: typeof (linkedInvoice as any)?.subTotal === 'number' ? (linkedInvoice as any).subTotal : subTotal,
+        taxTotal: typeof (linkedInvoice as any)?.taxTotal === 'number' ? (linkedInvoice as any).taxTotal : taxTotal,
+        total: Number((linkedInvoice as any)?.total ?? (linkedInvoice as any)?.amount ?? total),
+        currency: (linkedInvoice as any)?.currency || 'TRY',
+        exchangeRateNote: linkedTcmbNote,
         pricesIncludeTax: true,
         autoPrint,
       });
@@ -466,7 +580,7 @@ export const Satislar: React.FC = () => {
     setInvoiceNote(order.notes || `Sipariş / Satış No: ${order.id}`);
     setTaxpayerInfo(null);
 
-    if (orderCurrency !== 'TRY' && (!(Number(order.exchangeRate) > 0) || Number(order.exchangeRate) === 1)) {
+    if (orderCurrency !== 'TRY') {
       void fetchSingleInvoiceTcmbRate(orderCurrency, orderIssueDate, false);
     }
 
@@ -490,7 +604,7 @@ export const Satislar: React.FC = () => {
         if (data.success) {
           const isEF = Boolean(data.isEFaturaUser);
           setInvoiceChannel(isEF ? 'E-Fatura' : 'E-Arşiv Fatura');
-          setInvoiceScenario(isEF ? 'TEMELFATURA' : 'EARSIVFATURA');
+          setInvoiceScenario(isEF ? 'TICARIFATURA' : 'EARSIVFATURA');
           setInvoiceDestinationUrn(isEF ? (data.defaultPkAlias || '') : '');
           setTaxpayerInfo({
             checked: true,
@@ -563,46 +677,101 @@ export const Satislar: React.FC = () => {
       const draftId = generateDraftInvoiceId(invoiceChannel);
 
       const orderCurrency = normalizeCurrencyCode(invoiceModalOrder.currency);
+      const effectiveScenario = invoiceChannel === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : invoiceScenario;
+      const shouldConvertToTry = orderCurrency !== 'TRY' && effectiveScenario !== 'IHRACAT';
+
       let resolvedExchangeRate = orderCurrency === 'TRY' ? 1 : Number(invoiceExchangeRate) || 0;
+      let resolvedRateDate = invoiceTcmbDate || issueDate;
+
       if (orderCurrency !== 'TRY' && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
-        const tcmbRate = await fetchSingleInvoiceTcmbRate(orderCurrency, issueDate, false);
-        resolvedExchangeRate = tcmbRate > 0 ? tcmbRate : (resolvedExchangeRate || 1);
+        const tcmbRes = await fetchTcmbRateForCurrency(orderCurrency, issueDate);
+        if (tcmbRes.success && tcmbRes.rate > 0) {
+          resolvedExchangeRate = tcmbRes.rate;
+          resolvedRateDate = tcmbRes.date || issueDate;
+          setInvoiceExchangeRate(tcmbRes.rate);
+          setInvoiceTcmbDate(resolvedRateDate);
+        } else if (shouldConvertToTry) {
+          toast.error(
+            tcmbRes.error ||
+              `TCMB ${orderCurrency} kuru çekilemediği için fatura TL'ye çevrilemedi. Lütfen kuru manuel girin veya tekrar deneyin.`
+          );
+          return;
+        } else if (!(resolvedExchangeRate > 0)) {
+          resolvedExchangeRate = 1;
+        }
       }
 
+      const rateMultiplier = shouldConvertToTry ? resolvedExchangeRate : 1;
+      const invoiceItems = shouldConvertToTry
+        ? enrichedItems.map((it) => ({
+            ...it,
+            price: roundUnitPrice4(Number(it.price || 0) * rateMultiplier),
+            ...(it.netPrice !== undefined && it.netPrice !== null
+              ? { netPrice: roundUnitPrice4(Number(it.netPrice) * rateMultiplier) }
+              : {}),
+          }))
+        : enrichedItems;
+
+      const effectiveSubTotal = shouldConvertToTry ? roundCurrency2(subTotal * rateMultiplier) : subTotal;
+      const effectiveBaseTaxTotal = shouldConvertToTry ? roundCurrency2(taxTotal * rateMultiplier) : taxTotal;
+
       const hasZeroKdvOrder =
-        taxTotal === 0 || enrichedItems.some((it) => Number(it.taxRate) === 0);
+        effectiveBaseTaxTotal === 0 || invoiceItems.some((it) => Number(it.taxRate) === 0);
       const effectiveInvoiceTypeCode =
         invoiceTypeCode === 'SATIS' && hasZeroKdvOrder ? 'ISTISNA' : invoiceTypeCode;
 
       const tevkifatDef = isWithholdingType ? getTevkifatByCode(invoiceWithholdingCode) : undefined;
       const withholdingCalc = isWithholdingType
-        ? calculateWithholdingFromTax(taxTotal, invoiceWithholdingCode)
-        : { withholdingAmount: 0, payableTaxAmount: taxTotal };
+        ? calculateWithholdingFromTax(effectiveBaseTaxTotal, invoiceWithholdingCode)
+        : { withholdingAmount: 0, payableTaxAmount: effectiveBaseTaxTotal };
       const accAmount =
         effectiveInvoiceTypeCode === 'KONAKLAMAVERGISI'
-          ? Math.round(((subTotal * (Number(invoiceAccommodationRate) || 0)) / 100 + Number.EPSILON) * 100) / 100
+          ? roundCurrency2((effectiveSubTotal * (Number(invoiceAccommodationRate) || 0)) / 100)
           : 0;
       const isAllZeroKdv =
-        (effectiveInvoiceTypeCode === 'ISTISNA' && taxTotal === 0) ||
+        (effectiveInvoiceTypeCode === 'ISTISNA' && effectiveBaseTaxTotal === 0) ||
         effectiveInvoiceTypeCode === 'YATIRIMTESVIK';
-      const effectiveTaxTotal = isAllZeroKdv ? 0 : Math.round((taxTotal + accAmount + Number.EPSILON) * 100) / 100;
+      const effectiveTaxTotal = isAllZeroKdv ? 0 : roundCurrency2(effectiveBaseTaxTotal + accAmount);
       const payableTotal =
         effectiveInvoiceTypeCode === 'IHRACKAYITLI' || isAllZeroKdv
-          ? subTotal
-          : Math.round((Math.max(0, subTotal + effectiveTaxTotal - withholdingCalc.withholdingAmount) + Number.EPSILON) * 100) / 100;
+          ? effectiveSubTotal
+          : roundCurrency2(Math.max(0, effectiveSubTotal + effectiveTaxTotal - withholdingCalc.withholdingAmount));
+
+      const originalPayableTotal = shouldConvertToTry ? roundCurrency2(total) : 0;
+      const tcmbNote =
+        orderCurrency !== 'TRY' && resolvedExchangeRate > 0
+          ? formatTcmbConversionNote({
+              originalCurrency: orderCurrency,
+              exchangeRate: resolvedExchangeRate,
+              exchangeRateDate: resolvedRateDate,
+              originalTotal: shouldConvertToTry ? originalPayableTotal : undefined,
+              tryTotal: shouldConvertToTry ? payableTotal : undefined,
+            })
+          : '';
+      const finalInvoiceNote = appendTcmbConversionNote(invoiceNote, tcmbNote);
+      const finalInvoiceCurrency = shouldConvertToTry ? 'TRY' : orderCurrency;
 
       const baseInvoice = {
         id: draftId,
         orderId: invoiceModalOrder.id,
         customerName: customer?.companyName || customer?.name || invoiceModalOrder.customerName || 'Müşteri',
         amount: payableTotal,
-        subTotal,
+        subTotal: effectiveSubTotal,
         taxTotal: effectiveTaxTotal,
         total: payableTotal,
-        currency: orderCurrency,
+        currency: finalInvoiceCurrency,
         exchangeRate: resolvedExchangeRate,
+        ...(shouldConvertToTry
+          ? {
+              originalCurrency: orderCurrency,
+              originalTotal: originalPayableTotal,
+              exchangeRateDate: resolvedRateDate,
+            }
+          : orderCurrency !== 'TRY'
+            ? { exchangeRateDate: resolvedRateDate }
+            : {}),
         type: invoiceChannel,
-        scenario: invoiceChannel === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : invoiceScenario,
+        scenario: effectiveScenario,
         invoiceType: effectiveInvoiceTypeCode,
         exceptionCode:
           effectiveInvoiceTypeCode === 'ISTISNA'
@@ -620,10 +789,13 @@ export const Satislar: React.FC = () => {
         withholdingReason: isWithholdingType && tevkifatDef ? tevkifatDef.name : '',
         withholdingRate: isWithholdingType && tevkifatDef ? tevkifatDef.ratioLabel : '',
         withholdingAmount: isWithholdingType ? withholdingCalc.withholdingAmount : 0,
-        payableTaxTotal: invoiceTypeCode === 'IHRACKAYITLI' || isZeroKdv ? 0 : withholdingCalc.payableTaxAmount,
+        payableTaxTotal: invoiceTypeCode === 'IHRACKAYITLI' || isAllZeroKdv ? 0 : withholdingCalc.payableTaxAmount,
         specialBaseCode: invoiceTypeCode === 'OZELMATRAH' ? invoiceSpecialBaseCode : '',
         specialBaseReason: invoiceTypeCode === 'OZELMATRAH' ? (getSpecialBaseByCode(invoiceSpecialBaseCode)?.name || '') : '',
-        specialBaseAmount: invoiceTypeCode === 'OZELMATRAH' && Number(invoiceSpecialBaseAmount) > 0 ? Number(invoiceSpecialBaseAmount) : 0,
+        specialBaseAmount:
+          invoiceTypeCode === 'OZELMATRAH' && Number(invoiceSpecialBaseAmount) > 0
+            ? roundCurrency2(Number(invoiceSpecialBaseAmount) * rateMultiplier)
+            : 0,
         exportRegisteredCode: invoiceTypeCode === 'IHRACKAYITLI' ? invoiceExportRegCode : '',
         exportRegisteredReason: invoiceTypeCode === 'IHRACKAYITLI' ? (getExportRegisteredByCode(invoiceExportRegCode)?.name || '') : '',
         exportRegisteredDiibNo: invoiceTypeCode === 'IHRACKAYITLI' ? invoiceExportRegDiibNo.trim() : '',
@@ -652,9 +824,9 @@ export const Satislar: React.FC = () => {
         investmentIncentiveDate: invoiceTypeCode === 'YATIRIMTESVIK' ? invoiceIncentiveDate.trim() : '',
         destinationUrn: invoiceDestinationUrn.trim(),
         date: issueDate,
-        note: invoiceNote.trim(),
-        notes: invoiceNote.trim(),
-        items: enrichedItems,
+        note: finalInvoiceNote,
+        notes: finalInvoiceNote,
+        items: invoiceItems,
         status: 'Taslak' as const,
       };
 
@@ -682,7 +854,7 @@ export const Satislar: React.FC = () => {
                   {
                     invoice: baseInvoice,
                     customer: customer || { name: baseInvoice.customerName },
-                    items: enrichedItems,
+                    items: invoiceItems,
                     channel: invoiceChannel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv',
                     autoDetectChannel: !taxpayerInfo?.checked,
                     maxAttempts: 3,
@@ -722,7 +894,7 @@ export const Satislar: React.FC = () => {
         body: JSON.stringify({
           invoice: baseInvoice,
           customer: customer || { name: baseInvoice.customerName },
-          items: enrichedItems,
+          items: invoiceItems,
           channel: invoiceChannel === 'E-Fatura' ? 'E-Fatura' : 'E-Arşiv',
           autoDetectChannel: !taxpayerInfo?.checked,
           username: store.settings.efatura_username || '',
@@ -746,6 +918,10 @@ export const Satislar: React.FC = () => {
         invoiceType: data.invoiceType || baseInvoice.invoiceType,
         currency: data.currency || baseInvoice.currency,
         exchangeRate: data.exchangeRate || baseInvoice.exchangeRate,
+        ...(data.originalCurrency ? { originalCurrency: data.originalCurrency } : {}),
+        ...(data.originalTotal ? { originalTotal: data.originalTotal } : {}),
+        ...(data.exchangeRateDate ? { exchangeRateDate: data.exchangeRateDate } : {}),
+        ...(data.notes ? { note: data.notes, notes: data.notes } : {}),
         destinationUrn: data.destinationUrn || baseInvoice.destinationUrn,
         xmlContent: data.xmlContent || '',
         status: 'Gönderildi' as const,
@@ -792,7 +968,7 @@ export const Satislar: React.FC = () => {
     const createdInvoices: any[] = [];
     const queuePayloads: any[] = [];
 
-    const bulkTcmbCache = new Map<string, number>();
+    const bulkTcmbCache = new Map<string, { rate: number; date: string }>();
 
     for (let idx = 0; idx < eligibleOrders.length; idx++) {
       const order = eligibleOrders[idx];
@@ -804,20 +980,56 @@ export const Satislar: React.FC = () => {
         const cleanVkn = String(customer?.taxNumber || '').replace(/\D/g, '');
         const orderCurrency = normalizeCurrencyCode(order.currency);
         let orderExchangeRate = orderCurrency === 'TRY' ? 1 : Number(order.exchangeRate) || 0;
+        let orderExchangeRateDate = issueDate;
 
-        if (orderCurrency !== 'TRY' && (!(orderExchangeRate > 0) || orderExchangeRate === 1)) {
+        if (orderCurrency !== 'TRY') {
           const cacheKey = `${orderCurrency}|${issueDate}`;
           if (bulkTcmbCache.has(cacheKey)) {
-            orderExchangeRate = bulkTcmbCache.get(cacheKey) || 1;
+            const cached = bulkTcmbCache.get(cacheKey)!;
+            orderExchangeRate = cached.rate;
+            orderExchangeRateDate = cached.date;
           } else {
             const tcmb = await fetchTcmbRateForCurrency(orderCurrency, issueDate);
-            orderExchangeRate = tcmb.success && tcmb.rate > 0 ? tcmb.rate : (orderExchangeRate || 1);
-            bulkTcmbCache.set(cacheKey, orderExchangeRate);
+            if (tcmb.success && tcmb.rate > 0) {
+              orderExchangeRate = tcmb.rate;
+              orderExchangeRateDate = tcmb.date || issueDate;
+              bulkTcmbCache.set(cacheKey, { rate: orderExchangeRate, date: orderExchangeRateDate });
+            } else if (!(orderExchangeRate > 0) || orderExchangeRate === 1) {
+              throw new Error(tcmb.error || `TCMB ${orderCurrency} kuru çekilemedi.`);
+            }
           }
         }
 
+        const isForeignOrder = orderCurrency !== 'TRY' && orderExchangeRate > 0;
+        const rateMultiplier = isForeignOrder ? orderExchangeRate : 1;
+        const convertedItems = isForeignOrder
+          ? enrichedItems.map((it) => ({
+              ...it,
+              price: roundUnitPrice4(Number(it.price || 0) * rateMultiplier),
+              ...(it.netPrice !== undefined && it.netPrice !== null
+                ? { netPrice: roundUnitPrice4(Number(it.netPrice) * rateMultiplier) }
+                : {}),
+            }))
+          : enrichedItems;
+        const convertedSubTotal = isForeignOrder ? roundCurrency2(subTotal * rateMultiplier) : subTotal;
+        const convertedTaxTotal = isForeignOrder ? roundCurrency2(taxTotal * rateMultiplier) : taxTotal;
+        const convertedTotal = isForeignOrder ? roundCurrency2(total * rateMultiplier) : total;
+        const tcmbNote = isForeignOrder
+          ? formatTcmbConversionNote({
+              originalCurrency: orderCurrency,
+              exchangeRate: orderExchangeRate,
+              exchangeRateDate: orderExchangeRateDate,
+              originalTotal: roundCurrency2(total),
+              tryTotal: convertedTotal,
+            })
+          : '';
+        const finalNote = appendTcmbConversionNote(
+          order.notes || `Sipariş / Satış No: ${order.id}`,
+          tcmbNote
+        );
+
         const isZeroKdvOrder =
-          taxTotal === 0 || enrichedItems.some((it) => Number(it.taxRate) === 0);
+          convertedTaxTotal === 0 || convertedItems.some((it) => Number(it.taxRate) === 0);
 
         let channel: 'E-Fatura' | 'E-Arşiv Fatura' = 'E-Arşiv Fatura';
         let scenario = 'EARSIVFATURA';
@@ -838,7 +1050,7 @@ export const Satislar: React.FC = () => {
             const tpData = await tpRes.json();
             if (tpData.success && tpData.isEFaturaUser) {
               channel = 'E-Fatura';
-              scenario = 'TEMELFATURA';
+              scenario = 'TICARIFATURA';
               destinationUrn = tpData.defaultPkAlias || '';
             }
           } catch {
@@ -851,12 +1063,19 @@ export const Satislar: React.FC = () => {
           id: draftId,
           orderId: order.id,
           customerName: customer?.companyName || customer?.name || order.customerName || 'Müşteri',
-          amount: total,
-          subTotal,
-          taxTotal,
-          total,
-          currency: orderCurrency,
+          amount: convertedTotal,
+          subTotal: convertedSubTotal,
+          taxTotal: convertedTaxTotal,
+          total: convertedTotal,
+          currency: 'TRY',
           exchangeRate: orderExchangeRate,
+          ...(isForeignOrder
+            ? {
+                originalCurrency: orderCurrency,
+                originalTotal: roundCurrency2(total),
+                exchangeRateDate: orderExchangeRateDate,
+              }
+            : {}),
           type: channel,
           scenario,
           invoiceType: isZeroKdvOrder ? 'ISTISNA' : 'SATIS',
@@ -864,9 +1083,9 @@ export const Satislar: React.FC = () => {
           exceptionReason: isZeroKdvOrder ? 'KDV - İstisna Olmayan Diğer' : '',
           destinationUrn,
           date: issueDate,
-          note: order.notes || `Sipariş / Satış No: ${order.id}`,
-          notes: order.notes || `Sipariş / Satış No: ${order.id}`,
-          items: enrichedItems,
+          note: finalNote,
+          notes: finalNote,
+          items: convertedItems,
           status: 'Taslak' as const,
         };
 
@@ -882,7 +1101,7 @@ export const Satislar: React.FC = () => {
             queuePayloads.push({
               invoice: baseInvoice,
               customer: customer || { name: baseInvoice.customerName },
-              items: enrichedItems,
+              items: convertedItems,
               autoDetectChannel: true,
               maxAttempts: 3,
             });
@@ -895,7 +1114,7 @@ export const Satislar: React.FC = () => {
             body: JSON.stringify({
               invoice: baseInvoice,
               customer: customer || { name: baseInvoice.customerName },
-              items: enrichedItems,
+              items: convertedItems,
               autoDetectChannel: true,
               username: store.settings.efatura_username || '',
               password: store.settings.efatura_password || '',
@@ -915,10 +1134,14 @@ export const Satislar: React.FC = () => {
             id: data.documentID || draftId,
             uuid: data.documentUUID || '',
             type: resolvedType,
-            scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : 'TEMELFATURA',
+            scenario: data.channel === 'E-Arşiv' ? 'EARSIVFATURA' : (baseInvoice.scenario && baseInvoice.scenario !== 'EARSIVFATURA' ? baseInvoice.scenario : 'TICARIFATURA'),
             invoiceType: data.invoiceType || baseInvoice.invoiceType,
             currency: data.currency || baseInvoice.currency,
             exchangeRate: data.exchangeRate || baseInvoice.exchangeRate,
+            ...(data.originalCurrency ? { originalCurrency: data.originalCurrency } : {}),
+            ...(data.originalTotal ? { originalTotal: data.originalTotal } : {}),
+            ...(data.exchangeRateDate ? { exchangeRateDate: data.exchangeRateDate } : {}),
+            ...(data.notes ? { note: data.notes, notes: data.notes } : {}),
             destinationUrn: data.destinationUrn || '',
             xmlContent: data.xmlContent || '',
             status: 'Gönderildi' as const,
@@ -1071,8 +1294,10 @@ export const Satislar: React.FC = () => {
     // Source filter
     if (sourceFilter === 'proposal') {
       result = result.filter(o => Boolean(o.proposalId));
+    } else if (sourceFilter === 'service') {
+      result = result.filter(o => Boolean(o.serviceTicketId));
     } else if (sourceFilter === 'pos') {
-      result = result.filter(o => !o.proposalId);
+      result = result.filter(o => !o.proposalId && !o.serviceTicketId);
     }
 
     // Search
@@ -1134,6 +1359,7 @@ export const Satislar: React.FC = () => {
     }
     const exportData = filteredOrders.map(o => {
       const inv = findOrderInvoice(o.id);
+      const desp = findOrderEDespatch(o.id);
       return {
         'Satış No': o.id,
         'Tarih': new Date(o.date).toLocaleString('tr-TR'),
@@ -1142,6 +1368,7 @@ export const Satislar: React.FC = () => {
         'Kalem Sayısı': (o.items || []).length,
         'Durum': o.status,
         'E-Fatura': inv ? `${inv.type} (${inv.status})` : 'Faturasız',
+        'E-İrsaliye': desp ? `${desp.id} (${desp.status})` : 'İrsaliyesiz',
         'Tutar': o.total,
       };
     });
@@ -1184,7 +1411,7 @@ export const Satislar: React.FC = () => {
             Satışlar ve Performans
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Hızlı satışlar, tekliften dönüşen siparişler, ciro trendleri ve Esila Efatura kapsamı
+            Hızlı satışlar, tekliften dönüşen siparişler, Esila Efatura ve E-İrsaliye işlemleri
           </p>
         </div>
 
@@ -1212,19 +1439,6 @@ export const Satislar: React.FC = () => {
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAnalytics((prev) => !prev)}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              showAnalytics
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" />
-            <span>{showAnalytics ? 'Grafikleri Gizle' : 'Grafikleri Göster'}</span>
-          </button>
 
           <button
             type="button"
@@ -1367,18 +1581,6 @@ export const Satislar: React.FC = () => {
         </div>
       </div>
 
-      {/* Interactive Recharts Visual Analytics Section */}
-      {showAnalytics && (
-        <SatislarAnalytics
-          orders={dateScopedOrders}
-          products={store.products || []}
-          eInvoices={store.eInvoices || []}
-          activeStatusFilter={statusFilter}
-          onSelectStatusFilter={(st) => setStatusFilter(st)}
-          onSelectCustomerSearch={(name) => setSearchTerm(name)}
-        />
-      )}
-
       {/* Sales List Container with Integrated Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl flex-1 overflow-hidden flex flex-col">
         {/* Toolbar */}
@@ -1424,6 +1626,7 @@ export const Satislar: React.FC = () => {
               <option value="all">Tüm Kaynaklar</option>
               <option value="pos">Hızlı Satış / Sipariş</option>
               <option value="proposal">Tekliften Dönüşen</option>
+              <option value="service">Arıza Formundan</option>
             </select>
 
             {hasActiveFilters && (
@@ -1447,32 +1650,6 @@ export const Satislar: React.FC = () => {
             <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
               {filteredOrders.length} kayıt listeleniyor
             </span>
-            <div className="flex items-center gap-0.5 p-1 bg-slate-100 rounded-lg border border-slate-200/70">
-              <button
-                type="button"
-                onClick={() => setViewMode('table')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  viewMode === 'table'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Tablo</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('cards')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  viewMode === 'cards'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Kartlar</span>
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1514,6 +1691,14 @@ export const Satislar: React.FC = () => {
                 Seçilileri Excel'e Aktar
               </button>
               <button
+                type="button"
+                onClick={handleOpenBulkDespatch}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-1.5 bg-sky-600 text-white rounded-lg hover:bg-sky-700 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap"
+              >
+                <Truck className="w-3.5 h-3.5" />
+                Toplu E-İrsaliye Kes
+              </button>
+              <button
                 onClick={handleBulkInvoice}
                 className="flex-1 sm:flex-none justify-center px-3.5 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap"
               >
@@ -1524,7 +1709,7 @@ export const Satislar: React.FC = () => {
           </div>
         )}
 
-        {/* Content: Table or Visual Cards */}
+        {/* Sales Direct List View */}
         {filteredOrders.length === 0 ? (
           <div className="py-16 px-6 text-center">
             <ShoppingBag className="w-10 h-10 text-slate-300 mx-auto mb-3" />
@@ -1533,9 +1718,9 @@ export const Satislar: React.FC = () => {
               Arama teriminizi veya seçili tarih/durum filtrelerini değiştirerek tekrar deneyin.
             </p>
           </div>
-        ) : viewMode === 'table' ? (
+        ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[880px]">
+            <table className="w-full text-left border-collapse min-w-[960px]">
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-xs font-semibold text-slate-500">
                   <th className="px-4 py-3.5 w-11 text-center">
@@ -1550,7 +1735,7 @@ export const Satislar: React.FC = () => {
                   <th className="px-4 py-3.5">Müşteri</th>
                   <th className="px-4 py-3.5">Tarih</th>
                   <th className="px-4 py-3.5 text-right">Tutar</th>
-                  <th className="px-4 py-3.5">Durum / E-Fatura</th>
+                  <th className="px-4 py-3.5">Durum / E-Belgeler</th>
                   <th className="px-4 py-3.5 text-right">İşlemler</th>
                 </tr>
               </thead>
@@ -1558,6 +1743,7 @@ export const Satislar: React.FC = () => {
                 {filteredOrders.map(order => {
                   const source = getOrderSource(order);
                   const linkedInvoice = findOrderInvoice(order.id);
+                  const linkedDespatch = findOrderEDespatch(order.id);
                   const statusMeta = getStatusMeta(order.status);
                   const StatusIcon = statusMeta.Icon;
                   const itemCount = (order.items || []).reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
@@ -1633,10 +1819,34 @@ export const Satislar: React.FC = () => {
                           ) : order.status !== OrderStatus.CANCELLED ? (
                             <span className="text-[11px] text-slate-400">Fatura kesilmedi</span>
                           ) : null}
+                          {linkedDespatch && (
+                            <span
+                              className="text-[11px] text-sky-700 font-medium flex items-center gap-1"
+                              title={`E-İrsaliye No: ${linkedDespatch.id}`}
+                            >
+                              <Truck className="w-3 h-3 shrink-0" />
+                              İrsaliye: {linkedDespatch.id} · {linkedDespatch.status}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3.5 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {order.status !== OrderStatus.CANCELLED && (
+                            <button
+                              type="button"
+                              onClick={() => openEDespatchForOrder(order)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap"
+                              title={
+                                linkedDespatch
+                                  ? `Mevcut İrsaliye: ${linkedDespatch.id} — Yeni E-İrsaliye Kes`
+                                  : 'Bu satış için E-İrsaliye Kes'
+                              }
+                            >
+                              <Truck className="w-3.5 h-3.5" />
+                              {linkedDespatch ? 'Yeni İrsaliye' : 'E-İrsaliye'}
+                            </button>
+                          )}
                           {order.status !== OrderStatus.CANCELLED && !linkedInvoice && (
                             <button
                               onClick={() => openInvoiceModal(order)}
@@ -1681,171 +1891,6 @@ export const Satislar: React.FC = () => {
               </tbody>
             </table>
           </div>
-        ) : (
-          /* Visual Card Grid View */
-          <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/40">
-            {filteredOrders.map((order) => {
-              const source = getOrderSource(order);
-              const linkedInvoice = findOrderInvoice(order.id);
-              const statusMeta = getStatusMeta(order.status);
-              const StatusIcon = statusMeta.Icon;
-              const isSelected = selectedOrderIds.includes(order.id);
-              const previewItems = (order.items || []).slice(0, 3);
-              const extraCount = Math.max(0, (order.items || []).length - 3);
-
-              return (
-                <div
-                  key={order.id}
-                  className={`bg-white rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
-                    isSelected ? 'border-emerald-500 ring-1 ring-emerald-500/30' : 'border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  {/* Card Top */}
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => handleSelectOrder(order.id)}
-                          className="w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="font-mono text-sm font-bold text-slate-900 truncate">
-                            #{order.id.split('-')[0].toUpperCase()}
-                          </div>
-                          <div className="text-[11px] text-slate-500 tabular-nums">
-                            {new Date(order.date).toLocaleDateString('tr-TR', {
-                              day: '2-digit',
-                              month: 'short',
-                              year: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}{' '}
-                            · {source.label}
-                          </div>
-                        </div>
-                      </div>
-                      <span className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${statusMeta.textClass}`}>
-                        <StatusIcon className="w-3.5 h-3.5" />
-                        <span>{order.status}</span>
-                      </span>
-                    </div>
-
-                    {/* Customer & Total */}
-                    <div className="flex items-center justify-between gap-3 py-2.5 border-y border-slate-100">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
-                          {(order.customerName || 'M').slice(0, 1).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-slate-900 truncate">
-                            {order.customerName || 'Perakende Müşteri'}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {linkedInvoice
-                              ? `${linkedInvoice.type} · ${linkedInvoice.status}`
-                              : order.status === OrderStatus.CANCELLED
-                              ? 'İptal edildi'
-                              : 'Fatura bekleniyor'}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className={`text-base font-bold tabular-nums ${
-                          order.status === OrderStatus.CANCELLED ? 'text-red-600 line-through' : 'text-slate-900'
-                        }`}>
-                          {(order.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}{' '}
-                          {order.currency || '₺'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">
-                          {(order.items || []).length} ürün çeşidi
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Product Thumbnails Preview */}
-                    <div className="space-y-1.5">
-                      {previewItems.map((it, idx) => {
-                        const prod = (store.products || []).find((p) => String(p.id) === String(it.productId));
-                        return (
-                          <div key={idx} className="flex items-center justify-between gap-2 text-xs">
-                            <div className="flex items-center gap-2 min-w-0">
-                              {prod?.image ? (
-                                <img
-                                  src={prod.image}
-                                  alt={it.productName || prod.name}
-                                  referrerPolicy="no-referrer"
-                                  className="w-6 h-6 rounded object-cover border border-slate-200 shrink-0"
-                                />
-                              ) : (
-                                <div className="w-6 h-6 rounded bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
-                                  <Package className="w-3.5 h-3.5" />
-                                </div>
-                              )}
-                              <span className="text-slate-700 truncate">
-                                {it.productName || prod?.name || 'Ürün'}
-                              </span>
-                            </div>
-                            <span className="text-slate-500 tabular-nums shrink-0">
-                              {it.quantity} × {(Number(it.price) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
-                            </span>
-                          </div>
-                        );
-                      })}
-                      {extraCount > 0 && (
-                        <div className="text-[11px] text-slate-400 pl-8">
-                          +{extraCount} ürün daha...
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Card Actions */}
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handlePrintOrder(order)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap"
-                        title="Fiş Tasarımını Önizle ve Yazdır"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        Yazdır
-                      </button>
-                      {order.status !== OrderStatus.CANCELLED && (
-                        <button
-                          onClick={() => handleCancelOrder(order)}
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                          title="İptal Et / İade Al"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {order.status !== OrderStatus.CANCELLED && !linkedInvoice && (
-                        <button
-                          onClick={() => openInvoiceModal(order)}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-                        >
-                          <Receipt className="w-3.5 h-3.5" />
-                          E-Fatura
-                        </button>
-                      )}
-                      <button
-                        onClick={() => setSelectedOrder(order)}
-                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Detay
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         )}
       </div>
 
@@ -1867,6 +1912,11 @@ export const Satislar: React.FC = () => {
                     {selectedOrder.proposalId && (
                       <span className="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full text-xs font-medium font-sans">
                         Teklif Ref: {selectedOrder.proposalId.split('-')[0].toUpperCase()}
+                      </span>
+                    )}
+                    {selectedOrder.serviceTicketId && (
+                      <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full text-xs font-medium font-sans">
+                        Arıza Ref: {selectedOrder.serviceTicketId}
                       </span>
                     )}
                   </div>
@@ -1977,6 +2027,20 @@ export const Satislar: React.FC = () => {
                   <Printer className="w-4 h-4" />
                   Fiş Önizle & Yazdır
                 </button>
+                {selectedOrder.status !== OrderStatus.CANCELLED && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedOrder;
+                      setSelectedOrder(null);
+                      openEDespatchForOrder(target);
+                    }}
+                    className="px-4 py-2.5 bg-sky-600 text-white hover:bg-sky-700 rounded-xl font-medium transition-colors inline-flex items-center gap-2 shadow-sm"
+                  >
+                    <Truck className="w-4 h-4" />
+                    E-İrsaliye Kes
+                  </button>
+                )}
                 {selectedOrder.status !== OrderStatus.CANCELLED && !findOrderInvoice(selectedOrder.id) && (
                   <button
                     onClick={() => {
@@ -2049,38 +2113,50 @@ export const Satislar: React.FC = () => {
                     <span>KDV: {taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}</span>
                   </div>
                   {normalizeCurrencyCode(invoiceModalOrder.currency) !== 'TRY' && (
-                    <div className="pt-2 mt-2 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-gray-700">
-                        Döviz Kuru (1 {normalizeCurrencyCode(invoiceModalOrder.currency)} = ₺)
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min="0.0001"
-                          step="0.0001"
-                          value={invoiceExchangeRate}
-                          onChange={(e) => setInvoiceExchangeRate(Number(e.target.value) || 1)}
-                          className="w-24 px-2 py-1 text-xs font-mono tabular-nums bg-white border border-gray-300 rounded-md text-gray-900 outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                        <button
-                          type="button"
-                          disabled={isFetchingTcmbRate}
-                          onClick={() =>
-                            void fetchSingleInvoiceTcmbRate(
-                              normalizeCurrencyCode(invoiceModalOrder.currency),
-                              new Date(invoiceModalOrder.date || Date.now()).toISOString().slice(0, 10),
-                              true
-                            )
-                          }
-                          className="px-2 py-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md inline-flex items-center gap-1 disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${isFetchingTcmbRate ? 'animate-spin' : ''}`} />
-                          <span>TCMB'den Çek</span>
-                        </button>
-                        {invoiceTcmbDate && (
-                          <span className="text-[10px] font-mono text-gray-500">TCMB {invoiceTcmbDate}</span>
-                        )}
+                    <div className="pt-2 mt-2 border-t border-gray-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-gray-700">
+                          TCMB Döviz Kuru (1 {normalizeCurrencyCode(invoiceModalOrder.currency)} = ₺)
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min="0.0001"
+                            step="0.0001"
+                            value={invoiceExchangeRate}
+                            onChange={(e) => setInvoiceExchangeRate(Number(e.target.value) || 1)}
+                            className="w-24 px-2 py-1 text-xs font-mono tabular-nums bg-white border border-gray-300 rounded-md text-gray-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={isFetchingTcmbRate}
+                            onClick={() =>
+                              void fetchSingleInvoiceTcmbRate(
+                                normalizeCurrencyCode(invoiceModalOrder.currency),
+                                new Date(invoiceModalOrder.date || Date.now()).toISOString().slice(0, 10),
+                                true
+                              )
+                            }
+                            className="px-2 py-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${isFetchingTcmbRate ? 'animate-spin' : ''}`} />
+                            <span>TCMB'den Çek</span>
+                          </button>
+                          {invoiceTcmbDate && (
+                            <span className="text-[10px] font-mono text-gray-500">TCMB {invoiceTcmbDate}</span>
+                          )}
+                        </div>
                       </div>
+                      {(invoiceChannel === 'E-Arşiv Fatura' || invoiceScenario !== 'IHRACAT') && (
+                        <div className="px-2.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Dövizli satış <strong>TL'ye çevrilerek</strong> faturalandırılacak ve TCMB kuru fatura üzerine yazılacaktır.
+                          </span>
+                          <span className="font-mono font-bold text-emerald-800">
+                            TL Karşılığı: {(total * (Number(invoiceExchangeRate) || 0)).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2122,7 +2198,7 @@ export const Satislar: React.FC = () => {
                       onChange={(e) => {
                         const val = e.target.value as 'E-Fatura' | 'E-Arşiv Fatura';
                         setInvoiceChannel(val);
-                        setInvoiceScenario(val === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : 'TEMELFATURA');
+                        setInvoiceScenario(val === 'E-Arşiv Fatura' ? 'EARSIVFATURA' : 'TICARIFATURA');
                       }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
                     >
@@ -2717,6 +2793,19 @@ export const Satislar: React.FC = () => {
           </div>
         );
       })()}
+      <QuickEDespatchModal
+        isOpen={Boolean(despatchModalPrefill)}
+        onClose={() => setDespatchModalPrefill(null)}
+        prefill={despatchModalPrefill}
+      />
+
+      <BulkEDespatchModal
+        isOpen={Boolean(bulkDespatchPrefills)}
+        onClose={() => setBulkDespatchPrefills(null)}
+        title={`Satışlar Toplu E-İrsaliye Kesimi (${bulkDespatchPrefills?.length || 0} Satış)`}
+        prefills={bulkDespatchPrefills || []}
+        onCompleted={() => setSelectedOrderIds([])}
+      />
     </div>
   );
 };

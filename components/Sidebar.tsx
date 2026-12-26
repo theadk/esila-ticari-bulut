@@ -27,6 +27,7 @@ import {
   ChevronRight,
   BarChart3,
   Truck,
+  Sprout,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
@@ -98,6 +99,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
       { id: 'kasa', label: 'Kasa & Banka', icon: Wallet, group: 'finans' },
       { id: 'efatura', label: 'E-Fatura', icon: FileText, group: 'finans' },
       { id: 'eirsaliye', label: 'E-İrsaliye', icon: Truck, group: 'finans' },
+      { id: 'emustahsil', label: 'E-Müstahsil', icon: Sprout, group: 'finans' },
       { id: 'ceksenet', label: 'Çek & Senet', icon: CreditCard, group: 'finans' },
       { id: 'mutabakat', label: 'Mutabakat', icon: Handshake, group: 'finans' },
       { id: 'urunler', label: 'Ürünler', icon: Package, group: 'stok', count: lowStockCount },
@@ -142,6 +144,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
     ceksenet: 'ceksenet',
     efatura: 'efatura',
     eirsaliye: 'efatura',
+    emustahsil: 'efatura',
     depo: 'depo',
     sayim: 'stoksayim',
     kasa: 'kasa',

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
-import { Customer, CustomerTransaction, CashTransaction, Personnel, Order, OrderStatus, Proposal, ProposalStatus, Settings, Product, User, ServiceTicket, JobApplication, ReminderNote, BOM, WorkOrder, AppNotification, AttendanceRecord, SalaryAdjustment, PersonnelKPI, PersonnelTask, MeetingNote, Campaign, BankAccount, PayrollApproval, PerformanceScore, EDespatch } from '../types';
+import { Customer, CustomerTransaction, CashTransaction, Personnel, Order, OrderStatus, Proposal, ProposalStatus, Settings, Product, User, ServiceTicket, JobApplication, ReminderNote, BOM, WorkOrder, AppNotification, AttendanceRecord, SalaryAdjustment, PersonnelKPI, PersonnelTask, MeetingNote, Campaign, BankAccount, PayrollApproval, PerformanceScore, EDespatch, EProducerReceipt } from '../types';
 import { primeApiCache, invalidateApiCache } from './api';
 import { sanitizeClientPayload } from './securityGuard';
 
@@ -168,6 +168,7 @@ export interface EInvoice {
 }
 let globalEInvoices: EInvoice[] = [];
 let globalEDespatches: EDespatch[] = [];
+let globalEProducerReceipts: EProducerReceipt[] = [];
 let globalOrders: Order[] = [];
 
 let globalBoms: BOM[] = [];
@@ -485,6 +486,7 @@ export function clearSessionStore() {
   globalProposals = [];
   globalEInvoices = [];
   globalEDespatches = [];
+  globalEProducerReceipts = [];
   etagCache.clear();
   invalidateApiCache();
   try {
@@ -532,6 +534,7 @@ export async function initializeStore(force = false): Promise<any> {
     globalProposals = [];
     globalEInvoices = [];
     globalEDespatches = [];
+    globalEProducerReceipts = [];
     etagCache.clear();
     invalidateApiCache();
     isInitialized = false;
@@ -647,7 +650,8 @@ export async function initializeStore(force = false): Promise<any> {
           globalOrders = data.map((d: any) => {
             const parsedItems = safeJSONParse(d.items, []);
             const fixedItems = parsedItems.map((i: any) => ({
-              ...i, 
+              ...i,
+              productName: i.productName || i.name || '',
               price: Number(i.price !== undefined ? i.price : (i.unitPrice || 0))
             }));
             return { ...d, items: fixedItems, total: Number(d.total !== undefined ? d.total : (d.totalAmount || 0)) };
@@ -684,14 +688,39 @@ export async function initializeStore(force = false): Promise<any> {
             drivers: safeJSONParse(d.drivers, []),
             carrier: typeof d.carrier === 'string' ? safeJSONParse(d.carrier, null) : (d.carrier || null),
             deliveryAddress: typeof d.deliveryAddress === 'string' ? safeJSONParse(d.deliveryAddress, undefined) : d.deliveryAddress,
+            warehouseReceiptLines: safeJSONParse(d.warehouseReceiptLines, []),
             isGibVirtualPk: d.isGibVirtualPk == 1 || d.isGibVirtualPk === true || d.isGibVirtualPk === 'true',
+          }));
+        } },
+        { name: 'e_producer_receipts', ref: (data: any) => {
+          globalEProducerReceipts = (Array.isArray(data) ? data : []).map((d: any) => ({
+            ...d,
+            sendingType: d.sendingType === 'KAGIT' ? 'KAGIT' : 'ELEKTRONIK',
+            currency: d.currency || 'TRY',
+            exchangeRate: Number(d.exchangeRate) || 1,
+            items: safeJSONParse(d.items, []),
+            grossTotal: Number(d.grossTotal) || 0,
+            gvStopajTotal: Number(d.gvStopajTotal) || 0,
+            sgkTotal: Number(d.sgkTotal) || 0,
+            borsaTotal: Number(d.borsaTotal) || 0,
+            meraTotal: Number(d.meraTotal) || 0,
+            deductionTotal: Number(d.deductionTotal) || 0,
+            netPayable: Number(d.netPayable) || 0,
+            isStockProcessed: d.isStockProcessed == 1 || d.isStockProcessed === true || d.isStockProcessed === 'true',
+            isPurchaseRecorded: d.isPurchaseRecorded == 1 || d.isPurchaseRecorded === true || d.isPurchaseRecorded === 'true',
+            isCariProcessed: d.isCariProcessed == 1 || d.isCariProcessed === true || d.isCariProcessed === 'true',
+            isPaymentProcessed: d.isPaymentProcessed == 1 || d.isPaymentProcessed === true || d.isPaymentProcessed === 'true',
           }));
         } },
         { name: 'service_tickets', ref: (data: any) => {
           globalServiceTickets = data.map((d: any) => ({
             ...d,
             materialsUsed: safeJSONParse(d.materialsUsed, []),
-            plumbingChecklist: safeJSONParse(d.plumbingChecklist, [])
+            plumbingChecklist: safeJSONParse(d.plumbingChecklist, []),
+            laborFee: Number(d.laborFee) || 0,
+            taxRate: d.taxRate !== undefined && d.taxRate !== null ? Number(d.taxRate) : 20,
+            totalCost: Number(d.totalCost) || 0,
+            isConvertedToOrder: d.isConvertedToOrder == 1 || d.isConvertedToOrder === true || d.isConvertedToOrder === 'true',
           }));
         } },
         { name: 'reminder_notes', ref: (data: any) => {
@@ -952,6 +981,17 @@ export const useAppStore = () => {
     },
     hydrateEDespatches(eDespatchesList: EDespatch[]) {
       globalEDespatches = Array.isArray(eDespatchesList) ? eDespatchesList : [];
+      emit();
+    },
+    get eProducerReceipts() { return globalEProducerReceipts; },
+    setEProducerReceipts(updater: EProducerReceipt[] | ((prev: EProducerReceipt[]) => EProducerReceipt[])) {
+      const old = [...globalEProducerReceipts];
+      globalEProducerReceipts = typeof updater === 'function' ? updater(globalEProducerReceipts) : updater;
+      syncArray('e_producer_receipts', old, globalEProducerReceipts);
+      emit();
+    },
+    hydrateEProducerReceipts(list: EProducerReceipt[]) {
+      globalEProducerReceipts = Array.isArray(list) ? list : [];
       emit();
     },
     get settings() { return globalSettings; },

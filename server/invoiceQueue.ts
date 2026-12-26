@@ -659,16 +659,47 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
     const rawDate = invoice.date ? new Date(invoice.date) : new Date();
     const issueDate = !isNaN(rawDate.getTime()) ? rawDate.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
 
-    const resolvedCurrency = normalizeCurrencyCode(invoice.currency);
-    let resolvedExchangeRate = resolvedCurrency === "TRY" ? 1 : Number(invoice.exchangeRate) || 0;
-    if (resolvedCurrency !== "TRY" && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
-      const tcmb = await getTcmbRateForCurrency(resolvedCurrency, issueDate);
+    const rawInvoiceCurrency = normalizeCurrencyCode(invoice.currency);
+    const existingOriginalCurrency = invoice.originalCurrency
+      ? normalizeCurrencyCode(invoice.originalCurrency)
+      : "";
+    const resolvedProfileId = isEArchive
+      ? "EARSIVFATURA"
+      : (invoice.scenario && invoice.scenario !== "EARSIVFATURA" ? invoice.scenario : "TICARIFATURA");
+    const isExportScenario = String(resolvedProfileId).toUpperCase() === "IHRACAT";
+    const shouldConvertForeignToTry =
+      rawInvoiceCurrency !== "TRY" &&
+      !isExportScenario &&
+      invoice.convertToTry !== false;
+
+    const resolvedCurrency = shouldConvertForeignToTry ? "TRY" : rawInvoiceCurrency;
+    const resolvedOriginalCurrency = shouldConvertForeignToTry
+      ? rawInvoiceCurrency
+      : (existingOriginalCurrency && existingOriginalCurrency !== "TRY" ? existingOriginalCurrency : "");
+    let resolvedOriginalTotal = Number(invoice.originalTotal || 0);
+    let resolvedExchangeRate =
+      rawInvoiceCurrency === "TRY" && !resolvedOriginalCurrency
+        ? 1
+        : Number(invoice.exchangeRate) || 0;
+    let exchangeRateDate = String(invoice.exchangeRateDate || issueDate);
+
+    if (rawInvoiceCurrency !== "TRY" && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
+      const tcmb = await getTcmbRateForCurrency(rawInvoiceCurrency, issueDate);
       if (tcmb.success && tcmb.rate > 0) {
         resolvedExchangeRate = tcmb.rate;
+        exchangeRateDate = tcmb.date || issueDate;
+      } else if (shouldConvertForeignToTry) {
+        return await markFailure(`TCMB ${rawInvoiceCurrency} döviz kuru çekilemediği için fatura TL'ye çevrilemedi.`);
       } else if (!(resolvedExchangeRate > 0)) {
         resolvedExchangeRate = 1;
       }
     }
+
+    let builtSubTotal: number | undefined;
+    let builtTaxTotal: number | undefined;
+    let builtPayableAmount: number | undefined;
+    let convertedItemsForPersist: any[] | undefined;
+    let appendedTcmbNote = "";
 
     if (!xmlContent.includes("<Invoice")) {
       const fallbackZeroTax =
@@ -677,38 +708,73 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
         Number.isFinite(Number(invoice.taxTotal)) &&
         Number(invoice.taxTotal) === 0;
 
+      const rateMultiplier = shouldConvertForeignToTry ? resolvedExchangeRate : 1;
+      if (shouldConvertForeignToTry && !(resolvedOriginalTotal > 0)) {
+        const origFallback = Number(invoice.total || invoice.amount || 0);
+        if (origFallback > 0) {
+          resolvedOriginalTotal = Math.round((origFallback + Number.EPSILON) * 100) / 100;
+        }
+      }
+
       const normalizedLines =
         items.length > 0
-          ? items.map((it: any) => ({
-              name: String(it.productName || it.name || "Ürün / Hizmet"),
-              code: String(it.code || it.sku || ""),
-              quantity: Number(it.quantity) || 1,
-              unit: String(it.unit || "Adet"),
-              unitPrice: Number(it.price ?? it.unitPrice ?? 0),
-              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : (fallbackZeroTax ? 0 : 20),
-              discountRate: Number(it.discount) || 0,
-              exceptionCode: it.exceptionCode || invoice.exceptionCode,
-            }))
+          ? items.map((it: any) => {
+              const rawPrice = Number(it.price ?? it.unitPrice ?? 0);
+              const convPrice = Math.round(((rawPrice * rateMultiplier) + Number.EPSILON) * 10000) / 10000;
+              return {
+                name: String(it.productName || it.name || "Ürün / Hizmet"),
+                code: String(it.code || it.sku || ""),
+                quantity: Number(it.quantity) || 1,
+                unit: String(it.unit || "Adet"),
+                unitPrice: convPrice,
+                taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : (fallbackZeroTax ? 0 : 20),
+                discountRate: Number(it.discount ?? it.discountRate) || 0,
+                exceptionCode: it.exceptionCode || invoice.exceptionCode,
+              };
+            })
           : [
               {
                 name: "Muhtelif Ürün / Hizmet Satışı",
                 quantity: 1,
                 unit: "Adet",
-                unitPrice: Number(invoice.total || invoice.amount || 0),
+                unitPrice: Math.round(((Number(invoice.total || invoice.amount || 0) * rateMultiplier) + Number.EPSILON) * 100) / 100,
                 taxRate: fallbackZeroTax ? 0 : 20,
                 exceptionCode: invoice.exceptionCode,
               },
             ];
 
+      if (shouldConvertForeignToTry && items.length > 0) {
+        convertedItemsForPersist = items.map((it: any) => {
+          const rawPrice = Number(it.price ?? it.unitPrice ?? 0);
+          const convPrice = Math.round(((rawPrice * rateMultiplier) + Number.EPSILON) * 10000) / 10000;
+          const rawNet = it.netPrice !== undefined && it.netPrice !== null ? Number(it.netPrice) : undefined;
+          const convNet = rawNet !== undefined
+            ? Math.round(((rawNet * rateMultiplier) + Number.EPSILON) * 10000) / 10000
+            : undefined;
+          return {
+            ...it,
+            price: convPrice,
+            ...(it.unitPrice !== undefined ? { unitPrice: convPrice } : {}),
+            ...(convNet !== undefined ? { netPrice: convNet } : {}),
+          };
+        });
+      }
+
+      const rawNotes = [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean);
+      const dedupedNotes = Array.from(new Set(rawNotes.map((n) => String(n).trim()).filter(Boolean)));
+
       const built = buildUblTrInvoiceXml({
         uuid: documentUUID,
         documentId: autoNumber ? "" : String(invoice.id || ""),
         issueDate,
-        profileId: isEArchive ? "EARSIVFATURA" : (invoice.scenario || "TEMELFATURA"),
+        profileId: resolvedProfileId,
         invoiceTypeCode: invoice.invoiceType || (invoice.exceptionCode ? "ISTISNA" : "SATIS"),
         currency: resolvedCurrency,
         exchangeRate: resolvedExchangeRate,
-        notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
+        originalCurrency: resolvedOriginalCurrency || undefined,
+        originalTotal: resolvedOriginalTotal > 0 ? resolvedOriginalTotal : undefined,
+        exchangeRateDate,
+        notes: dedupedNotes,
         orderId: invoice.orderId,
         ...extractUblTypeFieldsFromInvoice(invoice),
         pricesIncludeTax: true,
@@ -739,7 +805,35 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
 
       xmlContent = built.xml;
       documentUUID = built.uuid;
+      builtSubTotal = built.subTotal;
+      builtTaxTotal = built.taxTotal;
+      builtPayableAmount = built.payableAmount;
+
+      if (resolvedOriginalCurrency && resolvedOriginalCurrency !== "TRY" && resolvedExchangeRate > 0) {
+        const rateTr = resolvedExchangeRate.toLocaleString("tr-TR", {
+          minimumFractionDigits: 4,
+          maximumFractionDigits: 4,
+        });
+        const dm = String(exchangeRateDate || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        const dateTr = dm ? `${dm[3]}.${dm[2]}.${dm[1]}` : String(exchangeRateDate || "");
+        const origPart = resolvedOriginalTotal > 0
+          ? ` | Orijinal Satış Tutarı: ${resolvedOriginalTotal.toLocaleString("tr-TR", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })} ${resolvedOriginalCurrency} (TL Karşılığı: ${built.payableAmount.toLocaleString("tr-TR", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })} TL)`
+          : "";
+        appendedTcmbNote = `TCMB Döviz Kuru${dateTr ? ` (${dateTr})` : ""}: 1 ${resolvedOriginalCurrency} = ${rateTr} TL${origPart}`;
+      }
     }
+
+    const existingNoteText = String(invoice.notes || invoice.note || "").trim();
+    const finalNoteText =
+      appendedTcmbNote && !/TCMB\s+Döviz\s+Kuru/i.test(existingNoteText)
+        ? (existingNoteText ? `${existingNoteText} | ${appendedTcmbNote}` : appendedTcmbNote)
+        : existingNoteText;
 
     let sendRes = await sendDocumentToKolay(creds, {
       channel,
@@ -751,7 +845,7 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
       localId: String(invoice.id || documentUUID),
       documentId: autoNumber ? "" : String(invoice.id || ""),
       documentDate: issueDate,
-      note: String(invoice.notes || invoice.note || ""),
+      note: finalNoteText,
       autoGenerateNumber: autoNumber,
       saveAsDraft: false,
     });
@@ -792,7 +886,7 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
             localId: String(invoice.id || documentUUID),
             documentId: autoNumber ? "" : String(invoice.id || ""),
             documentDate: issueDate,
-            note: String(invoice.notes || invoice.note || ""),
+            note: finalNoteText,
             autoGenerateNumber: autoNumber,
             saveAsDraft: false,
           });
@@ -814,7 +908,23 @@ async function executeSingleQueueJob(jobRow: any): Promise<{ ok: boolean; error?
       id: officialId,
       uuid: officialUuid,
       type: resolvedType,
-      scenario: isEArchive ? "EARSIVFATURA" : (invoice.scenario || "TEMELFATURA"),
+      scenario: resolvedProfileId,
+      currency: resolvedCurrency,
+      exchangeRate: resolvedExchangeRate,
+      ...(resolvedOriginalCurrency ? { originalCurrency: resolvedOriginalCurrency } : {}),
+      ...(resolvedOriginalTotal > 0 ? { originalTotal: resolvedOriginalTotal } : {}),
+      ...(exchangeRateDate ? { exchangeRateDate } : {}),
+      ...(shouldConvertForeignToTry && builtPayableAmount !== undefined
+        ? {
+            amount: builtPayableAmount,
+            total: builtPayableAmount,
+            subTotal: builtSubTotal,
+            taxTotal: builtTaxTotal,
+            ...(convertedItemsForPersist ? { items: convertedItemsForPersist } : {}),
+          }
+        : {}),
+      note: finalNoteText,
+      notes: finalNoteText,
       status: "Gönderildi",
       xmlContent,
       destinationUrn,

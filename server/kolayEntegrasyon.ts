@@ -9,6 +9,7 @@ import {
   isValidGibInvoiceType,
   normalizeGibScenario,
   resolveGibUnitCode,
+  getGibUnitDef,
 } from "../lib/gibTaxCodes";
 
 export const KOLAY_ENDPOINTS = {
@@ -67,6 +68,9 @@ export interface UblInvoiceBuildInput {
   invoiceTypeCode?: string; // SATIS | IADE | TEVKIFAT | TEVKIFATIADE | ISTISNA | OZELMATRAH | IHRACKAYITLI | KONAKLAMAVERGISI | SGK | KOMISYONCU | SARJ | SARJANLIK | ILAC_TIBBICIHAZ | YATIRIMTESVIK
   currency?: string;
   exchangeRate?: number;
+  originalCurrency?: string;
+  originalTotal?: number;
+  exchangeRateDate?: string;
   notes?: string[];
   orderId?: string;
   orderDate?: string;
@@ -622,11 +626,39 @@ export function buildUblTrInvoiceXml(input: UblInvoiceBuildInput): {
           }`,
         ]
       : []),
-    ...(currency !== "TRY" &&
-    exchangeRate > 0 &&
-    !(input.notes || []).some((n) => /\bkur\b/i.test(String(n || "")))
-      ? [`TCMB Döviz Kuru: 1 ${currency} = ${exchangeRate.toFixed(4)} TRY`]
-      : []),
+    ...(() => {
+      const hasRateNote = (input.notes || []).some((n) => /tcmb\s+döviz\s+kuru|\bkur\b/i.test(String(n || "")));
+      if (hasRateNote) return [];
+      const origCurrRaw = String(input.originalCurrency || "").trim().toUpperCase();
+      const origCurr = origCurrRaw === "TL" ? "TRY" : origCurrRaw;
+      const rawRateDate = String(input.exchangeRateDate || issueDate || "").trim();
+      const isoDateMatch = rawRateDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      const rateDateTr = isoDateMatch ? `${isoDateMatch[3]}.${isoDateMatch[2]}.${isoDateMatch[1]}` : rawRateDate;
+      const rateFormatted = exchangeRate.toLocaleString("tr-TR", {
+        minimumFractionDigits: 4,
+        maximumFractionDigits: 4,
+      });
+
+      if (origCurr && origCurr !== "TRY" && exchangeRate > 0) {
+        const origAmt = Number(input.originalTotal || 0);
+        const origPart = origAmt > 0
+          ? ` | Orijinal Satış Tutarı: ${origAmt.toLocaleString("tr-TR", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })} ${origCurr} (TL Karşılığı: ${payableAmount.toLocaleString("tr-TR", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })} TL)`
+          : "";
+        return [`TCMB Döviz Kuru${rateDateTr ? ` (${rateDateTr})` : ""}: 1 ${origCurr} = ${rateFormatted} TL${origPart}`];
+      }
+
+      if (currency !== "TRY" && exchangeRate > 0) {
+        return [`TCMB Döviz Kuru${rateDateTr ? ` (${rateDateTr})` : ""}: 1 ${currency} = ${rateFormatted} TL`];
+      }
+
+      return [];
+    })(),
     numberToTurkishWords(payableAmount, currency),
   ];
   if (isEArchive) {
@@ -2160,6 +2192,398 @@ export async function queryDocumentStatusFromKolay(
   };
 }
 
+function decodeBasicXmlEntities(input: string): string {
+  if (!input) return "";
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    });
+}
+
+function readXmlTextVal(node: any): string {
+  if (node === null || node === undefined) return "";
+  if (typeof node === "string" || typeof node === "number" || typeof node === "boolean") {
+    return decodeBasicXmlEntities(String(node)).trim();
+  }
+  if (Array.isArray(node)) return readXmlTextVal(node[0]);
+  if (typeof node === "object" && "#text" in node) {
+    return decodeBasicXmlEntities(String(node["#text"] ?? "")).trim();
+  }
+  return "";
+}
+
+function readXmlNumVal(node: any, fallback = 0): number {
+  const raw = readXmlTextVal(node);
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/\s+/g, "").replace(",", ".");
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export interface ParsedUblInvoiceLine {
+  code: string;
+  barcode: string;
+  productName: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  unitCode: string;
+  unitPrice: number;
+  netPrice: number;
+  price: number;
+  taxRate: number;
+  discountRate: number;
+  discountAmount: number;
+  lineExtensionAmount: number;
+}
+
+export interface ParsedUblInvoiceSummary {
+  profile: string;
+  invoiceType: string;
+  issueDate: string;
+  currency: string;
+  exchangeRate: number;
+  subTotal: number;
+  taxTotal: number;
+  amount: number;
+  notes: string;
+  exemptionCode: string;
+  exemptionReason: string;
+  customerName: string;
+  customerTaxNumber: string;
+  customerTaxOffice: string;
+  customerAddress: string;
+  customerCity: string;
+  customerDistrict: string;
+  customerPostalZone: string;
+  customerPhone: string;
+  customerEmail: string;
+  supplierName: string;
+  supplierTaxNumber: string;
+  supplierTaxOffice: string;
+  supplierAddress: string;
+  supplierCity: string;
+  supplierDistrict: string;
+  supplierPostalZone: string;
+  supplierPhone: string;
+  supplierEmail: string;
+  supplierFax: string;
+  supplierWebsite: string;
+  supplierMersisNo: string;
+  supplierTicaretSicilNo: string;
+  items: ParsedUblInvoiceLine[];
+}
+
+export function parseUblInvoiceLinesFromXml(xmlText: string): ParsedUblInvoiceSummary | null {
+  if (!xmlText || typeof xmlText !== "string" || !xmlText.includes("Invoice")) return null;
+  try {
+    const parsed = soapXmlParser.parse(xmlText);
+    const inv =
+      parsed?.Invoice ||
+      parsed?.StandardBusinessDocument?.Package?.Elements?.ElementList?.Invoice ||
+      Object.values(parsed || {}).find(
+        (v: any) => v && typeof v === "object" && (v.InvoiceLine || v.AccountingSupplierParty || v.LegalMonetaryTotal)
+      );
+    if (!inv || typeof inv !== "object") return null;
+
+    const profile = readXmlTextVal(inv.ProfileID);
+    const invoiceType = readXmlTextVal(inv.InvoiceTypeCode);
+    const issueDate = readXmlTextVal(inv.IssueDate).slice(0, 10);
+    const currency = (readXmlTextVal(inv.DocumentCurrencyCode) || "TRY").toUpperCase();
+    const exchangeRate =
+      readXmlNumVal(inv.PricingExchangeRate?.CalculationRate, 0) ||
+      readXmlNumVal(inv.PaymentExchangeRate?.CalculationRate, 0) ||
+      (currency === "TRY" ? 1 : 0);
+
+    const notesList = toArray(inv.Note)
+      .map((n: any) => readXmlTextVal(n))
+      .filter((n) => n && !/^YALNIZ\s*:/i.test(n));
+    const notes = notesList.join(" | ");
+
+    let exemptionCode = "";
+    let exemptionReason = "";
+
+    const rawLines = toArray(inv.InvoiceLine);
+    const items: ParsedUblInvoiceLine[] = rawLines.map((line: any) => {
+      const itemNode = line?.Item || {};
+      const itemName =
+        readXmlTextVal(itemNode.Name) ||
+        readXmlTextVal(itemNode.Description) ||
+        "Ürün / Hizmet";
+      const sellersId = readXmlTextVal(itemNode.SellersItemIdentification?.ID);
+      const buyersId = readXmlTextVal(itemNode.BuyersItemIdentification?.ID);
+      const standardId = readXmlTextVal(itemNode.StandardItemIdentification?.ID);
+      const code = sellersId || buyersId || standardId || "";
+      const barcode = standardId || sellersId || buyersId || "";
+
+      const qtyNode = line?.InvoicedQuantity;
+      const quantity = readXmlNumVal(qtyNode, 1) || 1;
+      const rawUnitCode = String(qtyNode?.["@_unitCode"] || "C62").trim().toUpperCase();
+      const unitDef = getGibUnitDef(rawUnitCode);
+      const unit = unitDef?.name || rawUnitCode || "Adet";
+
+      const lineExtensionAmount = readXmlNumVal(line?.LineExtensionAmount, 0);
+      let netPrice = readXmlNumVal(line?.Price?.PriceAmount, 0);
+
+      // Extract line-level discount AllowanceCharge (ChargeIndicator === false)
+      let discountAmount = 0;
+      let discountRate = 0;
+      const allowances = toArray(line?.AllowanceCharge);
+      for (const ac of allowances) {
+        const chargeInd = readXmlTextVal(ac?.ChargeIndicator).toLowerCase();
+        if (chargeInd === "false" || chargeInd === "0") {
+          const amt = readXmlNumVal(ac?.Amount, 0);
+          if (amt > 0) discountAmount += amt;
+          const mult = readXmlNumVal(ac?.MultiplierFactorNumeric, 0);
+          if (mult > 0) {
+            discountRate = mult <= 1 ? Number((mult * 100).toFixed(4)) : Number(mult.toFixed(4));
+          }
+        }
+      }
+
+      if (!netPrice && quantity > 0) {
+        const grossBeforeDiscount = lineExtensionAmount + discountAmount;
+        if (grossBeforeDiscount > 0) {
+          netPrice = grossBeforeDiscount / quantity;
+        }
+      }
+
+      if (!discountRate && discountAmount > 0 && netPrice > 0 && quantity > 0) {
+        const base = netPrice * quantity;
+        if (base > 0) {
+          discountRate = Number(((discountAmount / base) * 100).toFixed(4));
+        }
+      }
+
+      let taxRate = 0;
+      const lineTaxTotals = toArray(line?.TaxTotal);
+      for (const ltt of lineTaxTotals) {
+        const subtotals = toArray(ltt?.TaxSubtotal);
+        for (const sub of subtotals) {
+          const cat = sub?.TaxCategory || {};
+          const taxTypeCode = readXmlTextVal(cat?.TaxScheme?.TaxTypeCode);
+          if (taxTypeCode === "0059") continue; // Konaklama Vergisi (not KDV)
+
+          const exCode = readXmlTextVal(cat?.TaxExemptionReasonCode);
+          const exReason = readXmlTextVal(cat?.TaxExemptionReason);
+          if (exCode && !exemptionCode) exemptionCode = exCode;
+          if (exReason && !exemptionReason) exemptionReason = exReason;
+
+          const catPct = readXmlNumVal(cat?.Percent, NaN);
+          const subPct = readXmlNumVal(sub?.Percent, NaN);
+          const resolved = Number.isFinite(catPct) ? catPct : subPct;
+          if (Number.isFinite(resolved) && resolved >= 0) {
+            taxRate = resolved;
+            if (resolved > 0) break;
+          }
+        }
+        if (taxRate > 0) break;
+      }
+
+      const roundedNet = Number(netPrice.toFixed(4));
+      const taxInclusivePrice = Number((netPrice * (1 + taxRate / 100)).toFixed(4));
+
+      return {
+        code,
+        barcode,
+        productName: itemName,
+        name: itemName,
+        quantity,
+        unit,
+        unitCode: rawUnitCode,
+        unitPrice: roundedNet,
+        netPrice: roundedNet,
+        price: Number.isFinite(taxInclusivePrice) ? taxInclusivePrice : 0,
+        taxRate,
+        discountRate: Number(discountRate.toFixed(2)),
+        discountAmount: Number(discountAmount.toFixed(2)),
+        lineExtensionAmount: Number(lineExtensionAmount.toFixed(2)),
+      };
+    });
+
+    const lmt = inv.LegalMonetaryTotal || {};
+    const subTotal =
+      readXmlNumVal(lmt.TaxExclusiveAmount, 0) ||
+      readXmlNumVal(lmt.LineExtensionAmount, 0);
+    const taxInclusiveAmount = readXmlNumVal(lmt.TaxInclusiveAmount, 0);
+    const payableAmount = readXmlNumVal(lmt.PayableAmount, 0);
+    const amount = payableAmount || taxInclusiveAmount || 0;
+
+    let taxTotal = 0;
+    const docTaxTotals = toArray(inv.TaxTotal);
+    for (const tt of docTaxTotals) {
+      const subtotals = toArray(tt?.TaxSubtotal);
+      const nonAccSubtotals = subtotals.filter(
+        (sub: any) => readXmlTextVal(sub?.TaxCategory?.TaxScheme?.TaxTypeCode) !== "0059"
+      );
+      if (nonAccSubtotals.length > 0) {
+        for (const sub of nonAccSubtotals) {
+          taxTotal += readXmlNumVal(sub?.TaxAmount, 0);
+          const cat = sub?.TaxCategory || {};
+          const exCode = readXmlTextVal(cat?.TaxExemptionReasonCode);
+          const exReason = readXmlTextVal(cat?.TaxExemptionReason);
+          if (exCode && !exemptionCode) exemptionCode = exCode;
+          if (exReason && !exemptionReason) exemptionReason = exReason;
+        }
+      } else {
+        taxTotal += readXmlNumVal(tt?.TaxAmount, 0);
+      }
+    }
+    if (!taxTotal && taxInclusiveAmount > subTotal && subTotal > 0) {
+      taxTotal = Number((taxInclusiveAmount - subTotal).toFixed(2));
+    }
+
+    const extractPartyFromUbl = (partyWrapper: any) => {
+      const party = partyWrapper?.Party || partyWrapper || {};
+      const partyName =
+        readXmlTextVal(party.PartyName?.Name) ||
+        readXmlTextVal(party.PartyLegalEntity?.RegistrationName);
+      const personName = [
+        readXmlTextVal(party.Person?.FirstName),
+        readXmlTextVal(party.Person?.MiddleName),
+        readXmlTextVal(party.Person?.FamilyName),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+      const name = partyName || personName || "";
+
+      const pids = toArray(party.PartyIdentification);
+      let taxNumber = "";
+      let mersisNo = "";
+      let ticaretSicilNo = "";
+      for (const pid of pids) {
+        const idNode = pid?.ID;
+        const scheme = String(idNode?.["@_schemeID"] || "").toUpperCase();
+        const val = readXmlTextVal(idNode);
+        if (!val) continue;
+        if (scheme === "VKN" || scheme === "TCKN") {
+          if (!taxNumber) taxNumber = val;
+        } else if (scheme === "MERSISNO") {
+          mersisNo = val;
+        } else if (scheme === "TICARETSICILNO") {
+          ticaretSicilNo = val;
+        } else if (!taxNumber && /^\d{10,11}$/.test(val)) {
+          taxNumber = val;
+        }
+      }
+      if (!taxNumber) {
+        for (const pts of toArray(party.PartyTaxScheme)) {
+          const cmpId = readXmlTextVal(pts?.CompanyID);
+          if (cmpId && /^\d{10,11}$/.test(cmpId.replace(/\D/g, ""))) {
+            taxNumber = cmpId.replace(/\D/g, "");
+            break;
+          }
+        }
+      }
+
+      let taxOffice = "";
+      for (const pts of toArray(party.PartyTaxScheme)) {
+        const office = readXmlTextVal(pts?.TaxScheme?.Name);
+        if (office) {
+          taxOffice = office;
+          break;
+        }
+      }
+
+      const addr = party.PostalAddress || {};
+      const streetParts = [
+        readXmlTextVal(addr.StreetName),
+        readXmlTextVal(addr.AdditionalStreetName),
+        readXmlTextVal(addr.BlockName),
+        readXmlTextVal(addr.BuildingName),
+        readXmlTextVal(addr.BuildingNumber),
+        readXmlTextVal(addr.Room),
+      ].filter(Boolean);
+      const addressLineParts = toArray(addr.AddressLine)
+        .map((al: any) => readXmlTextVal(al?.Line || al))
+        .filter(Boolean);
+      const city = readXmlTextVal(addr.CityName);
+      const district = readXmlTextVal(addr.CitySubdivisionName);
+      const postalZone = readXmlTextVal(addr.PostalZone);
+      const region = readXmlTextVal(addr.Region);
+      const address =
+        streetParts.join(" ").trim() ||
+        addressLineParts.join(" ").trim() ||
+        [district, region, city].filter(Boolean).join(" / ").trim();
+
+      const contact = party.Contact || {};
+      const phone = readXmlTextVal(contact.Telephone);
+      const fax = readXmlTextVal(contact.Telefax);
+      const email = readXmlTextVal(contact.ElectronicMail);
+      const website = readXmlTextVal(party.WebsiteURI);
+
+      return {
+        name,
+        taxNumber,
+        taxOffice,
+        address,
+        city,
+        district,
+        postalZone,
+        phone,
+        fax,
+        email,
+        website,
+        mersisNo,
+        ticaretSicilNo,
+      };
+    };
+
+    const cust = extractPartyFromUbl(inv.AccountingCustomerParty);
+    const supp = extractPartyFromUbl(inv.AccountingSupplierParty);
+
+    return {
+      profile,
+      invoiceType,
+      issueDate,
+      currency,
+      exchangeRate: exchangeRate || 1,
+      subTotal: Number(subTotal.toFixed(2)),
+      taxTotal: Number(taxTotal.toFixed(2)),
+      amount: Number(amount.toFixed(2)),
+      notes,
+      exemptionCode,
+      exemptionReason,
+      customerName: cust.name,
+      customerTaxNumber: cust.taxNumber,
+      customerTaxOffice: cust.taxOffice,
+      customerAddress: cust.address,
+      customerCity: cust.city,
+      customerDistrict: cust.district,
+      customerPostalZone: cust.postalZone,
+      customerPhone: cust.phone,
+      customerEmail: cust.email,
+      supplierName: supp.name,
+      supplierTaxNumber: supp.taxNumber,
+      supplierTaxOffice: supp.taxOffice,
+      supplierAddress: supp.address,
+      supplierCity: supp.city,
+      supplierDistrict: supp.district,
+      supplierPostalZone: supp.postalZone,
+      supplierPhone: supp.phone,
+      supplierEmail: supp.email,
+      supplierFax: supp.fax,
+      supplierWebsite: supp.website,
+      supplierMersisNo: supp.mersisNo,
+      supplierTicaretSicilNo: supp.ticaretSicilNo,
+      items,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function queryDocumentsByDateRange(
   creds: KolayCredentials,
   params: {
@@ -2179,7 +2603,7 @@ export async function queryDocumentsByDateRange(
     if (upper === "XML" || upper === "PDF" || upper === "HTML" || upper === "NONE") return upper;
     if (upper === "YES") return "XML";
     if (upper === "NO") return "NONE";
-    return params.direction === "inbox" ? "XML" : "NONE";
+    return "XML";
   };
 
   let activeWithXml = normalizeWithXml(params.withXML);
@@ -2322,7 +2746,7 @@ export async function queryDocumentsByDateRange(
       documentUUID: String(doc.document_uuid || ""),
       documentID: String(doc.document_id || ""),
       envelopeUUID: String(doc.envelope_uuid || ""),
-      profile: String(doc.document_profile || (params.channel === "E-Arşiv" ? "EARSIVFATURA" : "TEMELFATURA")),
+      profile: String(doc.document_profile || (params.channel === "E-Arşiv" ? "EARSIVFATURA" : "TICARIFATURA")),
       invoiceType: String(doc.document_type_code || "SATIS"),
       issueDate: String(doc.document_issue_date || doc.system_creation_time || "").slice(0, 10),
       sourceId: String(doc.source_id || ""),
@@ -2332,18 +2756,121 @@ export async function queryDocumentsByDateRange(
       destinationTitle: String(doc.destination_title || destPerson || doc.buyerCustomerPartyName || buyerPerson || "").trim(),
       destinationUrn: String(doc.destination_urn || ""),
       currency: String(doc.currency_code || "TRY"),
+      exchangeRate: 1,
       amount,
       subTotal,
       taxTotal,
+      notes: "",
+      exemptionCode: "",
+      exemptionReason: "",
+      customerTaxOffice: "",
+      customerAddress: "",
+      customerCity: "",
+      customerDistrict: "",
+      customerPostalZone: "",
+      customerPhone: "",
+      customerEmail: "",
+      supplierName: String(doc.source_title || sourcePerson || "").trim(),
+      supplierTaxNumber: String(doc.source_id || ""),
+      supplierTaxOffice: "",
+      supplierAddress: "",
+      supplierCity: "",
+      supplierDistrict: "",
+      supplierPostalZone: "",
+      supplierPhone: "",
+      supplierEmail: "",
+      supplierFax: "",
+      supplierWebsite: "",
+      supplierMersisNo: "",
+      supplierTicaretSicilNo: "",
       stateCode: String(doc.state_code || ""),
       stateExplanation: String(doc.state_explanation || ""),
       status: mappedStatus,
       cancelled: String(doc.cancelled || ""),
       responseCode: String(doc.response_code || ""),
       xmlContent: decoded?.xmlText || "",
+      items: [] as ParsedUblInvoiceLine[],
       channel: params.channel,
     };
   });
+
+  // If XML was requested but the list endpoint omitted document_content (common on outbox queries),
+  // hydrate individual XML documents in small parallel batches so every invoice includes all line items.
+  if (activeWithXml === "XML" || activeWithXml === "YES") {
+    const missingXmlDocs = docs.filter((d) => !d.xmlContent && (d.documentUUID || d.documentID)).slice(0, 40);
+    const batchSize = 5;
+    for (let i = 0; i < missingXmlDocs.length; i += batchSize) {
+      const batch = missingXmlDocs.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (d) => {
+          try {
+            const single = await queryDocumentStatusFromKolay(creds, {
+              channel: params.channel,
+              uuid: d.documentUUID || undefined,
+              documentId: d.documentID || undefined,
+              direction: params.direction,
+              withXML: "XML",
+            });
+            if (single?.success && single.content?.xmlText) {
+              d.xmlContent = single.content.xmlText;
+            }
+          } catch {
+            // Keep metadata-only record if individual fetch fails
+          }
+        })
+      );
+    }
+
+    // Parse all UBL InvoiceLines & header fields from XML so consumers never fall back to "Muhtelif Ürün"
+    for (const d of docs) {
+      if (!d.xmlContent) continue;
+      const parsedUbl = parseUblInvoiceLinesFromXml(d.xmlContent);
+      if (!parsedUbl) continue;
+      if (parsedUbl.items.length > 0) {
+        d.items = parsedUbl.items;
+      }
+      if (parsedUbl.profile) d.profile = parsedUbl.profile;
+      if (parsedUbl.invoiceType) d.invoiceType = parsedUbl.invoiceType;
+      if (parsedUbl.issueDate && !d.issueDate) d.issueDate = parsedUbl.issueDate;
+      if (parsedUbl.currency) d.currency = parsedUbl.currency;
+      if (parsedUbl.exchangeRate > 0) d.exchangeRate = parsedUbl.exchangeRate;
+      if (parsedUbl.subTotal > 0 && !d.subTotal) d.subTotal = parsedUbl.subTotal;
+      if (parsedUbl.taxTotal > 0 && !d.taxTotal) d.taxTotal = parsedUbl.taxTotal;
+      if (parsedUbl.amount > 0 && !d.amount) d.amount = parsedUbl.amount;
+      if (parsedUbl.notes) d.notes = parsedUbl.notes;
+      if (parsedUbl.exemptionCode) d.exemptionCode = parsedUbl.exemptionCode;
+      if (parsedUbl.exemptionReason) d.exemptionReason = parsedUbl.exemptionReason;
+      if (parsedUbl.customerName && !d.destinationTitle) d.destinationTitle = parsedUbl.customerName;
+      if (parsedUbl.customerTaxNumber && !d.destinationId) d.destinationId = parsedUbl.customerTaxNumber;
+      if (parsedUbl.customerTaxOffice) d.customerTaxOffice = parsedUbl.customerTaxOffice;
+      if (parsedUbl.customerAddress) d.customerAddress = parsedUbl.customerAddress;
+      if (parsedUbl.customerCity) d.customerCity = parsedUbl.customerCity;
+      if (parsedUbl.customerDistrict) d.customerDistrict = parsedUbl.customerDistrict;
+      if (parsedUbl.customerPostalZone) d.customerPostalZone = parsedUbl.customerPostalZone;
+      if (parsedUbl.customerPhone) d.customerPhone = parsedUbl.customerPhone;
+      if (parsedUbl.customerEmail) d.customerEmail = parsedUbl.customerEmail;
+
+      if (parsedUbl.supplierName) {
+        d.supplierName = parsedUbl.supplierName;
+        if (!d.sourceTitle) d.sourceTitle = parsedUbl.supplierName;
+      }
+      if (parsedUbl.supplierTaxNumber) {
+        d.supplierTaxNumber = parsedUbl.supplierTaxNumber;
+        if (!d.sourceId) d.sourceId = parsedUbl.supplierTaxNumber;
+      }
+      if (parsedUbl.supplierTaxOffice) d.supplierTaxOffice = parsedUbl.supplierTaxOffice;
+      if (parsedUbl.supplierAddress) d.supplierAddress = parsedUbl.supplierAddress;
+      if (parsedUbl.supplierCity) d.supplierCity = parsedUbl.supplierCity;
+      if (parsedUbl.supplierDistrict) d.supplierDistrict = parsedUbl.supplierDistrict;
+      if (parsedUbl.supplierPostalZone) d.supplierPostalZone = parsedUbl.supplierPostalZone;
+      if (parsedUbl.supplierPhone) d.supplierPhone = parsedUbl.supplierPhone;
+      if (parsedUbl.supplierEmail) d.supplierEmail = parsedUbl.supplierEmail;
+      if (parsedUbl.supplierFax) d.supplierFax = parsedUbl.supplierFax;
+      if (parsedUbl.supplierWebsite) d.supplierWebsite = parsedUbl.supplierWebsite;
+      if (parsedUbl.supplierMersisNo) d.supplierMersisNo = parsedUbl.supplierMersisNo;
+      if (parsedUbl.supplierTicaretSicilNo) d.supplierTicaretSicilNo = parsedUbl.supplierTicaretSicilNo;
+    }
+  }
 
   return {
     success: true,

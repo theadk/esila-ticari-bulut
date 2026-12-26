@@ -4,7 +4,13 @@ import { createRoot } from 'react-dom/client';
 import { QRCodeSVG } from 'qrcode.react';
 import { Customer, Settings } from '../types';
 import { apiFetch, invalidateApiCache } from './api';
-import { fetchTcmbRateForCurrency, normalizeCurrencyCode } from './currency';
+import {
+  fetchTcmbRateForCurrency,
+  normalizeCurrencyCode,
+  formatTcmbConversionNote,
+  roundCurrency2,
+  roundUnitPrice4,
+} from './currency';
 import {
   generate80mmEArsivHtml,
   generateThermalReceiptHtml,
@@ -137,19 +143,49 @@ export async function issueAutoEArsivInvoice(
     };
   }
 
-  // Normalize lines into KDV-inclusive prices for /api/kolayentegrasyon/send (which uses pricesIncludeTax: true)
+  const issueDate = new Date().toISOString().slice(0, 10);
+  const normalizedCurrency = normalizeCurrencyCode(currency);
+  let resolvedExchangeRate = normalizedCurrency === 'TRY' ? 1 : Number(exchangeRate) || 0;
+  let resolvedExchangeRateDate = issueDate;
+
+  if (normalizedCurrency !== 'TRY') {
+    const tcmb = await fetchTcmbRateForCurrency(normalizedCurrency, issueDate);
+    if (tcmb.success && tcmb.rate > 0) {
+      resolvedExchangeRate = tcmb.rate;
+      resolvedExchangeRateDate = tcmb.date || issueDate;
+    } else if (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1) {
+      return {
+        success: false,
+        error:
+          tcmb.error ||
+          `TCMB ${normalizedCurrency} döviz kuru çekilemediği için fatura TL'ye çevrilemedi.`,
+      };
+    }
+  }
+
+  const isForeignSale = normalizedCurrency !== 'TRY' && resolvedExchangeRate > 0;
+  const rateMultiplier = isForeignSale ? resolvedExchangeRate : 1;
+
+  // Normalize lines into KDV-inclusive prices in TRY for /api/kolayentegrasyon/send (which uses pricesIncludeTax: true)
   let calcSubTotal = 0;
   let calcTaxTotal = 0;
   let calcTotal = 0;
+  let calcOriginalTotal = 0;
 
   const normalizedItems = items.map((line) => {
     const qty = Number(line.quantity) || 1;
     const taxRate = Number(line.taxRate ?? 20);
     const discountPct = Math.max(0, Math.min(100, Number(line.discountPercent || 0)));
-    const rawPrice = Number(line.unitPrice) || 0;
+    const rawPriceOrig = Number(line.unitPrice) || 0;
 
     // Apply percentage discount to unit price so line total sent to UBL matches exactly
-    const discountedUnit = rawPrice * (1 - discountPct / 100);
+    const discountedUnitOrig = rawPriceOrig * (1 - discountPct / 100);
+    const origLineGross = pricesIncludeTax
+      ? roundCurrency2(discountedUnitOrig * qty)
+      : roundCurrency2(discountedUnitOrig * qty * (1 + taxRate / 100));
+    calcOriginalTotal += origLineGross;
+
+    const discountedUnitTry = discountedUnitOrig * rateMultiplier;
 
     let grossUnitPrice: number;
     let netLineTotal: number;
@@ -157,15 +193,15 @@ export async function issueAutoEArsivInvoice(
     let lineTax: number;
 
     if (pricesIncludeTax) {
-      grossUnitPrice = round2(discountedUnit);
-      grossLineTotal = round2(grossUnitPrice * qty);
-      netLineTotal = round2(grossLineTotal / (1 + taxRate / 100));
-      lineTax = round2(grossLineTotal - netLineTotal);
+      grossUnitPrice = roundUnitPrice4(discountedUnitTry);
+      grossLineTotal = roundCurrency2(grossUnitPrice * qty);
+      netLineTotal = roundCurrency2(grossLineTotal / (1 + taxRate / 100));
+      lineTax = roundCurrency2(grossLineTotal - netLineTotal);
     } else {
-      netLineTotal = round2(discountedUnit * qty);
-      lineTax = round2(netLineTotal * (taxRate / 100));
-      grossLineTotal = round2(netLineTotal + lineTax);
-      grossUnitPrice = round2(grossLineTotal / qty);
+      netLineTotal = roundCurrency2(discountedUnitTry * qty);
+      lineTax = roundCurrency2(netLineTotal * (taxRate / 100));
+      grossLineTotal = roundCurrency2(netLineTotal + lineTax);
+      grossUnitPrice = roundUnitPrice4(grossLineTotal / qty);
     }
 
     calcSubTotal += netLineTotal;
@@ -183,9 +219,16 @@ export async function issueAutoEArsivInvoice(
     };
   });
 
-  const finalSubTotal = round2(params.subTotal ?? calcSubTotal);
-  const finalTaxTotal = round2(params.taxTotal ?? calcTaxTotal);
-  const finalTotal = round2(params.total ?? calcTotal);
+  const originalTotal = roundCurrency2(params.total ?? calcOriginalTotal);
+  const finalSubTotal = isForeignSale
+    ? roundCurrency2(params.subTotal !== undefined ? Number(params.subTotal) * rateMultiplier : calcSubTotal)
+    : roundCurrency2(params.subTotal ?? calcSubTotal);
+  const finalTaxTotal = isForeignSale
+    ? roundCurrency2(params.taxTotal !== undefined ? Number(params.taxTotal) * rateMultiplier : calcTaxTotal)
+    : roundCurrency2(params.taxTotal ?? calcTaxTotal);
+  const finalTotal = isForeignSale
+    ? roundCurrency2(params.total !== undefined ? Number(params.total) * rateMultiplier : calcTotal)
+    : roundCurrency2(params.total ?? calcTotal);
 
   const resolvedCustomerName =
     customer?.companyName ||
@@ -194,30 +237,27 @@ export async function issueAutoEArsivInvoice(
     'Perakende Müşteri';
 
   const draftId = generateDraftEArsivId(settings);
-  const issueDate = new Date().toISOString().slice(0, 10);
-  const normalizedCurrency = normalizeCurrencyCode(currency);
-  let resolvedExchangeRate = normalizedCurrency === 'TRY' ? 1 : Number(exchangeRate) || 0;
-  if (normalizedCurrency !== 'TRY' && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
-    const tcmb = await fetchTcmbRateForCurrency(normalizedCurrency, issueDate);
-    if (tcmb.success && tcmb.rate > 0) {
-      resolvedExchangeRate = tcmb.rate;
-    } else if (!(resolvedExchangeRate > 0)) {
-      resolvedExchangeRate = 1;
-    }
-  }
 
   const isZeroKdvInvoice =
     finalTaxTotal === 0 || normalizedItems.some((it) => Number(it.taxRate) === 0);
   const resolvedInvoiceType = isZeroKdvInvoice ? 'ISTISNA' : 'SATIS';
+
+  const tcmbNote = isForeignSale
+    ? formatTcmbConversionNote({
+        originalCurrency: normalizedCurrency,
+        exchangeRate: resolvedExchangeRate,
+        exchangeRateDate: resolvedExchangeRateDate,
+        originalTotal,
+        tryTotal: finalTotal,
+      })
+    : '';
 
   const sourceLabel = source === 'hizli_satis' ? 'Hızlı Satış' : 'Sipariş';
   const noteParts = [
     notes?.trim(),
     `${sourceLabel} Belge No: ${orderId}`,
     paymentMethod ? `Ödeme Yöntemi: ${paymentMethod}` : '',
-    normalizedCurrency !== 'TRY' && resolvedExchangeRate > 0
-      ? `TCMB Döviz Kuru: 1 ${normalizedCurrency} = ${resolvedExchangeRate.toFixed(4)} TRY`
-      : '',
+    tcmbNote,
   ].filter(Boolean);
   const fullNote = noteParts.join(' | ');
 
@@ -229,8 +269,15 @@ export async function issueAutoEArsivInvoice(
     subTotal: finalSubTotal,
     taxTotal: finalTaxTotal,
     total: finalTotal,
-    currency: normalizedCurrency,
+    currency: 'TRY',
     exchangeRate: resolvedExchangeRate,
+    ...(isForeignSale
+      ? {
+          originalCurrency: normalizedCurrency,
+          originalTotal,
+          exchangeRateDate: resolvedExchangeRateDate,
+        }
+      : {}),
     type: 'E-Arşiv Fatura',
     scenario: 'EARSIVFATURA',
     invoiceType: resolvedInvoiceType,
@@ -305,6 +352,10 @@ export async function issueAutoEArsivInvoice(
       invoiceType: data.invoiceType || baseInvoice.invoiceType,
       currency: data.currency || baseInvoice.currency,
       exchangeRate: data.exchangeRate || baseInvoice.exchangeRate,
+      ...(data.originalCurrency ? { originalCurrency: data.originalCurrency } : {}),
+      ...(data.originalTotal ? { originalTotal: data.originalTotal } : {}),
+      ...(data.exchangeRateDate ? { exchangeRateDate: data.exchangeRateDate } : {}),
+      ...(data.notes ? { note: data.notes, notes: data.notes } : {}),
       destinationUrn: data.destinationUrn || '',
       xmlContent: data.xmlContent || '',
       status: 'Gönderildi' as const,
@@ -402,6 +453,7 @@ export function printEArsivThermalCopy(options: {
   total: number;
   currency?: string;
   invoiceType?: string;
+  exchangeRateNote?: string;
   pricesIncludeTax?: boolean;
   /** Default true — triggers immediate thermal printing */
   autoPrint?: boolean;
@@ -421,6 +473,7 @@ export function printEArsivThermalCopy(options: {
     total,
     currency = 'TRY',
     invoiceType,
+    exchangeRateNote,
     pricesIncludeTax = true,
     autoPrint = true,
   } = options;
@@ -486,6 +539,7 @@ export function printEArsivThermalCopy(options: {
     total,
     pricesIncludeTax,
     qrSvgMarkup,
+    exchangeRateNote,
     headerText: settings.printer_header_text || '',
     footerText: resolvedFooter,
     settings,

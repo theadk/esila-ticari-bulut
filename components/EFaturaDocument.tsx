@@ -22,6 +22,10 @@ export interface InvoiceDocumentData {
   scenario: string; // TEMELFATURA | TICARIFATURA | EARSIVFATURA | IHRACAT
   invoiceType: string; // SATIS | IADE | TEVKIFAT | ISTISNA
   currency?: string; // TRY | USD | EUR | GBP
+  exchangeRate?: number;
+  originalCurrency?: string;
+  originalTotal?: number;
+  exchangeRateDate?: string;
   orderNo?: string;
   proposalNo?: string;
   waybillNo?: string;
@@ -465,10 +469,38 @@ export const EFaturaDocument: React.FC<EFaturaDocumentProps> = ({
   const headerAccentText = isAnthracite || theme === 'kurumsal-zumrut' || isCompact ? '#ffffff' : '#0f172a';
 
   const effectiveNotes = invoice.notesOverride !== undefined ? invoice.notesOverride : notes;
-  const noteLines = (effectiveNotes || '')
+  const rawNoteLines = (effectiveNotes || '')
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
+
+  const normOrigCurr = String(invoice.originalCurrency || '').trim().toUpperCase().replace(/^TL$/, 'TRY');
+  const docExchangeRate = Number(invoice.exchangeRate || 0);
+  const formattedRateDateTr = (() => {
+    const raw = String(invoice.exchangeRateDate || invoice.date || '').trim();
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : raw;
+  })();
+  const tcmbSummaryLine = (() => {
+    if (normOrigCurr && normOrigCurr !== 'TRY' && docExchangeRate > 0) {
+      const rateStr = docExchangeRate.toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      const origAmt = Number(invoice.originalTotal || 0);
+      const origPart = origAmt > 0
+        ? ` | Orijinal Satış Tutarı: ${origAmt.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${normOrigCurr} (TL Karşılığı: ${payableAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL)`
+        : '';
+      return `TCMB Döviz Kuru${formattedRateDateTr ? ` (${formattedRateDateTr})` : ''}: 1 ${normOrigCurr} = ${rateStr} TL${origPart}`;
+    }
+    if (currency !== 'TRY' && docExchangeRate > 0) {
+      const rateStr = docExchangeRate.toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      return `TCMB Döviz Kuru${formattedRateDateTr ? ` (${formattedRateDateTr})` : ''}: 1 ${currency} = ${rateStr} TL`;
+    }
+    return '';
+  })();
+
+  const noteLines =
+    tcmbSummaryLine && !rawNoteLines.some((l) => /TCMB\s+Döviz\s+Kuru/i.test(l))
+      ? [tcmbSummaryLine, ...rawNoteLines]
+      : rawNoteLines;
 
   return (
     <div
@@ -757,7 +789,7 @@ export const EFaturaDocument: React.FC<EFaturaDocumentProps> = ({
           {/* 3. ETTN STRIP */}
           {config.showEttn && (
             <div
-              className="px-3 py-1.5 flex items-center justify-between gap-2 text-[9.5px] rounded-sm"
+              className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[9.5px] rounded-sm"
               style={{
                 backgroundColor: isClassicGib ? '#f8fafc' : `${color}0d`,
                 border: `1px solid ${isClassicGib ? '#1e293b' : `${color}30`}`,
@@ -767,9 +799,23 @@ export const EFaturaDocument: React.FC<EFaturaDocumentProps> = ({
                 <span className="font-bold text-slate-900 mr-1.5">ETTN:</span>
                 <span className="font-mono text-slate-700 tracking-wide">{invoice.ettn}</span>
               </div>
-              <span className="font-mono text-[9px] text-slate-500 shrink-0">
-                Para Birimi: <strong className="text-slate-800">{currency}</strong>
-              </span>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[9px] text-slate-600 shrink-0">
+                <span>
+                  Para Birimi: <strong className="text-slate-900">{currency}</strong>
+                </span>
+                {((normOrigCurr && normOrigCurr !== 'TRY') || currency !== 'TRY') && docExchangeRate > 0 && (
+                  <>
+                    <span className="text-slate-300">|</span>
+                    <span>
+                      TCMB Kuru{formattedRateDateTr ? ` (${formattedRateDateTr})` : ''}:{' '}
+                      <strong className="text-slate-900">
+                        1 {normOrigCurr && normOrigCurr !== 'TRY' ? normOrigCurr : currency} ={' '}
+                        {docExchangeRate.toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })} TL
+                      </strong>
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           )}
 

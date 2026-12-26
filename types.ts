@@ -164,6 +164,7 @@ export interface Order {
   status: OrderStatus;
   items: OrderItem[];
   proposalId?: string;
+  serviceTicketId?: string;
   notes?: string;
   internalNotes?: { id: string; text: string; date: string; }[];
   cargoProvider?: string;
@@ -460,6 +461,8 @@ export interface Settings {
   next_earsiv_id?: number;
   prefix_eirsaliye?: string;
   next_eirsaliye_id?: number;
+  prefix_emustahsil?: string;
+  next_emustahsil_id?: number;
   prefix_service?: string;
   next_service_id?: number;
   
@@ -525,6 +528,23 @@ export interface EDespatchDeliveryAddress {
   country?: string;
 }
 
+export interface EDespatchWarehouseReceiptLine {
+  lineId: number;
+  productId?: string;
+  productName: string;
+  code?: string;
+  unit?: string;
+  deliveredQuantity: number;
+  receivedQuantity: number;
+  rejectedQuantity: number;
+  shortQuantity: number;
+  oversupplyQuantity: number;
+  lotNumber?: string;
+  expiryDate?: string;
+  rejectReason?: string;
+  createdNewProduct?: boolean;
+}
+
 export interface EDespatch {
   id: string;
   uuid?: string;
@@ -564,8 +584,81 @@ export interface EDespatch {
   responseDate?: string;
   receiptAdviceUuid?: string;
   receiptAdviceId?: string;
+  warehouseReceiptStatus?: 'Bekliyor' | 'Onaylandı' | 'Kısmi Onaylandı' | 'Reddedildi' | string;
+  warehouseReceiptWarehouse?: string;
+  warehouseReceiptDate?: string;
+  warehouseReceiptBy?: string;
+  warehouseReceiptNote?: string;
+  warehouseReceiptLines?: EDespatchWarehouseReceiptLine[];
   orderId?: string;
   linkedInvoiceId?: string;
+  notes?: string;
+  xmlContent?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface EProducerReceiptItem {
+  productId?: string;
+  code?: string;
+  productName: string;
+  quantity: number;
+  unit: string;
+  unitCode?: string;
+  unitPrice: number;
+  grossAmount?: number;
+  gvStopajRate: number; // 0003 Gelir Vergisi Stopajı (%)
+  gvStopajAmount?: number;
+  sgkRate: number;      // SGK_PRIM Bağ-Kur / SGK Prim Kesintisi (%)
+  sgkAmount?: number;
+  borsaRate: number;    // 8001 Borsa Tescil Ücreti (%)
+  borsaAmount?: number;
+  meraRate: number;     // 9040 Mera Fonu (%)
+  meraAmount?: number;
+  totalDeduction?: number;
+  netAmount?: number;
+}
+
+export interface EProducerReceipt {
+  id: string;
+  uuid?: string;
+  customerId?: string;
+  producerName: string;
+  producerTaxNumber: string; // 11-digit TCKN
+  producerTaxOffice?: string;
+  producerAddress?: string;
+  producerCity?: string;
+  producerDistrict?: string;
+  producerPostalZone?: string;
+  producerPhone?: string;
+  producerEmail?: string;
+  date: string;
+  issueTime?: string;
+  deliveryDate?: string;
+  sendingType?: 'ELEKTRONIK' | 'KAGIT';
+  currency?: string;
+  exchangeRate?: number;
+  items: EProducerReceiptItem[];
+  grossTotal: number;
+  gvStopajTotal: number;
+  sgkTotal: number;
+  borsaTotal: number;
+  meraTotal: number;
+  deductionTotal: number;
+  netPayable: number;
+  status: string;
+  gibStatusCode?: string;
+  gibStatusDescription?: string;
+  cancelReason?: string;
+  warehouseName?: string;
+  isStockProcessed?: boolean;
+  purchaseRefNo?: string;
+  paymentMethod?: 'Cari Hesap' | 'Nakit' | 'Havale / EFT';
+  paymentAccountId?: string;
+  isPurchaseRecorded?: boolean;
+  isCariProcessed?: boolean;
+  isPaymentProcessed?: boolean;
+  importBatchId?: string;
   notes?: string;
   xmlContent?: string;
   createdAt?: string;
@@ -610,6 +703,8 @@ export interface ServiceTicket {
   maintenancePeriodMonths?: number;
   maintenanceReminderSent?: boolean;
   plumbingChecklist?: { itemName: string; isChecked: boolean }[];
+  isConvertedToOrder?: boolean;
+  convertedOrderId?: string;
 }
 
 export type ReminderNoteType = 'Teklif' | 'Ödeme' | 'Tahsilat' | 'Personel' | 'Sipariş' | 'Banka' | 'Genel';

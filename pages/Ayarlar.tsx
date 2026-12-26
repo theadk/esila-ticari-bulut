@@ -42,6 +42,7 @@ export const Ayarlar: React.FC = () => {
         'eirsaliye_pk_alias',
         'prefix_eirsaliye',
         'eirsaliye_receipt_prefix',
+        'prefix_emustahsil',
       ];
       for (const k of backfillKeys) {
         if (!String(prev[k] || '').trim() && String(store.settings[k] || '').trim()) {
@@ -59,6 +60,7 @@ export const Ayarlar: React.FC = () => {
   const [isFetchingKolayAliases, setIsFetchingKolayAliases] = useState(false);
   const [isFetchingKolayPrefixes, setIsFetchingKolayPrefixes] = useState(false);
   const [isFetchingDespatchMeta, setIsFetchingDespatchMeta] = useState(false);
+  const [isFetchingMmPrefixes, setIsFetchingMmPrefixes] = useState(false);
   const [fetchedGbAliases, setFetchedGbAliases] = useState<string[]>([]);
   const [fetchedPkAliases, setFetchedPkAliases] = useState<string[]>([]);
   const [fetchedDespatchGbAliases, setFetchedDespatchGbAliases] = useState<string[]>([]);
@@ -68,6 +70,9 @@ export const Ayarlar: React.FC = () => {
   >([]);
   const [fetchedReceiptPrefixes, setFetchedReceiptPrefixes] = useState<
     Array<{ prefix: string; rawKey: string; active: boolean }>
+  >([]);
+  const [fetchedMmPrefixes, setFetchedMmPrefixes] = useState<
+    Array<{ prefix: string; rawKey?: string; active?: boolean; lastDocumentId?: string; nextSequence?: number; nextDocumentId?: string }>
   >([]);
   const [fetchedEfaturaPrefixes, setFetchedEfaturaPrefixes] = useState<
     Array<{ prefix: string; rawKey: string; active: boolean; lastInvoiceId?: string; lastInvoiceDate?: string; nextSequence?: number }>
@@ -318,6 +323,61 @@ export const Ayarlar: React.FC = () => {
       toast.error(err?.message || 'E-İrsaliye bilgileri çekilirken hata oluştu.');
     } finally {
       setIsFetchingDespatchMeta(false);
+    }
+  };
+
+  const handleFetchMmPrefixes = async (overwrite = true) => {
+    if (!settings.efatura_username?.trim() || !settings.efatura_password?.trim()) {
+      toast.error('Lütfen önce Esila Efatura kullanıcı adı ve şifrenizi girin.');
+      return;
+    }
+    setIsFetchingMmPrefixes(true);
+    try {
+      const res = await fetch('/api/kolayentegrasyon/mm/prefixes', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tenant-id': localStorage.getItem('esila_tenant_id') || '1111111111',
+        },
+        body: JSON.stringify({
+          username: settings.efatura_username,
+          password: settings.efatura_password,
+          apiKey: settings.efatura_apikey || '',
+          vkn: settings.taxNumber || localStorage.getItem('esila_tenant_id') || '',
+          autoSave: true,
+          saveToSettings: true,
+          overwrite,
+        }),
+      });
+      const data = await res.json();
+      if (!data.success) {
+        toast.error(data.error || 'E-Müstahsil serileri web servisten alınamadı.');
+        return;
+      }
+      const list = Array.isArray(data.prefixes) ? data.prefixes : [];
+      setFetchedMmPrefixes(list);
+      const nextPrefix = data.savedMmPrefix || data.defaultPrefix || list[0]?.prefix || '';
+      const matched = list.find((p: any) => p.prefix === nextPrefix);
+      const patch: Partial<Settings> = {
+        efatura_username: settings.efatura_username,
+        efatura_password: settings.efatura_password,
+        efatura_apikey: settings.efatura_apikey || '',
+      };
+      if (nextPrefix) patch.prefix_emustahsil = nextPrefix;
+      if (Number(matched?.nextSequence || data.defaultNextSeq) > 0) {
+        patch.next_emustahsil_id = Number(matched?.nextSequence || data.defaultNextSeq);
+      }
+      setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+      store.setSettings((prev) => ({ ...prev, ...patch }));
+      toast.success(
+        list.length > 0
+          ? `E-Müstahsil serileri web servisten çekildi (${list.map((p: any) => p.prefix).join(', ')}).`
+          : 'Web serviste kayıtlı E-Müstahsil serisi bulunamadı.'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'E-Müstahsil serileri çekilirken hata oluştu.');
+    } finally {
+      setIsFetchingMmPrefixes(false);
     }
   };
 
@@ -2299,6 +2359,76 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
                           placeholder="urn:mail:defaultpk@firma.com"
                         />
                       )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* E-Müstahsil Makbuzu (e-MM) Seri Ayarları */}
+                <div className="pt-4 border-t border-gray-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-gray-800">E-Müstahsil Makbuzu (e-MM) Seri Ayarları</h4>
+                      <p className="text-xs text-gray-500">
+                        Esila / KolayEntegrasyon EArchiveVoucherWS üzerinden tanımlı e-MM seri ön ekleri ve son belge numaralarını otomatik çeker.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleFetchMmPrefixes(true)}
+                      disabled={isFetchingMmPrefixes}
+                      className="px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-50 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw size={14} className={isFetchingMmPrefixes ? 'animate-spin' : ''} />
+                      {isFetchingMmPrefixes ? 'E-MM Serileri Çekiliyor...' : 'E-Müstahsil Seri No Çek'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">E-Müstahsil Seri Ön Eki</label>
+                      {fetchedMmPrefixes.length > 0 ? (
+                        <select
+                          value={settings.prefix_emustahsil || fetchedMmPrefixes[0]?.prefix || 'EMM'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            handleChange('prefix_emustahsil', val);
+                            const matched = fetchedMmPrefixes.find((p) => p.prefix === val);
+                            if (matched?.nextSequence) {
+                              handleChange('next_emustahsil_id', matched.nextSequence);
+                            }
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 bg-white font-mono text-sm uppercase"
+                        >
+                          {settings.prefix_emustahsil && !fetchedMmPrefixes.some((p) => p.prefix === settings.prefix_emustahsil) && (
+                            <option value={settings.prefix_emustahsil}>{settings.prefix_emustahsil}</option>
+                          )}
+                          {fetchedMmPrefixes.map((p) => (
+                            <option key={p.rawKey || p.prefix} value={p.prefix}>
+                              {p.prefix} {p.lastDocumentId ? `(Son: ${p.lastDocumentId})` : p.nextSequence ? `(Sıra: #${p.nextSequence})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={settings.prefix_emustahsil || 'EMM'}
+                          onChange={(e) => handleChange('prefix_emustahsil', e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3))}
+                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 uppercase font-mono"
+                          placeholder="EMM"
+                        />
+                      )}
+                      <p className="mt-1 text-xs text-gray-500">
+                        Web servise <span className="font-mono font-semibold text-gray-700">{((settings.prefix_emustahsil || 'EMM').toUpperCase().replace(/[^A-Z0-9]/g, '') + 'EMM').slice(0, 3)}{new Date().getFullYear()}</span> formatında iletilir.
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Sıradaki E-MM Belge Sıra No</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={settings.next_emustahsil_id || 1}
+                        onChange={(e) => handleChange('next_emustahsil_id', Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 font-mono"
+                      />
                     </div>
                   </div>
                 </div>

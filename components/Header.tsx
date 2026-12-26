@@ -15,6 +15,7 @@ const PAGE_TITLES: Record<string, string> = {
   uretim: 'Üretim',
   efatura: 'E-Fatura',
   eirsaliye: 'E-İrsaliye',
+  emustahsil: 'E-Müstahsil Makbuzu',
   depo: 'Depo',
   sayim: 'Stok Sayım',
   kasa: 'Kasa & Banka',

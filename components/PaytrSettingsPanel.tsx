@@ -400,6 +400,7 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
         )}
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+         
           <button
             type="button"
             onClick={handleTest}

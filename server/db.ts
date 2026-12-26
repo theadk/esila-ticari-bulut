@@ -530,6 +530,74 @@ export async function initDb() {
           }
         }
       },
+      {
+        name: '025_add_efatura_supplier_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE e_invoices ADD COLUMN supplierName VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierTaxNumber VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierTaxOffice VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierAddress TEXT;",
+            "ALTER TABLE e_invoices ADD COLUMN supplierCity VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierDistrict VARCHAR(100);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierPostalZone VARCHAR(20);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierPhone VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierEmail VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierFax VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierWebsite VARCHAR(255);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierMersisNo VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN supplierTicaretSicilNo VARCHAR(50);",
+            "ALTER TABLE e_invoices ADD COLUMN sourceUrn VARCHAR(255);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('025_add_efatura_supplier_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '027_add_ariza_order_link_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE service_tickets ADD COLUMN isConvertedToOrder BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE service_tickets ADD COLUMN convertedOrderId VARCHAR(255);",
+            "ALTER TABLE orders ADD COLUMN serviceTicketId VARCHAR(255);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('027_add_ariza_order_link_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '028_add_efatura_currency_conversion_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE e_invoices ADD COLUMN originalCurrency VARCHAR(10);",
+            "ALTER TABLE e_invoices ADD COLUMN originalTotal DECIMAL(15,2);",
+            "ALTER TABLE e_invoices ADD COLUMN exchangeRateDate VARCHAR(50);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('028_add_efatura_currency_conversion_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
 
       {
         name: '020_add_verification_logs_and_tenant_columns',
@@ -1470,6 +1538,9 @@ export async function initDb() {
         amount DECIMAL(15,2),
         currency VARCHAR(10),
         exchangeRate DECIMAL(10,4),
+        originalCurrency VARCHAR(10),
+        originalTotal DECIMAL(15,2),
+        exchangeRateDate VARCHAR(50),
         status VARCHAR(50),
         items JSON,
         notes TEXT,

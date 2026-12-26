@@ -23,6 +23,7 @@ import {
   Package,
   UserCheck,
   MapPin,
+  ClipboardCheck,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppStore } from '../lib/store';
@@ -31,6 +32,7 @@ import {
   EDespatchDriver,
   EDespatchItem,
 } from '../types';
+import { IncomingDespatchReceiptModal } from '../components/IncomingDespatchReceiptModal';
 
 const GIB_VIRTUAL_DESPATCH_PK = 'urn:mail:irsaliyepk@gib.gov.tr';
 
@@ -273,6 +275,7 @@ export const EIrsaliye: React.FC = () => {
     }>
   >([]);
   const [isSendingResponse, setIsSendingResponse] = useState(false);
+  const [warehouseReceiptTarget, setWarehouseReceiptTarget] = useState<EDespatch | null>(null);
 
   useEffect(() => {
     if (settings?.prefix_eirsaliye) {
@@ -546,6 +549,12 @@ export const EIrsaliye: React.FC = () => {
                 ...item,
                 items: item.items.length > 0 ? item.items : next[idx].items,
                 xmlContent: item.xmlContent || next[idx].xmlContent,
+                warehouseReceiptStatus: next[idx].warehouseReceiptStatus,
+                warehouseReceiptWarehouse: next[idx].warehouseReceiptWarehouse,
+                warehouseReceiptDate: next[idx].warehouseReceiptDate,
+                warehouseReceiptBy: next[idx].warehouseReceiptBy,
+                warehouseReceiptNote: next[idx].warehouseReceiptNote,
+                warehouseReceiptLines: next[idx].warehouseReceiptLines,
               };
             } else {
               addedCount++;
@@ -1155,7 +1164,7 @@ export const EIrsaliye: React.FC = () => {
       amount,
       total: amount,
       type: 'E-Fatura',
-      scenario: 'TEMELFATURA',
+      scenario: 'TICARIFATURA',
       invoiceType: 'SATIS',
       status: 'Taslak',
       date: todayISO(),
@@ -1681,7 +1690,38 @@ export const EIrsaliye: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        {renderStatusBadge(d.status, d.responseCode)}
+                        <div className="flex flex-col items-start gap-1">
+                          {renderStatusBadge(d.status, d.responseCode)}
+                          {activeTab === 'inbox' && (
+                            d.warehouseReceiptStatus === 'Onaylandı' ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-700"
+                                title={d.warehouseReceiptWarehouse ? `Depo: ${d.warehouseReceiptWarehouse}` : undefined}
+                              >
+                                <ClipboardCheck size={10} />
+                                Depo Onaylı{d.warehouseReceiptWarehouse ? ` · ${d.warehouseReceiptWarehouse}` : ''}
+                              </span>
+                            ) : d.warehouseReceiptStatus === 'Kısmi Onay' ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-100 text-sky-700"
+                                title={d.warehouseReceiptWarehouse ? `Depo: ${d.warehouseReceiptWarehouse}` : undefined}
+                              >
+                                <ClipboardCheck size={10} />
+                                Kısmi Onaylı{d.warehouseReceiptWarehouse ? ` · ${d.warehouseReceiptWarehouse}` : ''}
+                              </span>
+                            ) : d.warehouseReceiptStatus === 'Reddedildi' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-700">
+                                <XCircle size={10} />
+                                Depo Reddetti
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                                <Clock size={10} />
+                                Mal Kabul Bekliyor
+                              </span>
+                            )
+                          )}
+                        </div>
                         {d.gibStatusDescription && (
                           <div
                             className="text-[10px] text-slate-500 mt-0.5 max-w-[200px] truncate"
@@ -1791,6 +1831,20 @@ export const EIrsaliye: React.FC = () => {
                                 className="p-1.5 text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-50"
                               >
                                 <FileCode2 size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setWarehouseReceiptTarget(d)}
+                                className={`px-2.5 py-1 text-xs font-semibold rounded-lg inline-flex items-center gap-1 border ${
+                                  !d.warehouseReceiptStatus || d.warehouseReceiptStatus === 'Bekliyor'
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                                    : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                                }`}
+                              >
+                                <ClipboardCheck size={12} />
+                                {!d.warehouseReceiptStatus || d.warehouseReceiptStatus === 'Bekliyor'
+                                  ? 'Depo Mal Kabul'
+                                  : 'Mal Kabul Detay'}
                               </button>
                               <button
                                 type="button"
@@ -2796,6 +2850,12 @@ export const EIrsaliye: React.FC = () => {
           </div>
         </div>
       )}
+
+      <IncomingDespatchReceiptModal
+        isOpen={Boolean(warehouseReceiptTarget)}
+        despatch={warehouseReceiptTarget}
+        onClose={() => setWarehouseReceiptTarget(null)}
+      />
     </div>
   );
 };

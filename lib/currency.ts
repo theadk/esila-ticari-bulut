@@ -147,3 +147,78 @@ export const fetchTcmbRateForCurrency = async (
   }
 };
 
+export function roundCurrency2(value: number): number {
+  return Math.round(((Number(value) || 0) + Number.EPSILON) * 100) / 100;
+}
+
+export function roundUnitPrice4(value: number): number {
+  return Math.round(((Number(value) || 0) + Number.EPSILON) * 10000) / 10000;
+}
+
+export function formatTcmbDateTr(dateStr?: string | null): string {
+  const raw = String(dateStr || '').trim();
+  if (!raw) return '';
+  if (/^\d{2}\.\d{2}\.\d{4}$/.test(raw)) return raw;
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}.${isoMatch[2]}.${isoMatch[1]}`;
+  }
+  const d = new Date(raw);
+  if (!Number.isNaN(d.getTime())) {
+    return d.toLocaleDateString('tr-TR');
+  }
+  return raw;
+}
+
+export function formatTcmbConversionNote(params: {
+  originalCurrency: string;
+  exchangeRate: number;
+  exchangeRateDate?: string | null;
+  originalTotal?: number;
+  tryTotal?: number;
+}): string {
+  const code = normalizeCurrencyCode(params.originalCurrency);
+  const rate = Number(params.exchangeRate) || 0;
+  if (code === 'TRY' || !(rate > 0)) return '';
+
+  const dateTr = formatTcmbDateTr(params.exchangeRateDate);
+  const rateStr = rate.toLocaleString('tr-TR', {
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4,
+  });
+
+  const base = `TCMB Döviz Kuru${dateTr ? ` (${dateTr})` : ''}: 1 ${code} = ${rateStr} TL`;
+  const origTotal = Number(params.originalTotal);
+  const tlTotal = Number(params.tryTotal);
+
+  if (Number.isFinite(origTotal) && origTotal > 0) {
+    const origStr = origTotal.toLocaleString('tr-TR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    if (Number.isFinite(tlTotal) && tlTotal > 0) {
+      const tlStr = tlTotal.toLocaleString('tr-TR', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+      return `${base} | Orijinal Satış Tutarı: ${origStr} ${code} (TL Karşılığı: ${tlStr} TL)`;
+    }
+    return `${base} | Orijinal Satış Tutarı: ${origStr} ${code}`;
+  }
+
+  return base;
+}
+
+export function appendTcmbConversionNote(
+  existingNote: string | undefined | null,
+  tcmbNote: string
+): string {
+  const cleanTcmb = String(tcmbNote || '').trim();
+  const cleanExisting = String(existingNote || '').trim();
+  if (!cleanTcmb) return cleanExisting;
+  if (!cleanExisting) return cleanTcmb;
+  if (/TCMB\s+Döviz\s+Kuru/i.test(cleanExisting)) return cleanExisting;
+  return `${cleanExisting} | ${cleanTcmb}`;
+}
+
+

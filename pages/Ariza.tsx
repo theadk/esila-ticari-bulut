@@ -21,7 +21,8 @@ import {
   Mic,
   MicOff,
   MessageCircle,
-  CreditCard
+  CreditCard,
+  ShoppingCart
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { Pagination } from "../components/Pagination";
@@ -37,6 +38,9 @@ import {
   Personnel,
   CustomerTransaction,
   CashTransaction,
+  Order,
+  OrderItem,
+  OrderStatus,
 } from "../types";
 import { useAppStore } from "../lib/store";
 import {
@@ -44,6 +48,7 @@ import {
   isCustomerActive,
   getActiveProducts,
   getActiveCustomers,
+  findPassiveProducts,
   PASSIVE_PRODUCT_MESSAGE,
   PASSIVE_CUSTOMER_MESSAGE,
 } from "../lib/statusUtils";
@@ -663,39 +668,82 @@ export const Ariza: React.FC = () => {
        store.setPersonnel(newPersonnelList);
     }
 
-    // Apply financial changes
+    // Apply financial changes (avoid double-charging if already converted to an Order)
+    const linkedOrder = findConvertedOrder(selectedTicket);
+    const alreadyConvertedToOrder = Boolean(selectedTicket.isConvertedToOrder || linkedOrder);
+
     if (selectedTicket.totalCost > 0) {
-      if (isPaid) {
+      if (!alreadyConvertedToOrder) {
+        if (isPaid) {
+          const cashTrx: CashTransaction = {
+            id: Math.random().toString(36).substr(2, 9),
+            date: new Date().toISOString(),
+            type: "Gelir",
+            category: "Satış",
+            amount: selectedTicket.totalCost,
+            description: `Servis Formu: ${selectedTicket.deviceType} onarımı peşin tahsilat`,
+            customerId: selectedTicket.customerId,
+          };
+          store.setCashTransactions((prev: any) => [...(prev || []), cashTrx]);
+        } else {
+          const customerTrx: CustomerTransaction = {
+            id: Math.random().toString(36).substr(2, 9),
+            customerId: selectedTicket.customerId,
+            date: new Date().toISOString(),
+            type: "Satış",
+            amount: selectedTicket.totalCost,
+            description: `Servis Formu: ${selectedTicket.deviceType} onarımı`,
+          };
+          store.setTransactions((prev: any) => [...(prev || []), customerTrx]);
+
+          // Update customer balance (Buyer goes positive balance normally or we subtract)
+          store.setCustomers((prev: any) =>
+            (prev || []).map((c: any) =>
+              String(c.id) === String(selectedTicket.customerId)
+                ? { ...c, balance: (Number(c.balance) || 0) + selectedTicket.totalCost }
+                : c
+            )
+          );
+        }
+      } else if (isPaid) {
+        // Order debit was already posted during conversion; record cash collection & offset customer receivable
         const cashTrx: CashTransaction = {
           id: Math.random().toString(36).substr(2, 9),
           date: new Date().toISOString(),
           type: "Gelir",
-          category: "Satış",
+          category: "Cari Tahsilat",
           amount: selectedTicket.totalCost,
-          description: `Servis Formu: ${selectedTicket.deviceType} onarımı peşin tahsilat`,
+          description: `Servis / Sipariş Tahsilatı: ${selectedTicket.deviceType} (${linkedOrder?.id || selectedTicket.convertedOrderId || selectedTicket.id})`,
           customerId: selectedTicket.customerId,
         };
         store.setCashTransactions((prev: any) => [...(prev || []), cashTrx]);
-      } else {
-        const customerTrx: CustomerTransaction = {
+
+        const paymentTrx: CustomerTransaction = {
           id: Math.random().toString(36).substr(2, 9),
           customerId: selectedTicket.customerId,
           date: new Date().toISOString(),
-          type: "Satış",
+          type: "Tahsilat",
           amount: selectedTicket.totalCost,
-          description: `Servis Formu: ${selectedTicket.deviceType} onarımı`,
+          description: `Servis / Sipariş Peşin Tahsilatı: ${linkedOrder?.id || selectedTicket.convertedOrderId || selectedTicket.id}`,
         };
-        store.setTransactions((prev: any) => [...(prev || []), customerTrx]);
+        store.setTransactions((prev: any) => [...(prev || []), paymentTrx]);
 
-        // Update customer balance (Buyer goes positive balance normally or we subtract)
         store.setCustomers((prev: any) =>
           (prev || []).map((c: any) =>
             String(c.id) === String(selectedTicket.customerId)
-              ? { ...c, balance: (Number(c.balance) || 0) + selectedTicket.totalCost }
+              ? { ...c, balance: (Number(c.balance) || 0) - selectedTicket.totalCost }
               : c
           )
         );
       }
+    }
+
+    if (linkedOrder && linkedOrder.status !== OrderStatus.COMPLETED && linkedOrder.status !== OrderStatus.CANCELLED) {
+      store.setOrders((prev: Order[]) =>
+        (prev || []).map((o) =>
+          o.id === linkedOrder.id ? { ...o, status: OrderStatus.COMPLETED } : o
+        )
+      );
     }
 
     let nextMaintenanceDate: string | undefined = undefined;
@@ -720,6 +768,260 @@ export const Ariza: React.FC = () => {
     );
     setSelectedTicket(updatedTicket);
     toast.success("Servis formu başarıyla tamamlandı.");
+  };
+
+  const round2 = (value: number) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+
+  const findConvertedOrder = (ticket: ServiceTicket): Order | undefined => {
+    const ordersList = store.orders || [];
+    if (ticket.convertedOrderId) {
+      const byId = ordersList.find((o) => String(o.id) === String(ticket.convertedOrderId));
+      if (byId) return byId;
+    }
+    return ordersList.find((o) => String(o.serviceTicketId || "") === String(ticket.id));
+  };
+
+  const buildTicketOrderItems = (ticket: ServiceTicket): OrderItem[] => {
+    const ticketTaxRate =
+      ticket.taxRate !== undefined && ticket.taxRate !== null && Number.isFinite(Number(ticket.taxRate))
+        ? Number(ticket.taxRate)
+        : 20;
+
+    const items: OrderItem[] = [];
+
+    for (const m of ticket.materialsUsed || []) {
+      const matchedProduct = products.find((p) => String(p.id) === String(m.productId));
+      const resolvedName =
+        String(m.productName || "").trim() ||
+        String(matchedProduct?.name || "").trim() ||
+        `${ticket.deviceType || "Teknik Servis"} Yedek Parça`;
+      const resolvedQty = Number(m.quantity) > 0 ? Number(m.quantity) : 1;
+      const resolvedPrice = Number.isFinite(Number(m.unitPrice)) ? Number(m.unitPrice) : Number(matchedProduct?.price || 0);
+      const resolvedUnit = String(m.unit || matchedProduct?.unit || "Adet").trim() || "Adet";
+
+      items.push({
+        productId: String(m.productId || `MAT-${ticket.id}-${items.length + 1}`),
+        productName: resolvedName,
+        quantity: resolvedQty,
+        unit: resolvedUnit,
+        price: round2(resolvedPrice),
+        taxRate: ticketTaxRate,
+      });
+    }
+
+    const laborFee = Number(ticket.laborFee) || 0;
+    if (laborFee > 0) {
+      const devicePrefix = String(ticket.deviceType || "").trim();
+      items.push({
+        productId: `LABOR-${ticket.id}`,
+        productName: devicePrefix ? `${devicePrefix} - Servis / İşçilik Hizmeti` : "Teknik Servis / İşçilik Hizmeti",
+        quantity: 1,
+        unit: "Hizmet",
+        price: round2(laborFee),
+        taxRate: ticketTaxRate,
+      });
+    }
+
+    // Fallback when neither materials nor laborFee were entered, but ticket has a totalCost
+    if (items.length === 0 && Number(ticket.totalCost) > 0) {
+      const netAmount = round2(Number(ticket.totalCost) / (1 + ticketTaxRate / 100));
+      const deviceLabel = String(ticket.deviceType || "Teknik Servis").trim();
+      const issueSnippet = String(ticket.issueDescription || "").trim().replace(/\s+/g, " ").slice(0, 60);
+      items.push({
+        productId: `SERVICE-${ticket.id}`,
+        productName: issueSnippet ? `${deviceLabel} - ${issueSnippet}` : `${deviceLabel} - Bakım / Onarım Hizmeti`,
+        quantity: 1,
+        unit: "Hizmet",
+        price: netAmount,
+        taxRate: ticketTaxRate,
+      });
+    }
+
+    return items;
+  };
+
+  const convertTicketToOrder = (ticket: ServiceTicket) => {
+    if (!ticket) return;
+
+    if (ticket.status === ServiceTicketStatus.CANCELLED) {
+      toast.error("İptal edilen arıza formu siparişe çevrilemez.");
+      return;
+    }
+
+    const existingOrder = findConvertedOrder(ticket);
+    if (existingOrder || ticket.isConvertedToOrder) {
+      toast.error(
+        `Bu arıza formu zaten siparişe çevrilmiş${existingOrder?.id ? ` (${existingOrder.id})` : ticket.convertedOrderId ? ` (${ticket.convertedOrderId})` : ""}.`
+      );
+      return;
+    }
+
+    const customer = customers.find((c) => String(c.id) === String(ticket.customerId));
+    if (customer && !isCustomerActive(customer)) {
+      toast.error(`Pasif cari hesap (${customer.companyName || customer.name}) için arıza formu siparişe çevrilemez.`);
+      return;
+    }
+
+    const materialProductIds = (ticket.materialsUsed || []).map((m) => m.productId).filter(Boolean);
+    const passiveItems = findPassiveProducts(materialProductIds, products);
+    if (passiveItems.length > 0) {
+      toast.error(
+        `Arıza formunda pasif ürün bulunuyor (${passiveItems.map((p) => p.name).join(", ")}). Önce aktif hale getirin.`
+      );
+      return;
+    }
+
+    const orderItems = buildTicketOrderItems(ticket);
+    if (orderItems.length === 0) {
+      toast.error("Siparişe çevirmek için en az bir kullanılan malzeme veya işçilik ücreti giriniz.");
+      return;
+    }
+
+    const subTotal = round2(orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0));
+    const taxTotal = round2(
+      orderItems.reduce((sum, item) => sum + item.price * item.quantity * ((item.taxRate ?? 20) / 100), 0)
+    );
+    const total = round2(subTotal + taxTotal);
+
+    const orderPrefix = String(store.settings.prefix_order || "SIP").trim().toUpperCase() || "SIP";
+    const nextOrderSeq = Number(store.settings.next_order_id || 1001);
+    const randomPart = Math.random().toString(36).substring(2, 5).toUpperCase();
+    const newOrderId = `${orderPrefix}-${nextOrderSeq}-SRV-${randomPart}`;
+
+    const noteParts = [
+      `Arıza Formu No: ${ticket.id}`,
+      ticket.deviceType ? `Cihaz: ${ticket.deviceType}${ticket.serialNumber ? ` (Seri No: ${ticket.serialNumber})` : ""}` : "",
+      ticket.issueDescription ? `Arıza: ${ticket.issueDescription}` : "",
+      ticket.resolutionNotes ? `Yapılan İşlemler: ${ticket.resolutionNotes}` : "",
+    ].filter(Boolean);
+
+    const newOrder: Order = {
+      id: newOrderId,
+      customerId: ticket.customerId,
+      customerName: customer?.companyName || customer?.name || ticket.customerName,
+      date: new Date().toISOString(),
+      subTotal,
+      taxTotal,
+      total,
+      currency: "TRY",
+      exchangeRate: 1,
+      status: ticket.status === ServiceTicketStatus.COMPLETED ? OrderStatus.COMPLETED : OrderStatus.PENDING,
+      serviceTicketId: ticket.id,
+      items: orderItems,
+      notes: noteParts.join("\n"),
+    };
+
+    store.setOrders((prev: Order[]) => [newOrder, ...(prev || [])]);
+    store.setSettings({
+      ...store.settings,
+      next_order_id: nextOrderSeq + 1,
+    });
+
+    // If ticket isn't completed yet, post customer receivable now (completed tickets already posted it in completeTicket)
+    if (ticket.status !== ServiceTicketStatus.COMPLETED && total > 0 && ticket.customerId) {
+      const customerTrx: CustomerTransaction = {
+        id: Math.random().toString(36).substr(2, 9),
+        customerId: ticket.customerId,
+        date: new Date().toISOString().split("T")[0],
+        type: "Satış",
+        amount: total,
+        description: `Arıza Formundan Siparişe: ${newOrder.id} (${ticket.deviceType})`,
+      };
+      store.setTransactions((prev: any) => [...(prev || []), customerTrx]);
+      store.setCustomers((prev: any) =>
+        (prev || []).map((c: any) =>
+          String(c.id) === String(ticket.customerId)
+            ? { ...c, balance: round2((Number(c.balance) || 0) + total) }
+            : c
+        )
+      );
+    }
+
+    const updatedTicket: ServiceTicket = {
+      ...ticket,
+      isConvertedToOrder: true,
+      convertedOrderId: newOrder.id,
+    };
+
+    store.setServiceTickets(
+      serviceTickets.map((t) => (t.id === ticket.id ? updatedTicket : t))
+    );
+    if (selectedTicket?.id === ticket.id) {
+      setSelectedTicket(updatedTicket);
+    }
+
+    toast.success(`Arıza formu ${newOrder.id} no'lu siparişe dönüştürüldü (${orderItems.length} kalem).`);
+  };
+
+  const convertTicketToInvoiceDraft = (ticket: ServiceTicket) => {
+    if (!ticket) return;
+    const orderItems = buildTicketOrderItems(ticket);
+    if (orderItems.length === 0) {
+      toast.error("Faturaya çevirmek için en az bir malzeme veya işçilik ücreti giriniz.");
+      return;
+    }
+
+    const linkedOrder = findConvertedOrder(ticket);
+    const targetOrderId = linkedOrder?.id || ticket.convertedOrderId || ticket.id;
+    const existingInvoice = (store.eInvoices || []).find(
+      (inv: any) => String(inv.orderId || "") === String(targetOrderId) && inv.status !== "Reddedildi"
+    );
+    if (existingInvoice) {
+      toast.error(`Bu kayıt için zaten fatura oluşturulmuş (${existingInvoice.id}).`);
+      return;
+    }
+
+    const customer = customers.find((c) => String(c.id) === String(ticket.customerId));
+    const subTotal = round2(orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0));
+    const taxTotal = round2(
+      orderItems.reduce((sum, item) => sum + item.price * item.quantity * ((item.taxRate ?? 20) / 100), 0)
+    );
+    const total = round2(subTotal + taxTotal);
+    const isZeroTax = taxTotal === 0 || orderItems.every((i) => Number(i.taxRate ?? 20) === 0);
+
+    const invoiceItems = orderItems.map((item) => {
+      const rate = Number(item.taxRate ?? 20);
+      const matchedProduct = products.find((p) => String(p.id) === String(item.productId));
+      return {
+        productId: item.productId,
+        productName: item.productName,
+        name: item.productName,
+        code: matchedProduct?.code || matchedProduct?.barcode || "",
+        quantity: item.quantity,
+        unit: item.unit || "Adet",
+        netPrice: round2(item.price),
+        price: round2(item.price * (1 + rate / 100)),
+        taxRate: rate,
+        discount: 0,
+      };
+    });
+
+    const invoiceData = {
+      id: `TAS-${Date.now().toString(36).toUpperCase()}`,
+      orderId: targetOrderId,
+      customerName: customer?.companyName || customer?.name || ticket.customerName,
+      amount: total,
+      subTotal,
+      taxTotal,
+      total,
+      currency: "TRY",
+      exchangeRate: 1,
+      type: "E-Arşiv Fatura",
+      invoiceType: isZeroTax ? "ISTISNA" : "SATIS",
+      exceptionCode: isZeroTax ? "351" : "",
+      exceptionReason: isZeroTax ? "KDV - İstisna Olmayan Diğer" : "",
+      scenario: "EARSIVFATURA",
+      date: new Date().toISOString(),
+      note: `Arıza / Servis Formu: ${ticket.id} - ${ticket.deviceType}`,
+      notes: `Arıza / Servis Formu: ${ticket.id} - ${ticket.deviceType}`,
+      items: invoiceItems,
+      status: "Taslak",
+    };
+
+    if (store.setEInvoices) {
+      store.setEInvoices([...(store.eInvoices || []), invoiceData]);
+      toast.success(`Arıza formu ${invoiceItems.length} kalem ile E-Fatura taslağına dönüştürüldü.`);
+    }
   };
 
   const generateHTML = (format: "a4" | "thermal" | "barcode", ticketToPrint?: ServiceTicket) => {
@@ -1540,6 +1842,27 @@ export const Ariza: React.FC = () => {
                             >
                               Yönet <ChevronRight size={16} />
                             </button>
+                            {ticket.status !== ServiceTicketStatus.CANCELLED && (() => {
+                              const linkedOrder = findConvertedOrder(ticket);
+                              const isConverted = Boolean(ticket.isConvertedToOrder || linkedOrder);
+                              return isConverted ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap"
+                                  title={`Sipariş No: ${linkedOrder?.id || ticket.convertedOrderId || ""}`}
+                                >
+                                  <CheckCircle size={13} />
+                                  Sipariş
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => convertTicketToOrder(ticket)}
+                                  className="text-emerald-600 hover:bg-emerald-50 p-1.5 rounded-lg transition-colors"
+                                  title="Siparişe Çevir"
+                                >
+                                  <ShoppingCart size={16} />
+                                </button>
+                              );
+                            })()}
                             <button
                               onClick={() => openTicketWhatsApp(ticket)}
                               className="text-green-600 hover:bg-green-50 p-1.5 rounded-lg transition-colors"
@@ -1871,27 +2194,32 @@ export const Ariza: React.FC = () => {
                 Arıza Formu Detayı
               </h3>
               <div className="flex flex-wrap items-center gap-3">
+                {selectedTicket.status !== ServiceTicketStatus.CANCELLED && (() => {
+                  const linkedOrder = findConvertedOrder(selectedTicket);
+                  const isConverted = Boolean(selectedTicket.isConvertedToOrder || linkedOrder);
+                  const orderRef = linkedOrder?.id || selectedTicket.convertedOrderId;
+                  return isConverted ? (
+                    <span
+                      className="flex items-center gap-1.5 bg-emerald-50 text-emerald-700 px-3 py-1.5 rounded-lg text-sm font-medium border border-emerald-200"
+                      title={orderRef ? `Sipariş No: ${orderRef}` : "Siparişe çevrildi"}
+                    >
+                      <CheckCircle size={15} />
+                      Siparişe Çevrildi{orderRef ? ` (${orderRef})` : ""}
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => convertTicketToOrder(selectedTicket)}
+                      className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-colors shadow-sm"
+                      title="Arıza formunu tüm ürün ve işçilik kalemleriyle siparişe dönüştür"
+                    >
+                      <ShoppingCart size={16} />
+                      Siparişe Çevir
+                    </button>
+                  );
+                })()}
                 {selectedTicket.status === "Tamamlandı" && (
                   <button
-                    onClick={() => {
-                        const invoiceData = {
-                            id: Math.random().toString(36).substr(2, 9),
-                            orderId: selectedTicket.id,
-                            customerName: selectedTicket.customerName,
-                            amount: selectedTicket.totalCost,
-                            taxTotal: selectedTicket.totalCost - (selectedTicket.totalCost / (1 + ((selectedTicket.taxRate || 20) / 100))),
-                            subTotal: selectedTicket.totalCost / (1 + ((selectedTicket.taxRate || 20) / 100)),
-                            type: 'e-Arşiv Fatura',
-                            invoiceType: 'SATIŞ',
-                            scenario: 'İnternet',
-                            date: new Date().toISOString(),
-                            status: 'Taslak'
-                        };
-                        if (store.setEInvoices) {
-                            store.setEInvoices([...(store.eInvoices || []), invoiceData]);
-                            alert("Arıza formu başarıyla e-Fatura taslağına dönüştürüldü.");
-                        }
-                    }}
+                    onClick={() => convertTicketToInvoiceDraft(selectedTicket)}
                     className="flex items-center gap-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-indigo-200"
                     title="Faturaya Çevir (Taslak)"
                   >

@@ -512,6 +512,8 @@ export const HizliSatis: React.FC = () => {
             discountPercent: c.discount,
           })),
           total: totalAmount,
+          currency: newOrder.currency || 'TRY',
+          exchangeRate: newOrder.exchangeRate,
           paymentMethod,
           pricesIncludeTax: true,
           settings: store.settings,
@@ -520,6 +522,26 @@ export const HizliSatis: React.FC = () => {
         });
 
         if (result.success && result.documentID) {
+          const invRec = result.invoiceRecord;
+          const thermalItems =
+            Array.isArray(invRec?.items) && invRec.items.length > 0
+              ? invRec.items.map((it: any) => ({
+                  name: it.productName || it.name || 'Ürün',
+                  quantity: Number(it.quantity) || 1,
+                  unit: it.unit || 'Adet',
+                  price: Number(it.price) || 0,
+                  total: (Number(it.price) || 0) * (Number(it.quantity) || 1),
+                  taxRate: it.taxRate ?? 20,
+                }))
+              : mappedPrintItems;
+          const invoiceTcmbNote =
+            invRec?.originalCurrency && invRec.originalCurrency !== 'TRY' && Number(invRec.exchangeRate) > 0
+              ? String(invRec.notes || invRec.note || '')
+                  .split('|')
+                  .map((s: string) => s.trim())
+                  .filter((s: string) => /TCMB|Orijinal Satış/i.test(s))
+                  .join(' | ') || `1 ${invRec.originalCurrency} = ${Number(invRec.exchangeRate).toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })} TL`
+              : undefined;
           const invoiceHtml = printEArsivThermalCopy({
             settings: store.settings,
             documentID: result.documentID,
@@ -529,10 +551,12 @@ export const HizliSatis: React.FC = () => {
             customerName: currentCustomer?.companyName || currentCustomer?.name || 'Perakende Müşteri',
             paymentMethod,
             date: new Date().toISOString(),
-            items: mappedPrintItems,
-            subTotal: result.invoiceRecord?.subTotal,
-            taxTotal: result.invoiceRecord?.taxTotal,
-            total: totalAmount,
+            items: thermalItems,
+            subTotal: invRec?.subTotal,
+            taxTotal: invRec?.taxTotal,
+            total: Number(invRec?.total ?? totalAmount),
+            currency: invRec?.currency || 'TRY',
+            exchangeRateNote: invoiceTcmbNote,
             pricesIncludeTax: true,
             autoPrint: autoPrintEnabled,
           });

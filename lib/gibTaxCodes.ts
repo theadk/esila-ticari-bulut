@@ -623,7 +623,7 @@ export function normalizeGibScenario(scenario?: string | null, isEArchive = fals
   if (clean === 'ENERJI' || clean === 'ENERJİ') return 'ENERJI';
   if (clean === 'ILAC_TIBBICIHAZ') return 'ILAC_TIBBICIHAZ';
   if (clean === 'YATIRIMTESVIK') return 'YATIRIMTESVIK';
-  return 'TEMELFATURA';
+  return 'TICARIFATURA';
 }
 
 export function getTevkifatByCode(code?: string | null): GibTevkifatCode | undefined {

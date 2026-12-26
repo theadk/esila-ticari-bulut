@@ -12,6 +12,7 @@ import { BarcodeScanner } from '../components/BarcodeScanner';
 import { ProductFormModal } from '../components/ProductFormModal';
 import { QRCodeSVG } from 'qrcode.react';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
+import { foldTurkishToAscii, compactTurkishAlnum, turkishIncludes } from '../lib/turkishText';
 import toast from 'react-hot-toast';
 
 const INITIAL_FORM: Product = {
@@ -192,14 +193,44 @@ export const Urunler: React.FC = () => {
 
   const processAssistantQuery = (query: string) => {
     if (!query) return;
-    const lowerQuery = query.toLowerCase();
-    
-    let matchedProduct = null;
+    const foldedQuery = foldTurkishToAscii(query);
+    const compactQuery = compactTurkishAlnum(query);
+    const cleanedQuery = foldedQuery
+      .replace(/\b(kac|adet|tane|kaldi|stok|stokta|stogu|var|mi|nedir|ne|kadar|urun|urunu|urununden|bul|ara|goster)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanedCompact = compactTurkishAlnum(cleanedQuery);
+    const queryTokens = (cleanedQuery || foldedQuery).split(/\s+/).filter((t) => t.length >= 2);
+
+    let matchedProduct: Product | null = null;
+    let bestScore = 0;
+
     for (const p of products) {
-      if (lowerQuery.includes(p.name.toLowerCase())) {
-        if (!matchedProduct || p.name.length > matchedProduct.name.length) {
-          matchedProduct = p;
-        }
+      const nameAscii = foldTurkishToAscii(p.name);
+      const nameCompact = compactTurkishAlnum(p.name);
+      const codeCompact = compactTurkishAlnum(p.code);
+      const barcodeCompact = compactTurkishAlnum(p.barcode);
+
+      let score = 0;
+      if (codeCompact && (codeCompact === cleanedCompact || codeCompact === compactQuery)) {
+        score = 130;
+      } else if (barcodeCompact && (barcodeCompact === cleanedCompact || barcodeCompact === compactQuery)) {
+        score = 130;
+      } else if (nameAscii && (nameAscii === cleanedQuery || nameAscii === foldedQuery || (nameCompact && nameCompact === cleanedCompact))) {
+        score = 120;
+      } else if (nameAscii.length >= 2 && foldedQuery.includes(nameAscii)) {
+        score = 100 + nameAscii.length;
+      } else if (cleanedQuery.length >= 2 && nameAscii.includes(cleanedQuery)) {
+        score = 90 + cleanedQuery.length;
+      } else if (cleanedCompact.length >= 2 && nameCompact.includes(cleanedCompact)) {
+        score = 85;
+      } else if (queryTokens.length > 0 && queryTokens.every((t) => nameAscii.includes(t) || nameCompact.includes(t))) {
+        score = 75 + queryTokens.length * 5;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        matchedProduct = p;
       }
     }
 
@@ -681,10 +712,11 @@ export const Urunler: React.FC = () => {
       }
     }
 
-    const matchesSearch = p.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (p.barcode && p.barcode.includes(searchTerm)) ||
-      (p.warehouse && p.warehouse.toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesSearch =
+      turkishIncludes(p.name, searchTerm) ||
+      turkishIncludes(p.code, searchTerm) ||
+      (p.barcode && turkishIncludes(p.barcode, searchTerm)) ||
+      (p.warehouse && turkishIncludes(p.warehouse, searchTerm));
 
     const matchesCategory = filterCategory ? p.category === filterCategory : true;
     const matchesBrand = filterBrand ? p.brand === filterBrand : true;
@@ -769,8 +801,14 @@ export const Urunler: React.FC = () => {
       setQuickStockProduct(null);
       return;
     }
-    const q = query.toLowerCase();
-    const found = products.find(p => p.barcode === query || p.code.toLowerCase() === q || p.name.toLowerCase() === q);
+    const qAscii = foldTurkishToAscii(query);
+    const qCompact = compactTurkishAlnum(query);
+    const found = products.find(
+      p =>
+        (p.barcode && (p.barcode === query || compactTurkishAlnum(p.barcode) === qCompact)) ||
+        (p.code && compactTurkishAlnum(p.code) === qCompact) ||
+        (p.name && (foldTurkishToAscii(p.name) === qAscii || compactTurkishAlnum(p.name) === qCompact))
+    );
     if (found) {
       setQuickStockProduct(found);
       setQuickStockWarehouse(found.warehouse || warehouses[0]?.id || '');

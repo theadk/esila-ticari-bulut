@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter } from 'lucide-react';
-import { Product, Warehouse, StockTransfer, OrderStatus, Order } from '../types';
+import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter, ClipboardCheck, CheckCircle2, XCircle, Clock, RefreshCw } from 'lucide-react';
+import { Product, Warehouse, StockTransfer, OrderStatus, Order, EDespatch } from '../types';
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
 import { useAppStore } from '../lib/store';
@@ -13,6 +13,7 @@ import html2canvas from 'html2canvas';
 import toast from 'react-hot-toast';
 import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
 import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
+import { IncomingDespatchReceiptModal, parseDespatchLinesFromXml } from '../components/IncomingDespatchReceiptModal';
 
 export const Depo: React.FC = () => {
   const store = useAppStore();
@@ -37,7 +38,11 @@ export const Depo: React.FC = () => {
   const [isEditing, setIsEditing] = useState(false);
   const [newWh, setNewWh] = useState<Warehouse>({ id: '', name: '', address: '', capacity: 0 });
 
-  const [activeTab, setActiveTab] = useState<'depolar'|'transferler'|'akilli_depo'|'el_terminali'>('depolar');
+  const [activeTab, setActiveTab] = useState<'depolar'|'mal_kabul'|'transferler'|'akilli_depo'|'el_terminali'>('depolar');
+  const [receiptModalDespatch, setReceiptModalDespatch] = useState<EDespatch | null>(null);
+  const [malKabulSearch, setMalKabulSearch] = useState('');
+  const [malKabulFilter, setMalKabulFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [isSyncingInboxDespatches, setIsSyncingInboxDespatches] = useState(false);
   const [smartWarehouseView, setSmartWarehouseView] = useState<'barkod'|'sevkiyat'|'yerlesim'>('barkod');
   const [barcodeScan, setBarcodeScan] = useState('');
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
@@ -77,6 +82,157 @@ export const Depo: React.FC = () => {
 
   const findEDespatchByRef = (refId: string) =>
     (store.eDespatches || []).find((d) => String(d.orderId) === String(refId));
+
+  const inboxDespatches = useMemo(() => {
+    return (store.eDespatches || [])
+      .filter((d) => d.direction === 'inbox')
+      .slice()
+      .sort((a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || '')));
+  }, [store.eDespatches]);
+
+  const pendingInboxCount = useMemo(
+    () => inboxDespatches.filter((d) => !d.warehouseReceiptStatus || d.warehouseReceiptStatus === 'Bekliyor').length,
+    [inboxDespatches]
+  );
+
+  const approvedInboxCount = useMemo(
+    () =>
+      inboxDespatches.filter(
+        (d) => d.warehouseReceiptStatus === 'Onaylandı' || d.warehouseReceiptStatus === 'Kısmi Onay'
+      ).length,
+    [inboxDespatches]
+  );
+
+  const rejectedInboxCount = useMemo(
+    () => inboxDespatches.filter((d) => d.warehouseReceiptStatus === 'Reddedildi').length,
+    [inboxDespatches]
+  );
+
+  const filteredInboxDespatches = useMemo(() => {
+    const q = malKabulSearch.trim().toLocaleLowerCase('tr-TR');
+    return inboxDespatches.filter((d) => {
+      const st = d.warehouseReceiptStatus || 'Bekliyor';
+      if (malKabulFilter === 'pending' && st !== 'Bekliyor') return false;
+      if (malKabulFilter === 'approved' && st !== 'Onaylandı' && st !== 'Kısmi Onay') return false;
+      if (malKabulFilter === 'rejected' && st !== 'Reddedildi') return false;
+      if (!q) return true;
+      const inItems = (d.items || []).some(
+        (it) =>
+          String(it.productName || '').toLocaleLowerCase('tr-TR').includes(q) ||
+          String(it.code || '').toLocaleLowerCase('tr-TR').includes(q)
+      );
+      return (
+        String(d.id || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        String(d.customerName || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        String(d.customerTaxNumber || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        String(d.warehouseReceiptWarehouse || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        inItems
+      );
+    });
+  }, [inboxDespatches, malKabulFilter, malKabulSearch]);
+
+  const handleSyncInboxDespatches = async () => {
+    const settings = store.settings;
+    const hasCreds = Boolean(
+      settings?.efatura_apikey || (settings?.efatura_username && settings?.efatura_password)
+    );
+    if (!hasCreds) {
+      toast.error('Önce Ayarlar > E-Fatura / Entegratör bilgilerini kaydedin.');
+      return;
+    }
+    setIsSyncingInboxDespatches(true);
+    try {
+      const endDate = new Date().toISOString().slice(0, 10);
+      const startDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const res = await fetch('/api/kolayentegrasyon/despatch/inbox', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tenant-id': localStorage.getItem('esila_tenant_id') || '1111111111',
+          'x-user-id': localStorage.getItem('esila_user_id') || '',
+        },
+        body: JSON.stringify({
+          username: settings?.efatura_username || '',
+          password: settings?.efatura_password || '',
+          apiKey: settings?.efatura_apikey || '',
+          startDate,
+          endDate,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || 'Gelen e-irsaliyeler çekilemedi.');
+        return;
+      }
+      const docs = Array.isArray(data.documents) ? data.documents : [];
+      let added = 0;
+      let updated = 0;
+      const incoming: EDespatch[] = docs.map((doc: any) => {
+        const parsedLines = parseDespatchLinesFromXml(doc.xmlContent);
+        const totalQty = parsedLines.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+        return {
+          id: doc.documentID || doc.documentUUID || `IRS-${Date.now()}`,
+          uuid: doc.documentUUID || '',
+          direction: 'inbox',
+          profileId: doc.profile || 'TEMELIRSALIYE',
+          despatchType: doc.despatchType === 'MATBUDAN' ? 'MATBUDAN' : 'SEVK',
+          customerName: doc.sourceTitle || doc.sourceId || 'Gönderici Firma',
+          customerTaxNumber: doc.sourceId || '',
+          sourceUrn: doc.sourceUrn || '',
+          destinationUrn: doc.destinationUrn || '',
+          date: doc.issueDate || endDate,
+          items: parsedLines,
+          totalQuantity: totalQty,
+          totalAmount: Number(doc.amount) || 0,
+          currency: doc.currency || 'TRY',
+          status: doc.status || 'Alındı',
+          gibStatusCode: doc.stateCode || '',
+          gibStatusDescription: doc.stateExplanation || '',
+          envelopeUuid: doc.envelopeUUID || '',
+          responseCode: doc.responseCode || '',
+          xmlContent: doc.xmlContent || '',
+          updatedAt: new Date().toISOString(),
+        };
+      });
+
+      if (incoming.length > 0) {
+        store.setEDespatches((prev: EDespatch[]) => {
+          const next = [...(prev || [])];
+          for (const item of incoming) {
+            const idx = next.findIndex(
+              (x) =>
+                (item.uuid && x.uuid && x.uuid === item.uuid) ||
+                (item.id && x.id === item.id && x.direction === 'inbox')
+            );
+            if (idx >= 0) {
+              updated++;
+              next[idx] = {
+                ...next[idx],
+                ...item,
+                items: item.items.length > 0 ? item.items : next[idx].items,
+                xmlContent: item.xmlContent || next[idx].xmlContent,
+                warehouseReceiptStatus: next[idx].warehouseReceiptStatus,
+                warehouseReceiptWarehouse: next[idx].warehouseReceiptWarehouse,
+                warehouseReceiptDate: next[idx].warehouseReceiptDate,
+                warehouseReceiptBy: next[idx].warehouseReceiptBy,
+                warehouseReceiptNote: next[idx].warehouseReceiptNote,
+                warehouseReceiptLines: next[idx].warehouseReceiptLines,
+              };
+            } else {
+              added++;
+              next.unshift({ ...item, createdAt: new Date().toISOString() });
+            }
+          }
+          return next;
+        });
+      }
+      toast.success(`Gelen e-irsaliyeler güncellendi (${added} yeni, ${updated} güncellenen).`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Portal bağlantısı başarısız oldu.');
+    } finally {
+      setIsSyncingInboxDespatches(false);
+    }
+  };
 
   const openWarehouseManualDespatch = () => {
     const label = activeWarehouse === 'ALL' ? 'Tüm Depolar' : (activeWarehouse || 'Depo');
@@ -1062,12 +1218,24 @@ export const Depo: React.FC = () => {
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <h2 className="text-2xl font-bold text-gray-800">Depo Yönetimi</h2>
         
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
             <button 
               onClick={() => setActiveTab('depolar')}
               className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === 'depolar' ? 'bg-emerald-100 text-emerald-700' : 'bg-white border text-gray-600 hover:bg-gray-50'}`}
             >
               Depolar
+            </button>
+            <button 
+              onClick={() => setActiveTab('mal_kabul')}
+              className={`px-4 py-2 rounded-lg font-medium transition-colors inline-flex items-center gap-2 ${activeTab === 'mal_kabul' ? 'bg-emerald-100 text-emerald-700' : 'bg-white border text-gray-600 hover:bg-gray-50'}`}
+            >
+              <ClipboardCheck size={16} />
+              <span>Mal Kabul</span>
+              {pendingInboxCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-amber-500 text-white leading-none">
+                  {pendingInboxCount}
+                </span>
+              )}
             </button>
             <button 
               onClick={() => setActiveTab('transferler')}
@@ -1521,6 +1689,234 @@ export const Depo: React.FC = () => {
         </div>
       </div>
       </>
+      ) : activeTab === 'mal_kabul' ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                <span>Toplam Gelen İrsaliye</span>
+                <Truck size={16} className="text-slate-500" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{inboxDespatches.length}</div>
+              <div className="text-xs text-slate-500 mt-1">Son çekilen tüm gelen e-irsaliyeler</div>
+            </div>
+            <div className="bg-white rounded-xl border border-amber-200 p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-semibold text-amber-700 uppercase tracking-wider">
+                <span>Mal Kabul Bekleyen</span>
+                <Clock size={16} className="text-amber-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-amber-700 tabular-nums">{pendingInboxCount}</div>
+              <div className="text-xs text-amber-600 mt-1">Depo sayımı ve onayı bekleyenler</div>
+            </div>
+            <div className="bg-white rounded-xl border border-emerald-200 p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-semibold text-emerald-700 uppercase tracking-wider">
+                <span>Depo Onaylı / Kısmi</span>
+                <CheckCircle2 size={16} className="text-emerald-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-emerald-700 tabular-nums">{approvedInboxCount}</div>
+              <div className="text-xs text-emerald-600 mt-1">Stok girişi tamamlanan irsaliyeler</div>
+            </div>
+            <div className="bg-white rounded-xl border border-rose-200 p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-semibold text-rose-700 uppercase tracking-wider">
+                <span>Depo Reddedilen</span>
+                <XCircle size={16} className="text-rose-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-rose-700 tabular-nums">{rejectedInboxCount}</div>
+              <div className="text-xs text-rose-600 mt-1">Mal kabulü reddedilen irsaliyeler</div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+            <div className="p-4 border-b border-gray-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
+                  <ClipboardCheck size={20} className="text-emerald-600" />
+                  Gelen E-İrsaliye Depo Mal Kabul
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Tedarikçilerden gelen e-irsaliyeleri fiziksel olarak kontrol edin, hedef depoya stok girişi yapın ve opsiyonel olarak GİB irsaliye yanıtı gönderin.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncInboxDespatches}
+                disabled={isSyncingInboxDespatches}
+                className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-50 self-start lg:self-auto"
+              >
+                <RefreshCw size={14} className={isSyncingInboxDespatches ? 'animate-spin' : ''} />
+                <span>{isSyncingInboxDespatches ? 'Portaldan Çekiliyor...' : 'Gelen İrsaliyeleri Çek'}</span>
+              </button>
+            </div>
+
+            <div className="p-4 bg-gray-50/70 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  value={malKabulSearch}
+                  onChange={(e) => setMalKabulSearch(e.target.value)}
+                  placeholder="İrsaliye no, tedarikçi, VKN veya ürün ara..."
+                  className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'pending', label: `Bekleyenler (${pendingInboxCount})` },
+                  { key: 'approved', label: `Onaylananlar (${approvedInboxCount})` },
+                  { key: 'rejected', label: `Reddedilenler (${rejectedInboxCount})` },
+                  { key: 'all', label: `Tümü (${inboxDespatches.length})` },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setMalKabulFilter(opt.key as 'pending' | 'approved' | 'rejected' | 'all')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      malKabulFilter === opt.key
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
+                  <tr>
+                    <th className="py-3 px-4 text-left font-semibold">İrsaliye No / Tarih</th>
+                    <th className="py-3 px-4 text-left font-semibold">Gönderici / Tedarikçi</th>
+                    <th className="py-3 px-4 text-right font-semibold">Kalem / Miktar</th>
+                    <th className="py-3 px-4 text-left font-semibold">GİB Durumu</th>
+                    <th className="py-3 px-4 text-left font-semibold">Depo Mal Kabul</th>
+                    <th className="py-3 px-4 text-right font-semibold">İşlem</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredInboxDespatches.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 px-4 text-center text-gray-500">
+                        <div className="flex flex-col items-center gap-2">
+                          <ClipboardCheck size={32} className="text-gray-300" />
+                          <div className="font-medium text-gray-700">
+                            {inboxDespatches.length === 0
+                              ? 'Henüz gelen e-irsaliye bulunmuyor.'
+                              : 'Seçili filtreye uygun gelen e-irsaliye bulunamadı.'}
+                          </div>
+                          {inboxDespatches.length === 0 && (
+                            <div className="text-xs text-gray-500">
+                              Yukarıdaki "Gelen İrsaliyeleri Çek" butonuyla entegratör portalından gelen irsaliyeleri getirebilirsiniz.
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredInboxDespatches.map((d) => {
+                      const receiptStatus = d.warehouseReceiptStatus || 'Bekliyor';
+                      const isPending = receiptStatus === 'Bekliyor';
+                      const itemCount = (d.items || []).length;
+                      const totalQty =
+                        Number(d.totalQuantity) ||
+                        (d.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+                      const formattedDate = d.date
+                        ? (() => {
+                            const dt = new Date(d.date);
+                            return isNaN(dt.getTime()) ? String(d.date).slice(0, 10) : dt.toLocaleDateString('tr-TR');
+                          })()
+                        : '-';
+                      return (
+                        <tr key={d.uuid || d.id} className="hover:bg-gray-50/80 transition-colors">
+                          <td className="py-3 px-4">
+                            <div className="font-mono font-semibold text-gray-900 text-xs">{d.id}</div>
+                            <div className="text-xs text-gray-500 mt-0.5">{formattedDate}</div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-gray-800">{d.customerName || 'Gönderici Firma'}</div>
+                            {d.customerTaxNumber && (
+                              <div className="text-xs text-gray-500 font-mono">VKN/TCKN: {d.customerTaxNumber}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums text-xs">
+                            <div className="font-semibold text-gray-800">
+                              {itemCount > 0 ? `${itemCount} kalem` : 'XML bekleniyor'}
+                            </div>
+                            {totalQty > 0 && <div className="text-gray-500">Top. {totalQty}</div>}
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-700">
+                              {d.responseCode || d.status || 'Alındı'}
+                            </span>
+                            {d.gibStatusDescription && (
+                              <div className="text-[11px] text-gray-500 mt-0.5 max-w-[180px] truncate" title={d.gibStatusDescription}>
+                                {d.gibStatusDescription}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            {receiptStatus === 'Onaylandı' ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold bg-emerald-100 text-emerald-700">
+                                  <CheckCircle2 size={12} /> Depo Onaylı
+                                </span>
+                                <div className="text-[11px] text-gray-500">
+                                  {d.warehouseReceiptWarehouse || '-'}
+                                  {d.warehouseReceiptBy ? ` · ${d.warehouseReceiptBy}` : ''}
+                                </div>
+                              </div>
+                            ) : receiptStatus === 'Kısmi Onay' ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold bg-sky-100 text-sky-700">
+                                  <CheckCircle2 size={12} /> Kısmi Onaylı
+                                </span>
+                                <div className="text-[11px] text-gray-500">
+                                  {d.warehouseReceiptWarehouse || '-'}
+                                  {d.warehouseReceiptBy ? ` · ${d.warehouseReceiptBy}` : ''}
+                                </div>
+                              </div>
+                            ) : receiptStatus === 'Reddedildi' ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold bg-rose-100 text-rose-700">
+                                  <XCircle size={12} /> Depo Reddetti
+                                </span>
+                                {d.warehouseReceiptNote && (
+                                  <div className="text-[11px] text-rose-600 max-w-[200px] truncate" title={d.warehouseReceiptNote}>
+                                    {d.warehouseReceiptNote}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800">
+                                <Clock size={12} /> Mal Kabul Bekliyor
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setReceiptModalDespatch(d)}
+                              disabled={isPending && !canEdit && !canCreate}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                                isPending
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                                  : 'bg-white border border-gray-300 hover:bg-gray-50 text-gray-700'
+                              }`}
+                            >
+                              <ClipboardCheck size={14} />
+                              <span>{isPending ? 'Mal Kabul Onayla' : 'Kabul Detayı'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       ) : activeTab === 'transferler' ? (
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
           <div className="p-4 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2536,6 +2932,16 @@ export const Depo: React.FC = () => {
           } else if (bulkDespatchState?.source === 'shipments') {
             setSelectedShipmentOrderIds([]);
           }
+        }}
+      />
+
+      <IncomingDespatchReceiptModal
+        isOpen={Boolean(receiptModalDespatch)}
+        despatch={receiptModalDespatch}
+        onClose={() => setReceiptModalDespatch(null)}
+        defaultWarehouse={activeWarehouse && activeWarehouse !== 'ALL' ? activeWarehouse : undefined}
+        onCompleted={() => {
+          loadData();
         }}
       />
     </div>

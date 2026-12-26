@@ -112,21 +112,30 @@ const extractUblPartyInfo = (partyWrapper: any, fallbackName: string) => {
     const person = getXmlNode(partyNode, 'Person');
     if (person) {
       const firstName = getXmlVal(getXmlNode(person, 'FirstName'));
+      const middleName = getXmlVal(getXmlNode(person, 'MiddleName'));
       const familyName = getXmlVal(getXmlNode(person, 'FamilyName'));
-      name = `${firstName} ${familyName}`.trim();
+      name = [firstName, middleName, familyName].filter(Boolean).join(' ').trim();
     }
   }
   if (!name) name = fallbackName;
 
   let taxNumber = '';
+  let mersisNo = '';
+  let ticaretSicilNo = '';
   const partyIdentifications = toArray(getXmlNode(partyNode, 'PartyIdentification'));
   for (const pid of partyIdentifications) {
     const idNode = getXmlNode(pid, 'ID');
     const scheme = String(idNode?.['@_schemeID'] || '').toUpperCase();
     const idVal = getXmlVal(idNode);
-    if (idVal && (scheme === 'VKN' || scheme === 'TCKN' || /^\d{10,11}$/.test(idVal))) {
+    if (!idVal) continue;
+    if (scheme === 'VKN' || scheme === 'TCKN') {
+      if (!taxNumber) taxNumber = idVal;
+    } else if (scheme === 'MERSISNO') {
+      mersisNo = idVal;
+    } else if (scheme === 'TICARETSICILNO') {
+      ticaretSicilNo = idVal;
+    } else if (!taxNumber && /^\d{10,11}$/.test(idVal)) {
       taxNumber = idVal;
-      break;
     }
   }
   if (!taxNumber) {
@@ -153,18 +162,45 @@ const extractUblPartyInfo = (partyWrapper: any, fallbackName: string) => {
   const postalAddress = getXmlNode(partyNode, 'PostalAddress');
   const city = getXmlVal(getXmlNode(postalAddress, 'CityName'));
   const district = getXmlVal(getXmlNode(postalAddress, 'CitySubdivisionName'));
+  const postalZone = getXmlVal(getXmlNode(postalAddress, 'PostalZone'));
+  const region = getXmlVal(getXmlNode(postalAddress, 'Region'));
   const streetParts = [
     getXmlVal(getXmlNode(postalAddress, 'StreetName')),
+    getXmlVal(getXmlNode(postalAddress, 'AdditionalStreetName')),
+    getXmlVal(getXmlNode(postalAddress, 'BlockName')),
     getXmlVal(getXmlNode(postalAddress, 'BuildingName')),
     getXmlVal(getXmlNode(postalAddress, 'BuildingNumber')),
     getXmlVal(getXmlNode(postalAddress, 'Room')),
   ].filter(Boolean);
-  const address = streetParts.join(' ').trim();
+  const addressLines = toArray(getXmlNode(postalAddress, 'AddressLine'))
+    .map((al: any) => getXmlVal(getXmlNode(al, 'Line') || al))
+    .filter(Boolean);
+  const address =
+    streetParts.join(' ').trim() ||
+    addressLines.join(' ').trim() ||
+    [district, region, city].filter(Boolean).join(' / ').trim();
+
   const contactNode = getXmlNode(partyNode, 'Contact');
   const phone = getXmlVal(getXmlNode(contactNode, 'Telephone'));
+  const fax = getXmlVal(getXmlNode(contactNode, 'Telefax'));
   const email = getXmlVal(getXmlNode(contactNode, 'ElectronicMail'));
+  const website = getXmlVal(getXmlNode(partyNode, 'WebsiteURI'));
 
-  return { name, taxNumber, taxOffice, city, district, address, phone, email };
+  return {
+    name,
+    taxNumber,
+    taxOffice,
+    city,
+    district,
+    postalZone,
+    address,
+    phone,
+    fax,
+    email,
+    website,
+    mersisNo,
+    ticaretSicilNo,
+  };
 };
 
 const parseUblXmlToInvoice = (
@@ -366,6 +402,24 @@ const parseUblXmlToInvoice = (
       if (taxRate > 0) break;
     }
 
+    let discountAmount = 0;
+    let discountRate = 0;
+    const allowances = toArray(getXmlNode(line, 'AllowanceCharge'));
+    for (const ac of allowances) {
+      const chargeInd = getXmlVal(getXmlNode(ac, 'ChargeIndicator')).toLowerCase();
+      if (chargeInd === 'false' || chargeInd === '0') {
+        const amt = parseXmlNumber(getXmlNode(ac, 'Amount'), 0);
+        if (amt > 0) discountAmount += amt;
+        const mult = parseXmlNumber(getXmlNode(ac, 'MultiplierFactorNumeric'), 0);
+        if (mult > 0) {
+          discountRate = mult <= 1 ? Number((mult * 100).toFixed(4)) : Number(mult.toFixed(4));
+        }
+      }
+    }
+    if (!discountRate && discountAmount > 0 && netPrice > 0 && qty > 0) {
+      discountRate = Number(((discountAmount / (netPrice * qty)) * 100).toFixed(4));
+    }
+
     const matchedProduct = (existingProducts || []).find((p: any) =>
       (sellersId && (String(p.code || '') === sellersId || String(p.barcode || '') === sellersId)) ||
       (buyersId && (String(p.code || '') === buyersId || String(p.barcode || '') === buyersId)) ||
@@ -380,12 +434,15 @@ const parseUblXmlToInvoice = (
       code: itemCode,
       barcode: itemBarcode,
       productName: name,
+      name,
       quantity: qty,
       unit,
       unitPrice: Number(netPrice.toFixed(4)),
       netPrice: Number(netPrice.toFixed(4)),
       price: Number.isFinite(taxInclusivePrice) ? taxInclusivePrice : 0,
       taxRate,
+      discountRate: Number(discountRate.toFixed(2)),
+      discountAmount: Number(discountAmount.toFixed(2)),
     };
   });
 
@@ -405,15 +462,22 @@ const parseUblXmlToInvoice = (
     customerAddress: direction === 'outgoing' ? counterparty.address : undefined,
     customerCity: direction === 'outgoing' ? counterparty.city : undefined,
     customerDistrict: direction === 'outgoing' ? counterparty.district : undefined,
+    customerPostalZone: direction === 'outgoing' ? counterparty.postalZone : undefined,
     customerPhone: direction === 'outgoing' ? counterparty.phone : undefined,
     customerEmail: direction === 'outgoing' ? counterparty.email : undefined,
+    supplierName: supplierInfo.name,
     supplierTaxNumber: supplierInfo.taxNumber,
     supplierTaxOffice: supplierInfo.taxOffice,
     supplierAddress: supplierInfo.address,
     supplierCity: supplierInfo.city,
     supplierDistrict: supplierInfo.district,
+    supplierPostalZone: supplierInfo.postalZone,
     supplierPhone: supplierInfo.phone,
     supplierEmail: supplierInfo.email,
+    supplierFax: supplierInfo.fax,
+    supplierWebsite: supplierInfo.website,
+    supplierMersisNo: supplierInfo.mersisNo,
+    supplierTicaretSicilNo: supplierInfo.ticaretSicilNo,
     amount: finalAmount,
     type: resolvedChannelType,
     scenario: resolvedScenario,
@@ -455,6 +519,7 @@ export const EFatura: React.FC = () => {
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [previewInvoice, setPreviewInvoice] = useState<any>(null);
+  const [isLoadingPreviewLines, setIsLoadingPreviewLines] = useState(false);
   const [editInvoice, setEditInvoice] = useState<any>(null);
   const [printType, setPrintType] = useState<'A4' | '80mm' | 'XML'>('A4');
 
@@ -1292,33 +1357,121 @@ export const EFatura: React.FC = () => {
         return;
       }
 
-      const existingIds = new Set(invoices.map((i: any) => String(i.id)));
-      const existingUuids = new Set(invoices.map((i: any) => String(i.uuid || "")).filter(Boolean));
+      const existingById = new Map<string, any>();
+      const existingByUuid = new Map<string, any>();
+      for (const inv of invoices) {
+        if (inv.id) existingById.set(String(inv.id), inv);
+        if ((inv as any).uuid) existingByUuid.set(String((inv as any).uuid), inv);
+      }
 
       const newlyParsed: any[] = [];
+      const enrichedExisting: any[] = [];
       let skippedCount = 0;
 
       for (const doc of docs) {
         const docId = String(doc.documentID || "");
         const docUuid = String(doc.documentUUID || "");
-        if ((docId && existingIds.has(docId)) || (docUuid && existingUuids.has(docUuid))) {
-          skippedCount++;
-          continue;
-        }
+        const existingInv = (docId && existingById.get(docId)) || (docUuid && existingByUuid.get(docUuid));
 
         let parsed: any = null;
-        if (doc.xmlContent && doc.xmlContent.includes("<Invoice")) {
+        if (doc.xmlContent && String(doc.xmlContent).includes("Invoice")) {
           try {
-            parsed = parseUblXmlToInvoice(doc.xmlContent, store.products || []);
+            parsed = parseUblXmlToInvoice(doc.xmlContent, store.products || [], 'incoming');
           } catch (e) {
             console.error("KolayEntegrasyon gelen XML parse hatası:", e);
           }
+        }
+
+        const resolvedSupplierName =
+          (parsed?.supplierName && parsed.supplierName !== "Bilinmeyen Satıcı" ? parsed.supplierName : "") ||
+          doc.supplierName ||
+          doc.sourceTitle ||
+          parsed?.customerName ||
+          "Bilinmeyen Satıcı";
+        const resolvedSupplierTaxNumber = parsed?.supplierTaxNumber || doc.supplierTaxNumber || doc.sourceId || "";
+        const resolvedSupplierTaxOffice = parsed?.supplierTaxOffice || doc.supplierTaxOffice || "";
+        const resolvedSupplierAddress = parsed?.supplierAddress || doc.supplierAddress || "";
+        const resolvedSupplierCity = parsed?.supplierCity || doc.supplierCity || "";
+        const resolvedSupplierDistrict = parsed?.supplierDistrict || doc.supplierDistrict || "";
+        const resolvedSupplierPostalZone = parsed?.supplierPostalZone || doc.supplierPostalZone || "";
+        const resolvedSupplierPhone = parsed?.supplierPhone || doc.supplierPhone || "";
+        const resolvedSupplierEmail = parsed?.supplierEmail || doc.supplierEmail || "";
+        const resolvedSupplierFax = parsed?.supplierFax || doc.supplierFax || "";
+        const resolvedSupplierWebsite = parsed?.supplierWebsite || doc.supplierWebsite || "";
+        const resolvedSupplierMersisNo = parsed?.supplierMersisNo || doc.supplierMersisNo || "";
+        const resolvedSupplierTicaretSicilNo = parsed?.supplierTicaretSicilNo || doc.supplierTicaretSicilNo || "";
+        const resolvedItems =
+          Array.isArray(parsed?.items) && parsed.items.length > 0
+            ? parsed.items
+            : Array.isArray(doc.items) && doc.items.length > 0
+              ? doc.items
+              : [];
+
+        if (existingInv) {
+          const needsEnrich =
+            (!existingInv.supplierTaxNumber && resolvedSupplierTaxNumber) ||
+            (!existingInv.supplierTaxOffice && resolvedSupplierTaxOffice) ||
+            (!existingInv.supplierAddress && resolvedSupplierAddress) ||
+            (!existingInv.supplierCity && resolvedSupplierCity) ||
+            (!existingInv.supplierDistrict && resolvedSupplierDistrict) ||
+            (!existingInv.supplierPhone && resolvedSupplierPhone) ||
+            (!existingInv.supplierEmail && resolvedSupplierEmail) ||
+            (!existingInv.xmlContent && doc.xmlContent) ||
+            ((!Array.isArray(existingInv.items) || existingInv.items.length === 0) && resolvedItems.length > 0);
+          if (needsEnrich) {
+            const updatedExisting = {
+              ...existingInv,
+              customerName:
+                existingInv.customerName && existingInv.customerName !== "Bilinmeyen Satıcı"
+                  ? existingInv.customerName
+                  : resolvedSupplierName,
+              supplierName: existingInv.supplierName || resolvedSupplierName,
+              supplierTaxNumber: existingInv.supplierTaxNumber || resolvedSupplierTaxNumber,
+              supplierTaxOffice: existingInv.supplierTaxOffice || resolvedSupplierTaxOffice,
+              supplierAddress: existingInv.supplierAddress || resolvedSupplierAddress,
+              supplierCity: existingInv.supplierCity || resolvedSupplierCity,
+              supplierDistrict: existingInv.supplierDistrict || resolvedSupplierDistrict,
+              supplierPostalZone: existingInv.supplierPostalZone || resolvedSupplierPostalZone,
+              supplierPhone: existingInv.supplierPhone || resolvedSupplierPhone,
+              supplierEmail: existingInv.supplierEmail || resolvedSupplierEmail,
+              supplierFax: existingInv.supplierFax || resolvedSupplierFax,
+              supplierWebsite: existingInv.supplierWebsite || resolvedSupplierWebsite,
+              supplierMersisNo: existingInv.supplierMersisNo || resolvedSupplierMersisNo,
+              supplierTicaretSicilNo: existingInv.supplierTicaretSicilNo || resolvedSupplierTicaretSicilNo,
+              sourceUrn: existingInv.sourceUrn || doc.sourceUrn || "",
+              xmlContent: existingInv.xmlContent || doc.xmlContent || "",
+              items:
+                Array.isArray(existingInv.items) && existingInv.items.length > 0
+                  ? existingInv.items
+                  : resolvedItems,
+            };
+            enrichedExisting.push(updatedExisting);
+          } else {
+            skippedCount++;
+          }
+          continue;
         }
 
         if (parsed) {
           parsed.id = docId || parsed.id;
           parsed.uuid = docUuid || parsed.uuid;
           parsed.envelopeUUID = doc.envelopeUUID || "";
+          parsed.sourceUrn = doc.sourceUrn || "";
+          parsed.customerName = resolvedSupplierName;
+          parsed.supplierName = resolvedSupplierName;
+          parsed.supplierTaxNumber = resolvedSupplierTaxNumber;
+          parsed.supplierTaxOffice = resolvedSupplierTaxOffice;
+          parsed.supplierAddress = resolvedSupplierAddress;
+          parsed.supplierCity = resolvedSupplierCity;
+          parsed.supplierDistrict = resolvedSupplierDistrict;
+          parsed.supplierPostalZone = resolvedSupplierPostalZone;
+          parsed.supplierPhone = resolvedSupplierPhone;
+          parsed.supplierEmail = resolvedSupplierEmail;
+          parsed.supplierFax = resolvedSupplierFax;
+          parsed.supplierWebsite = resolvedSupplierWebsite;
+          parsed.supplierMersisNo = resolvedSupplierMersisNo;
+          parsed.supplierTicaretSicilNo = resolvedSupplierTicaretSicilNo;
+          if (resolvedItems.length > 0) parsed.items = resolvedItems;
           parsed.gibStatusCode = doc.stateCode || "";
           parsed.gibStatusExplanation = doc.stateExplanation || "";
           parsed.responseCode = doc.responseCode || "";
@@ -1329,33 +1482,65 @@ export const EFatura: React.FC = () => {
             id: docId || `GELEN-${Date.now()}`,
             uuid: docUuid,
             envelopeUUID: doc.envelopeUUID || "",
-            customerName: doc.sourceTitle || "Bilinmeyen Satıcı",
-            supplierTaxNumber: doc.sourceId || "",
+            sourceUrn: doc.sourceUrn || "",
+            customerName: resolvedSupplierName,
+            supplierName: resolvedSupplierName,
+            supplierTaxNumber: resolvedSupplierTaxNumber,
+            supplierTaxOffice: resolvedSupplierTaxOffice,
+            supplierAddress: resolvedSupplierAddress,
+            supplierCity: resolvedSupplierCity,
+            supplierDistrict: resolvedSupplierDistrict,
+            supplierPostalZone: resolvedSupplierPostalZone,
+            supplierPhone: resolvedSupplierPhone,
+            supplierEmail: resolvedSupplierEmail,
+            supplierFax: resolvedSupplierFax,
+            supplierWebsite: resolvedSupplierWebsite,
+            supplierMersisNo: resolvedSupplierMersisNo,
+            supplierTicaretSicilNo: resolvedSupplierTicaretSicilNo,
             amount: Number(doc.amount) || 0,
             subTotal: Number(doc.subTotal) || 0,
             taxTotal: Number(doc.taxTotal) || 0,
             total: Number(doc.amount) || 0,
             currency: doc.currency || "TRY",
+            exchangeRate: Number(doc.exchangeRate) || 1,
             type: "Gelen Fatura",
             scenario: doc.profile || "TEMELFATURA",
             invoiceType: doc.invoiceType || "SATIS",
             date: doc.issueDate || new Date().toISOString().slice(0, 10),
+            note: doc.notes || "",
+            notes: doc.notes || "",
             status: doc.status || "Onaylandı",
             gibStatusCode: doc.stateCode || "",
             gibStatusExplanation: doc.stateExplanation || "",
             responseCode: doc.responseCode || "",
             isProcessed: false,
             xmlContent: doc.xmlContent || "",
-            items: [],
+            items: resolvedItems,
           });
+        }
+      }
+
+      if (enrichedExisting.length > 0) {
+        const enrichedMap = new Map(enrichedExisting.map((x) => [String(x.id), x]));
+        store.hydrateEInvoices(
+          (store.eInvoices || []).map((x: any) => enrichedMap.get(String(x.id)) || x)
+        );
+        for (const item of enrichedExisting) {
+          void persistInvoiceRecord(item);
         }
       }
 
       if (newlyParsed.length > 0) {
         setPendingIncomingInvoices(newlyParsed);
-        toast.success(`${newlyParsed.length} yeni gelen fatura çekildi.${skippedCount > 0 ? ` (${skippedCount} mevcut fatura atlandı)` : ""}`);
+        toast.success(
+          `${newlyParsed.length} yeni gelen fatura çekildi.${
+            enrichedExisting.length > 0 ? ` (${enrichedExisting.length} mevcut faturanın cari bilgileri tamamlandı)` : ""
+          }${skippedCount > 0 ? ` (${skippedCount} mevcut fatura atlandı)` : ""}`
+        );
+      } else if (enrichedExisting.length > 0) {
+        toast.success(`${enrichedExisting.length} mevcut gelen faturanın ünvan, VKN/TC, e-posta ve adres bilgileri güncellendi.`);
       } else {
-        toast.success(`Tüm faturalar (${skippedCount} adet) sistemde zaten kayıtlı.`);
+        toast.success(`Tüm faturalar (${skippedCount} adet) sistemde zaten güncel.`);
       }
     } catch (err: any) {
       toast.error("Gelen fatura senkronizasyon hatası: " + (err?.message || ""));
@@ -1404,8 +1589,30 @@ export const EFatura: React.FC = () => {
 
         const invoiceTypeLabel = doc.channel === "E-Arşiv" ? "E-Arşiv Fatura" : "E-Fatura";
 
+        let parsed: any = null;
+        if (doc.xmlContent && doc.xmlContent.includes("Invoice")) {
+          try {
+            parsed = parseUblXmlToInvoice(doc.xmlContent, store.products || [], 'outgoing');
+          } catch (e) {
+            console.error("KolayEntegrasyon giden XML parse hatası:", e);
+          }
+        }
+
+        const resolvedItems =
+          Array.isArray(parsed?.items) && parsed.items.length > 0
+            ? parsed.items
+            : Array.isArray(doc.items) && doc.items.length > 0
+              ? doc.items
+              : [];
+
+        const resolvedScenario =
+          parsed?.scenario ||
+          doc.profile ||
+          (doc.channel === "E-Arşiv" ? "EARSIVFATURA" : "TICARIFATURA");
+
         if (existingIdx >= 0) {
           const prev: any = mergedList[existingIdx];
+          const prevHasItems = Array.isArray(prev.items) && prev.items.length > 0;
           const updated = {
             ...prev,
             uuid: docUuid || prev.uuid,
@@ -1415,31 +1622,68 @@ export const EFatura: React.FC = () => {
             envelopeUUID: doc.envelopeUUID || prev.envelopeUUID,
             responseCode: doc.responseCode || prev.responseCode,
             destinationUrn: doc.destinationUrn || prev.destinationUrn,
+            scenario: prev.scenario || resolvedScenario,
+            invoiceType: prev.invoiceType || parsed?.invoiceType || doc.invoiceType || "SATIS",
+            subTotal: Number(prev.subTotal) > 0 ? prev.subTotal : (Number(parsed?.subTotal) || Number(doc.subTotal) || 0),
+            taxTotal: Number(prev.taxTotal) > 0 ? prev.taxTotal : (Number(parsed?.taxTotal) || Number(doc.taxTotal) || 0),
+            currency: prev.currency || parsed?.currency || doc.currency || "TRY",
+            exchangeRate: Number(prev.exchangeRate) > 0 ? prev.exchangeRate : (Number(parsed?.exchangeRate) || Number(doc.exchangeRate) || 1),
+            xmlContent: prev.xmlContent || doc.xmlContent || "",
+            items: prevHasItems ? prev.items : resolvedItems,
+            note: prev.note || parsed?.note || doc.notes || "",
+            notes: prev.notes || parsed?.note || doc.notes || "",
+            customerTaxNumber: prev.customerTaxNumber || parsed?.customerTaxNumber || doc.destinationId || "",
+            customerTaxOffice: prev.customerTaxOffice || parsed?.customerTaxOffice || doc.customerTaxOffice || "",
+            customerAddress: prev.customerAddress || parsed?.customerAddress || doc.customerAddress || "",
+            customerCity: prev.customerCity || parsed?.customerCity || doc.customerCity || "",
+            customerDistrict: prev.customerDistrict || parsed?.customerDistrict || doc.customerDistrict || "",
+            customerPhone: prev.customerPhone || parsed?.customerPhone || doc.customerPhone || "",
+            customerEmail: prev.customerEmail || parsed?.customerEmail || doc.customerEmail || "",
+            exceptionCode: prev.exceptionCode || parsed?.exceptionCode || doc.exemptionCode || "",
+            exceptionReason: prev.exceptionReason || parsed?.exceptionReason || doc.exemptionReason || "",
           };
           mergedList[existingIdx] = updated;
           await persistInvoiceRecord(updated);
           updatedCount++;
         } else {
+          const resolvedAmount = Number(doc.amount) || Number(parsed?.amount) || 0;
           const created: any = {
             id: docId || docUuid || `GIDEN-${Date.now()}`,
             uuid: docUuid,
-            orderId: "",
-            customerName: doc.destinationTitle || doc.destinationId || "Müşteri",
-            amount: Number(doc.amount) || 0,
-            subTotal: Number(doc.subTotal) || 0,
-            taxTotal: Number(doc.taxTotal) || 0,
-            total: Number(doc.amount) || 0,
-            currency: doc.currency || "TRY",
+            orderId: parsed?.orderId || "",
+            customerName: doc.destinationTitle || parsed?.customerName || doc.destinationId || "Müşteri",
+            customerTaxNumber: parsed?.customerTaxNumber || doc.destinationId || "",
+            customerTaxOffice: parsed?.customerTaxOffice || doc.customerTaxOffice || "",
+            customerAddress: parsed?.customerAddress || doc.customerAddress || "",
+            customerCity: parsed?.customerCity || doc.customerCity || "",
+            customerDistrict: parsed?.customerDistrict || doc.customerDistrict || "",
+            customerPhone: parsed?.customerPhone || doc.customerPhone || "",
+            customerEmail: parsed?.customerEmail || doc.customerEmail || "",
+            amount: resolvedAmount,
+            subTotal: Number(parsed?.subTotal) || Number(doc.subTotal) || 0,
+            taxTotal: Number(parsed?.taxTotal) || Number(doc.taxTotal) || 0,
+            total: resolvedAmount,
+            currency: parsed?.currency || doc.currency || "TRY",
+            exchangeRate: Number(parsed?.exchangeRate) || Number(doc.exchangeRate) || 1,
             type: invoiceTypeLabel,
-            scenario: doc.profile || (doc.channel === "E-Arşiv" ? "EARSIVFATURA" : "TEMELFATURA"),
-            invoiceType: doc.invoiceType || "SATIS",
-            date: doc.issueDate || new Date().toISOString().slice(0, 10),
+            scenario: resolvedScenario,
+            invoiceType: parsed?.invoiceType || doc.invoiceType || "SATIS",
+            exceptionCode: parsed?.exceptionCode || doc.exemptionCode || "",
+            exceptionReason: parsed?.exceptionReason || doc.exemptionReason || "",
+            withholdingCode: parsed?.withholdingCode || "",
+            withholdingRate: parsed?.withholdingRate || "",
+            withholdingAmount: parsed?.withholdingAmount || 0,
+            date: doc.issueDate || parsed?.date || new Date().toISOString().slice(0, 10),
             status: doc.status || "Gönderildi",
             gibStatusCode: doc.stateCode || "",
             gibStatusExplanation: doc.stateExplanation || "",
             envelopeUUID: doc.envelopeUUID || "",
             destinationUrn: doc.destinationUrn || "",
             responseCode: doc.responseCode || "",
+            note: parsed?.note || doc.notes || "",
+            notes: parsed?.note || doc.notes || "",
+            xmlContent: doc.xmlContent || "",
+            items: resolvedItems,
           };
           mergedList.unshift(created);
           await persistInvoiceRecord(created);
@@ -1453,6 +1697,133 @@ export const EFatura: React.FC = () => {
       toast.error("Giden fatura senkronizasyon hatası: " + (err?.message || ""));
     } finally {
       setIsSyncingOutbox(false);
+    }
+  };
+
+  const openInvoicePreview = async (inv: any) => {
+    setPreviewInvoice(inv);
+    if (!inv) return;
+
+    const direction: 'incoming' | 'outgoing' = inv.type === 'Gelen Fatura' ? 'incoming' : 'outgoing';
+    const hasItems = Array.isArray(inv.items) && inv.items.length > 0;
+    const linkedOrder = inv.orderId
+      ? store.orders?.find((o) => String(o.id) === String(inv.orderId))
+      : undefined;
+    const hasOrderItems = Array.isArray(linkedOrder?.items) && linkedOrder.items.length > 0;
+    const missingIncomingSupplierMeta =
+      direction === 'incoming' &&
+      (!inv.supplierTaxNumber || !inv.supplierTaxOffice || !inv.supplierAddress || !inv.supplierEmail || !inv.supplierPhone);
+
+    if ((hasItems || hasOrderItems) && !missingIncomingSupplierMeta) return;
+
+    const buildEnrichedFromParsed = (baseInv: any, parsed: any, remoteParsed: any, xmlText: string, hydratedItems: any[]) => ({
+      ...baseInv,
+      xmlContent: xmlText || baseInv.xmlContent || '',
+      items: hydratedItems.length > 0 ? hydratedItems : baseInv.items || [],
+      subTotal: Number(baseInv.subTotal) > 0 ? baseInv.subTotal : (parsed?.subTotal || remoteParsed?.subTotal || 0),
+      taxTotal: Number(baseInv.taxTotal) > 0 ? baseInv.taxTotal : (parsed?.taxTotal || remoteParsed?.taxTotal || 0),
+      scenario: baseInv.scenario || parsed?.scenario || remoteParsed?.profile || baseInv.scenario,
+      invoiceType: baseInv.invoiceType || parsed?.invoiceType || remoteParsed?.invoiceType || baseInv.invoiceType,
+      note: baseInv.note || parsed?.note || remoteParsed?.notes || '',
+      notes: baseInv.notes || parsed?.note || remoteParsed?.notes || '',
+      customerName:
+        baseInv.customerName && baseInv.customerName !== 'Bilinmeyen Satıcı' && baseInv.customerName !== 'Bilinmeyen Alıcı'
+          ? baseInv.customerName
+          : direction === 'incoming'
+            ? (parsed?.supplierName || remoteParsed?.supplierName || baseInv.customerName || '')
+            : (parsed?.customerName || remoteParsed?.customerName || baseInv.customerName || ''),
+      customerTaxNumber: baseInv.customerTaxNumber || parsed?.customerTaxNumber || remoteParsed?.customerTaxNumber || '',
+      customerTaxOffice: baseInv.customerTaxOffice || parsed?.customerTaxOffice || remoteParsed?.customerTaxOffice || '',
+      customerAddress: baseInv.customerAddress || parsed?.customerAddress || remoteParsed?.customerAddress || '',
+      customerCity: baseInv.customerCity || parsed?.customerCity || remoteParsed?.customerCity || '',
+      customerDistrict: baseInv.customerDistrict || parsed?.customerDistrict || remoteParsed?.customerDistrict || '',
+      customerPhone: baseInv.customerPhone || parsed?.customerPhone || remoteParsed?.customerPhone || '',
+      customerEmail: baseInv.customerEmail || parsed?.customerEmail || remoteParsed?.customerEmail || '',
+      supplierName: baseInv.supplierName || parsed?.supplierName || remoteParsed?.supplierName || (direction === 'incoming' ? baseInv.customerName : '') || '',
+      supplierTaxNumber: baseInv.supplierTaxNumber || parsed?.supplierTaxNumber || remoteParsed?.supplierTaxNumber || '',
+      supplierTaxOffice: baseInv.supplierTaxOffice || parsed?.supplierTaxOffice || remoteParsed?.supplierTaxOffice || '',
+      supplierAddress: baseInv.supplierAddress || parsed?.supplierAddress || remoteParsed?.supplierAddress || '',
+      supplierCity: baseInv.supplierCity || parsed?.supplierCity || remoteParsed?.supplierCity || '',
+      supplierDistrict: baseInv.supplierDistrict || parsed?.supplierDistrict || remoteParsed?.supplierDistrict || '',
+      supplierPostalZone: baseInv.supplierPostalZone || parsed?.supplierPostalZone || remoteParsed?.supplierPostalZone || '',
+      supplierPhone: baseInv.supplierPhone || parsed?.supplierPhone || remoteParsed?.supplierPhone || '',
+      supplierEmail: baseInv.supplierEmail || parsed?.supplierEmail || remoteParsed?.supplierEmail || '',
+      supplierFax: baseInv.supplierFax || parsed?.supplierFax || remoteParsed?.supplierFax || '',
+      supplierWebsite: baseInv.supplierWebsite || parsed?.supplierWebsite || remoteParsed?.supplierWebsite || '',
+      supplierMersisNo: baseInv.supplierMersisNo || parsed?.supplierMersisNo || remoteParsed?.supplierMersisNo || '',
+      supplierTicaretSicilNo: baseInv.supplierTicaretSicilNo || parsed?.supplierTicaretSicilNo || remoteParsed?.supplierTicaretSicilNo || '',
+    });
+
+    // 1. If XML is already saved on the invoice, parse its lines & supplier details right away
+    if (inv.xmlContent && String(inv.xmlContent).includes('Invoice')) {
+      try {
+        const parsed = parseUblXmlToInvoice(inv.xmlContent, store.products || [], direction);
+        if (parsed && ((parsed.items && parsed.items.length > 0) || parsed.supplierAddress || parsed.supplierEmail || parsed.supplierTaxNumber)) {
+          const enriched = buildEnrichedFromParsed(inv, parsed, null, inv.xmlContent, parsed.items || []);
+          setPreviewInvoice((curr: any) => (curr && String(curr.id) === String(inv.id) ? enriched : curr));
+          store.hydrateEInvoices((store.eInvoices || []).map((x: any) => (String(x.id) === String(inv.id) ? enriched : x)));
+          void persistInvoiceRecord(enriched);
+          return;
+        }
+      } catch {}
+    }
+
+    // 2. Otherwise, auto-fetch official UBL XML from KolayEntegrasyon for non-draft synced invoices
+    if (
+      inv.status === 'Taslak' ||
+      (!inv.uuid && !inv.id) ||
+      !store.settings.efatura_username ||
+      !store.settings.efatura_password
+    ) {
+      return;
+    }
+
+    setIsLoadingPreviewLines(true);
+    try {
+      const isIncoming = inv.type === 'Gelen Fatura';
+      const isEArchive =
+        !isIncoming &&
+        (String(inv.type || '').toLowerCase().includes('arşiv') ||
+          String(inv.type || '').toLowerCase().includes('arsiv') ||
+          inv.scenario === 'EARSIVFATURA');
+
+      const res = await apiFetch('/api/kolayentegrasyon/document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...getKolayCredsBody(),
+          channel: isEArchive ? 'E-Arşiv' : 'E-Fatura',
+          direction: isIncoming ? 'inbox' : 'outbox',
+          uuid: inv.uuid || undefined,
+          documentId: inv.id || undefined,
+          format: 'XML',
+        }),
+      });
+      const data = await res.json();
+      const xmlText = data?.content?.xmlText || '';
+      let parsed: any = null;
+      if (xmlText && xmlText.includes('Invoice')) {
+        try {
+          parsed = parseUblXmlToInvoice(xmlText, store.products || [], direction);
+        } catch {}
+      }
+      const hydratedItems =
+        Array.isArray(parsed?.items) && parsed.items.length > 0
+          ? parsed.items
+          : Array.isArray(data?.items) && data.items.length > 0
+            ? data.items
+            : [];
+
+      if (hydratedItems.length > 0 || xmlText || data?.parsed) {
+        const enriched = buildEnrichedFromParsed(inv, parsed, data?.parsed, xmlText, hydratedItems);
+        setPreviewInvoice((curr: any) => (curr && String(curr.id) === String(inv.id) ? enriched : curr));
+        store.hydrateEInvoices((store.eInvoices || []).map((x: any) => (String(x.id) === String(inv.id) ? enriched : x)));
+        void persistInvoiceRecord(enriched);
+      }
+    } catch {
+      // Non-blocking fallback
+    } finally {
+      setIsLoadingPreviewLines(false);
     }
   };
 
@@ -2059,11 +2430,38 @@ export const EFatura: React.FC = () => {
     setIsSendingId(invId);
     try {
       const order = store.orders?.find((o) => o.id === invToP.orderId);
+      const linkedTicket = !order
+        ? store.serviceTickets?.find((t) => String(t.id) === String(invToP.orderId))
+        : undefined;
+      const ticketFallbackItems = linkedTicket
+        ? [
+            ...(linkedTicket.materialsUsed || []).map((m) => ({
+              productId: m.productId,
+              productName: m.productName || `${linkedTicket.deviceType || "Teknik Servis"} Yedek Parça`,
+              quantity: Number(m.quantity) || 1,
+              unit: m.unit || "Adet",
+              netPrice: Number(m.unitPrice) || 0,
+              price: Math.round((Number(m.unitPrice) || 0) * (1 + (Number(linkedTicket.taxRate ?? 20) / 100)) * 100) / 100,
+              taxRate: Number(linkedTicket.taxRate ?? 20),
+            })),
+            ...(Number(linkedTicket.laborFee) > 0
+              ? [{
+                  productId: `LABOR-${linkedTicket.id}`,
+                  productName: linkedTicket.deviceType ? `${linkedTicket.deviceType} - Servis / İşçilik Hizmeti` : "Teknik Servis / İşçilik Hizmeti",
+                  quantity: 1,
+                  unit: "Hizmet",
+                  netPrice: Number(linkedTicket.laborFee),
+                  price: Math.round(Number(linkedTicket.laborFee) * (1 + (Number(linkedTicket.taxRate ?? 20) / 100)) * 100) / 100,
+                  taxRate: Number(linkedTicket.taxRate ?? 20),
+                }]
+              : []),
+          ]
+        : [];
       const customer = resolveInvoiceCustomerPayload(invToP, order);
       const invoiceItems =
         Array.isArray(invToP.items) && invToP.items.length > 0
           ? invToP.items
-          : order?.items || [];
+          : (order?.items && order.items.length > 0 ? order.items : ticketFallbackItems);
 
       const res = await apiFetch("/api/kolayentegrasyon/send", {
         method: "POST",
@@ -2088,7 +2486,11 @@ export const EFatura: React.FC = () => {
           id: officialId,
           uuid: data.documentUUID || invToP.uuid,
           type: resolvedType,
-          scenario: data.channel === "E-Arşiv" ? "EARSIVFATURA" : (invToP.scenario || "TEMELFATURA"),
+          scenario:
+            data.scenario ||
+            (data.channel === "E-Arşiv"
+              ? "EARSIVFATURA"
+              : (invToP.scenario && invToP.scenario !== "EARSIVFATURA" ? invToP.scenario : "TICARIFATURA")),
           invoiceType: data.invoiceType || invToP.invoiceType,
           exceptionCode:
             (data.invoiceType === "ISTISNA" && !invToP.exceptionCode)
@@ -2096,6 +2498,19 @@ export const EFatura: React.FC = () => {
               : invToP.exceptionCode,
           currency: data.currency || invToP.currency,
           exchangeRate: data.exchangeRate || invToP.exchangeRate,
+          ...(data.originalCurrency ? { originalCurrency: data.originalCurrency } : {}),
+          ...(data.originalTotal ? { originalTotal: data.originalTotal } : {}),
+          ...(data.exchangeRateDate ? { exchangeRateDate: data.exchangeRateDate } : {}),
+          ...(data.convertedToTry && data.total !== undefined
+            ? {
+                amount: data.total,
+                total: data.total,
+                ...(data.subTotal !== undefined ? { subTotal: data.subTotal } : {}),
+                ...(data.taxTotal !== undefined ? { taxTotal: data.taxTotal } : {}),
+                ...(Array.isArray(data.items) && data.items.length > 0 ? { items: data.items } : {}),
+              }
+            : {}),
+          ...(data.notes ? { note: data.notes, notes: data.notes } : {}),
           status: "Gönderildi" as const,
           xmlContent: data.xmlContent || invToP.xmlContent,
           destinationUrn: data.destinationUrn || invToP.destinationUrn || "",
@@ -2140,13 +2555,40 @@ export const EFatura: React.FC = () => {
 
       try {
         const order = store.orders?.find((o) => o.id === invToP.orderId);
+        const linkedTicket = !order
+          ? store.serviceTickets?.find((t) => String(t.id) === String(invToP.orderId))
+          : undefined;
+        const ticketFallbackItems = linkedTicket
+          ? [
+              ...(linkedTicket.materialsUsed || []).map((m) => ({
+                productId: m.productId,
+                productName: m.productName || `${linkedTicket.deviceType || "Teknik Servis"} Yedek Parça`,
+                quantity: Number(m.quantity) || 1,
+                unit: m.unit || "Adet",
+                netPrice: Number(m.unitPrice) || 0,
+                price: Math.round((Number(m.unitPrice) || 0) * (1 + (Number(linkedTicket.taxRate ?? 20) / 100)) * 100) / 100,
+                taxRate: Number(linkedTicket.taxRate ?? 20),
+              })),
+              ...(Number(linkedTicket.laborFee) > 0
+                ? [{
+                    productId: `LABOR-${linkedTicket.id}`,
+                    productName: linkedTicket.deviceType ? `${linkedTicket.deviceType} - Servis / İşçilik Hizmeti` : "Teknik Servis / İşçilik Hizmeti",
+                    quantity: 1,
+                    unit: "Hizmet",
+                    netPrice: Number(linkedTicket.laborFee),
+                    price: Math.round(Number(linkedTicket.laborFee) * (1 + (Number(linkedTicket.taxRate ?? 20) / 100)) * 100) / 100,
+                    taxRate: Number(linkedTicket.taxRate ?? 20),
+                  }]
+                : []),
+            ]
+          : [];
         const customer = store.customers?.find(
           (c) => c.name === invToP.customerName || c.companyName === invToP.customerName || c.id === order?.customerId,
         );
         const invoiceItems =
           Array.isArray(invToP.items) && invToP.items.length > 0
             ? invToP.items
-            : order?.items || [];
+            : (order?.items && order.items.length > 0 ? order.items : ticketFallbackItems);
 
         const res = await apiFetch("/api/kolayentegrasyon/send", {
           method: "POST",
@@ -2171,7 +2613,11 @@ export const EFatura: React.FC = () => {
             id: officialId,
             uuid: data.documentUUID || invToP.uuid,
             type: resolvedType,
-            scenario: data.channel === "E-Arşiv" ? "EARSIVFATURA" : (invToP.scenario || "TEMELFATURA"),
+            scenario:
+              data.scenario ||
+              (data.channel === "E-Arşiv"
+                ? "EARSIVFATURA"
+                : (invToP.scenario && invToP.scenario !== "EARSIVFATURA" ? invToP.scenario : "TICARIFATURA")),
             invoiceType: data.invoiceType || invToP.invoiceType,
             exceptionCode:
               (data.invoiceType === "ISTISNA" && !invToP.exceptionCode)
@@ -2179,6 +2625,19 @@ export const EFatura: React.FC = () => {
                 : invToP.exceptionCode,
             currency: data.currency || invToP.currency,
             exchangeRate: data.exchangeRate || invToP.exchangeRate,
+            ...(data.originalCurrency ? { originalCurrency: data.originalCurrency } : {}),
+            ...(data.originalTotal ? { originalTotal: data.originalTotal } : {}),
+            ...(data.exchangeRateDate ? { exchangeRateDate: data.exchangeRateDate } : {}),
+            ...(data.convertedToTry && data.total !== undefined
+              ? {
+                  amount: data.total,
+                  total: data.total,
+                  ...(data.subTotal !== undefined ? { subTotal: data.subTotal } : {}),
+                  ...(data.taxTotal !== undefined ? { taxTotal: data.taxTotal } : {}),
+                  ...(Array.isArray(data.items) && data.items.length > 0 ? { items: data.items } : {}),
+                }
+              : {}),
+            ...(data.notes ? { note: data.notes, notes: data.notes } : {}),
             status: "Gönderildi" as const,
             xmlContent: data.xmlContent || invToP.xmlContent,
             destinationUrn: data.destinationUrn || invToP.destinationUrn || "",
@@ -2367,8 +2826,18 @@ const handleBulkPrint = () => {
         } else if (typeof inv.items === 'string' && inv.items.trim()) {
           try { invItems = JSON.parse(inv.items); } catch { invItems = []; }
         }
-        if ((invItems.length === 0 || !inv.supplierTaxNumber) && inv.xmlContent) {
-          const reparsed = parseUblXmlToInvoice(inv.xmlContent, workingProducts);
+        if (
+          (invItems.length === 0 ||
+            !inv.supplierTaxNumber ||
+            !inv.supplierTaxOffice ||
+            !inv.supplierAddress ||
+            !inv.supplierCity ||
+            !inv.supplierDistrict ||
+            !inv.supplierPhone ||
+            !inv.supplierEmail) &&
+          inv.xmlContent
+        ) {
+          const reparsed = parseUblXmlToInvoice(inv.xmlContent, workingProducts, 'incoming');
           if (reparsed) {
             if (invItems.length === 0 && Array.isArray(reparsed.items)) {
               invItems = reparsed.items;
@@ -2376,13 +2845,23 @@ const handleBulkPrint = () => {
             inv = {
               ...reparsed,
               ...inv,
+              customerName:
+                inv.customerName && inv.customerName !== 'Bilinmeyen Satıcı'
+                  ? inv.customerName
+                  : reparsed.supplierName || reparsed.customerName,
+              supplierName: inv.supplierName || reparsed.supplierName || reparsed.customerName,
               supplierTaxNumber: inv.supplierTaxNumber || reparsed.supplierTaxNumber,
               supplierTaxOffice: inv.supplierTaxOffice || reparsed.supplierTaxOffice,
               supplierAddress: inv.supplierAddress || reparsed.supplierAddress,
               supplierCity: inv.supplierCity || reparsed.supplierCity,
               supplierDistrict: inv.supplierDistrict || reparsed.supplierDistrict,
+              supplierPostalZone: inv.supplierPostalZone || reparsed.supplierPostalZone,
               supplierPhone: inv.supplierPhone || reparsed.supplierPhone,
               supplierEmail: inv.supplierEmail || reparsed.supplierEmail,
+              supplierFax: inv.supplierFax || reparsed.supplierFax,
+              supplierWebsite: inv.supplierWebsite || reparsed.supplierWebsite,
+              supplierMersisNo: inv.supplierMersisNo || reparsed.supplierMersisNo,
+              supplierTicaretSicilNo: inv.supplierTicaretSicilNo || reparsed.supplierTicaretSicilNo,
               items: invItems,
             };
           }
@@ -3656,7 +4135,46 @@ const handleBulkPrint = () => {
                         </div>
                       </td>
                       <td className="p-4 text-sm text-gray-700">
-                        {inv.customerName}
+                        <div className="font-medium text-gray-900">{inv.customerName}</div>
+                        {inv.type === 'Gelen Fatura' ? (
+                          <div className="mt-0.5 space-y-0.5 text-[11px] text-gray-500">
+                            {((inv as any).supplierTaxNumber || (inv as any).supplierTaxOffice) && (
+                              <div>
+                                {(inv as any).supplierTaxNumber && (
+                                  <span className="font-mono text-gray-700">VKN/TC: {(inv as any).supplierTaxNumber}</span>
+                                )}
+                                {(inv as any).supplierTaxOffice && (
+                                  <span>{(inv as any).supplierTaxNumber ? ' · ' : ''}{(inv as any).supplierTaxOffice}</span>
+                                )}
+                              </div>
+                            )}
+                            {((inv as any).supplierEmail || (inv as any).supplierPhone) && (
+                              <div className="truncate max-w-[260px]" title={[ (inv as any).supplierEmail, (inv as any).supplierPhone ].filter(Boolean).join(' · ')}>
+                                {[(inv as any).supplierEmail, (inv as any).supplierPhone].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
+                            {((inv as any).supplierAddress || (inv as any).supplierDistrict || (inv as any).supplierCity) && (
+                              <div
+                                className="truncate max-w-[260px] text-gray-400"
+                                title={[
+                                  (inv as any).supplierAddress,
+                                  [(inv as any).supplierDistrict, (inv as any).supplierCity].filter(Boolean).join('/'),
+                                ].filter(Boolean).join(', ')}
+                              >
+                                {[
+                                  (inv as any).supplierAddress,
+                                  [(inv as any).supplierDistrict, (inv as any).supplierCity].filter(Boolean).join('/'),
+                                ].filter(Boolean).join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          (inv as any).customerTaxNumber && (
+                            <div className="text-[11px] font-mono text-gray-500 mt-0.5">
+                              VKN/TC: {(inv as any).customerTaxNumber}
+                            </div>
+                          )
+                        )}
                       </td>
                       <td className="p-4 text-sm">
                         <span className="font-medium text-gray-700">
@@ -3799,7 +4317,7 @@ const handleBulkPrint = () => {
                       <td className="p-4 text-center">
                         <div className="flex justify-center items-center gap-1.5 flex-wrap">
                           <button
-                            onClick={() => setPreviewInvoice(inv)}
+                            onClick={() => void openInvoicePreview(inv)}
                             className="px-2 py-1.5 bg-gray-50 text-gray-600 hover:bg-gray-100 rounded-lg text-sm font-medium transition-colors inline-flex items-center gap-1"
                             title="Önizleme"
                           >
@@ -4081,10 +4599,13 @@ const handleBulkPrint = () => {
                        id: `CUS-${Date.now()}`,
                        customerType: previewInvoice.supplierTaxNumber?.length === 11 ? 'Şahıs' as const : 'Tüzel' as const,
                        type: 'Satıcı' as const,
-                       name: previewInvoice.customerName,
-                       companyName: previewInvoice.customerName,
-                       email: '',
-                       phone: '',
+                       name: previewInvoice.supplierName || previewInvoice.customerName,
+                       companyName: previewInvoice.supplierName || previewInvoice.customerName,
+                       email: previewInvoice.supplierEmail || '',
+                       phone: previewInvoice.supplierPhone || '',
+                       address: previewInvoice.supplierAddress || '',
+                       city: previewInvoice.supplierCity || '',
+                       district: previewInvoice.supplierDistrict || '',
                        taxNumber: previewInvoice.supplierTaxNumber || '',
                        taxOffice: previewInvoice.supplierTaxOffice || '',
                        balance: 0,
@@ -4093,7 +4614,7 @@ const handleBulkPrint = () => {
                     if (store.setCustomers) {
                        store.setCustomers((prev: any) => [...(prev || []), newCustomer]);
                     }
-                    toast.success("Cari kart başarıyla oluşturuldu ve eşleştirildi.");
+                    toast.success("Cari kart tüm fatura bilgileriyle oluşturuldu ve eşleştirildi.");
                   }}
                   className="px-4 py-2 bg-orange-600 text-white hover:bg-orange-700 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shadow-sm"
                 >
@@ -4113,18 +4634,73 @@ const handleBulkPrint = () => {
                 <div className="print-target">
                   {(() => {
                     const resolvedTemplate = resolveInvoiceTemplate(store.settings);
-                    const rawItems =
+                    let rawItems: any[] =
                       (previewInvoice as any).items && (previewInvoice as any).items.length > 0
                         ? (previewInvoice as any).items
                         : invoiceOrder && invoiceOrder.items && invoiceOrder.items.length > 0
                         ? invoiceOrder.items
                         : [];
 
+                    if (rawItems.length === 0 && previewInvoice?.orderId) {
+                      const linkedTicket = store.serviceTickets?.find(
+                        (t) => String(t.id) === String(previewInvoice.orderId)
+                      );
+                      if (linkedTicket) {
+                        const tRate = Number(linkedTicket.taxRate ?? 20);
+                        rawItems = [
+                          ...(linkedTicket.materialsUsed || []).map((m) => ({
+                            productId: m.productId,
+                            productName: m.productName || `${linkedTicket.deviceType || 'Teknik Servis'} Yedek Parça`,
+                            quantity: Number(m.quantity) || 1,
+                            unit: m.unit || 'Adet',
+                            netPrice: Number(m.unitPrice) || 0,
+                            taxRate: tRate,
+                          })),
+                          ...(Number(linkedTicket.laborFee) > 0
+                            ? [{
+                                productId: `LABOR-${linkedTicket.id}`,
+                                productName: linkedTicket.deviceType
+                                  ? `${linkedTicket.deviceType} - Servis / İşçilik Hizmeti`
+                                  : 'Teknik Servis / İşçilik Hizmeti',
+                                quantity: 1,
+                                unit: 'Hizmet',
+                                netPrice: Number(linkedTicket.laborFee),
+                                taxRate: tRate,
+                              }]
+                            : []),
+                        ];
+                      }
+                    }
+
+                    if (rawItems.length === 0 && previewInvoice?.xmlContent && String(previewInvoice.xmlContent).includes('Invoice')) {
+                      try {
+                        const fallbackParsed = parseUblXmlToInvoice(
+                          previewInvoice.xmlContent,
+                          store.products || [],
+                          previewInvoice.type === 'Gelen Fatura' ? 'incoming' : 'outgoing'
+                        );
+                        if (fallbackParsed?.items && fallbackParsed.items.length > 0) {
+                          rawItems = fallbackParsed.items;
+                        }
+                      } catch {}
+                    }
+
                     const docItems =
                       rawItems.length > 0
                         ? rawItems.map((item: any) => {
                             const taxRate = Number(item.taxRate ?? 20);
-                            const unitPriceExclTax = Number(item.price || 0) / (1 + taxRate / 100);
+                            const hasDirectNet =
+                              item.netPrice !== undefined && item.netPrice !== null && Number(item.netPrice) > 0;
+                            const hasOnlyUnitPrice =
+                              !hasDirectNet &&
+                              item.unitPrice !== undefined &&
+                              item.unitPrice !== null &&
+                              (item.price === undefined || item.price === null);
+                            const unitPriceExclTax = hasDirectNet
+                              ? Number(item.netPrice)
+                              : hasOnlyUnitPrice
+                              ? Number(item.unitPrice)
+                              : Number(item.price || item.unitPrice || 0) / (1 + taxRate / 100);
                             return {
                               code:
                                 store.products?.find((p) => p.id === item.productId)?.code ||
@@ -4134,14 +4710,16 @@ const handleBulkPrint = () => {
                               quantity: Number(item.quantity || 1),
                               unit: item.unit || 'Adet',
                               unitPriceExclTax,
-                              discountRate: Number(item.discountRate || 0),
+                              discountRate: Number(item.discountRate ?? item.discount ?? 0),
                               taxRate,
                             };
                           })
                         : [
                             {
                               code: '1K',
-                              name: 'Muhtelif Ürün / Hizmet Satışı',
+                              name: isLoadingPreviewLines
+                                ? 'Fatura satırları web servisten yükleniyor...'
+                                : 'Muhtelif Ürün / Hizmet Satışı',
                               quantity: 1,
                               unit: 'Adet',
                               unitPriceExclTax: Number(previewInvoice.amount || 0) / 1.2,
@@ -4220,15 +4798,51 @@ const handleBulkPrint = () => {
                         `Yatırım Teşvik Belge No: ${(previewInvoice as any).investmentIncentiveNo}`
                       );
                     }
-                    if ((previewInvoice as any).notes) {
-                      extraDocNotes.push(String((previewInvoice as any).notes));
+                    const previewNoteStr = String((previewInvoice as any).notes || (previewInvoice as any).note || '').trim();
+                    if (previewNoteStr) {
+                      extraDocNotes.push(previewNoteStr);
                     }
 
-                    return (
-                      <EFaturaDocument
-                        id="invoice-preview"
-                        template={resolvedTemplate}
-                        seller={{
+                    const isIncomingPreview = previewInvoice.type === 'Gelen Fatura';
+                    const previewSellerInfo = isIncomingPreview
+                      ? {
+                          companyName:
+                            (previewInvoice as any).supplierName ||
+                            previewInvoice.customerName ||
+                            invoiceCustomer?.companyName ||
+                            invoiceCustomer?.name ||
+                            'Satıcı Firma',
+                          address:
+                            (previewInvoice as any).supplierAddress ||
+                            invoiceCustomer?.address ||
+                            '',
+                          city:
+                            (previewInvoice as any).supplierCity ||
+                            invoiceCustomer?.city ||
+                            '',
+                          district:
+                            (previewInvoice as any).supplierDistrict ||
+                            invoiceCustomer?.district ||
+                            '',
+                          phone:
+                            (previewInvoice as any).supplierPhone ||
+                            invoiceCustomer?.phone ||
+                            '',
+                          email:
+                            (previewInvoice as any).supplierEmail ||
+                            invoiceCustomer?.email ||
+                            '',
+                          taxOffice:
+                            (previewInvoice as any).supplierTaxOffice ||
+                            invoiceCustomer?.taxOffice ||
+                            '',
+                          taxNumber:
+                            (previewInvoice as any).supplierTaxNumber ||
+                            invoiceCustomer?.taxNumber ||
+                            (invoiceCustomer as any)?.tcNo ||
+                            '',
+                        }
+                      : {
                           companyName: store.settings?.companyName,
                           address: store.settings?.address,
                           city: (store.settings as any)?.city,
@@ -4237,7 +4851,58 @@ const handleBulkPrint = () => {
                           email: store.settings?.email,
                           taxOffice: store.settings?.taxOffice,
                           taxNumber: store.settings?.taxNumber,
-                        }}
+                        };
+
+                    const previewCustomerInfo = isIncomingPreview
+                      ? {
+                          name: store.settings?.companyName || 'Alıcı Firma',
+                          address: store.settings?.address || '',
+                          district: (store.settings as any)?.district || '',
+                          city: (store.settings as any)?.city || '',
+                          country: 'Türkiye',
+                          taxOffice: store.settings?.taxOffice || '',
+                          taxNumber: store.settings?.taxNumber || '',
+                          phone: store.settings?.phone || '',
+                          email: store.settings?.email || '',
+                        }
+                      : {
+                          name: previewInvoice.customerName || invoiceCustomer?.name || 'Müşteri',
+                          address: invoiceCustomer?.address || (previewInvoice as any).customerAddress || '',
+                          district: invoiceCustomer?.district || (previewInvoice as any).customerDistrict || '',
+                          city: invoiceCustomer?.city || (previewInvoice as any).customerCity || '',
+                          country: 'Türkiye',
+                          taxOffice: invoiceCustomer?.taxOffice || (previewInvoice as any).customerTaxOffice || '',
+                          taxNumber:
+                            invoiceCustomer?.taxNumber ||
+                            (invoiceCustomer as any)?.tcNo ||
+                            (previewInvoice as any).customerTaxNumber ||
+                            '',
+                          phone: invoiceCustomer?.phone || (previewInvoice as any).customerPhone || '',
+                          email: invoiceCustomer?.email || (previewInvoice as any).customerEmail || '',
+                        };
+
+                    const previewExchangeRate = Number((previewInvoice as any).exchangeRate || (invoiceOrder as any)?.exchangeRate || 0);
+                    const previewOriginalCurrency =
+                      (previewInvoice as any).originalCurrency ||
+                      (previewInvoice.currency === 'TRY' &&
+                      (invoiceOrder as any)?.currency &&
+                      String((invoiceOrder as any).currency).toUpperCase() !== 'TRY'
+                        ? String((invoiceOrder as any).currency).toUpperCase()
+                        : undefined);
+                    const previewOriginalTotal =
+                      Number((previewInvoice as any).originalTotal || 0) ||
+                      (previewOriginalCurrency && invoiceOrder ? Number(invoiceOrder.total || 0) : undefined);
+                    const previewOrderDiscount = Number((invoiceOrder as any)?.discountTotal || 0);
+                    const adjustedExtraDiscount =
+                      previewOriginalCurrency && previewInvoice.currency === 'TRY' && previewExchangeRate > 0
+                        ? Math.round((previewOrderDiscount * previewExchangeRate + Number.EPSILON) * 100) / 100
+                        : previewOrderDiscount;
+
+                    return (
+                      <EFaturaDocument
+                        id="invoice-preview"
+                        template={resolvedTemplate}
+                        seller={previewSellerInfo}
                         invoice={{
                           invoiceNo: previewInvoice.id,
                           ettn:
@@ -4247,28 +4912,21 @@ const handleBulkPrint = () => {
                           scenario: previewInvoice.scenario || 'TICARIFATURA',
                           invoiceType: previewInvoice.invoiceType || 'SATIS',
                           currency: previewInvoice.currency || (invoiceOrder as any)?.currency || 'TRY',
+                          exchangeRate: previewExchangeRate > 0 ? previewExchangeRate : undefined,
+                          originalCurrency: previewOriginalCurrency,
+                          originalTotal: previewOriginalTotal,
+                          exchangeRateDate: (previewInvoice as any).exchangeRateDate || previewInvoice.date,
                           orderNo: previewInvoice.orderId || invoiceOrder?.id,
                           proposalNo:
                             (previewInvoice as any).proposalId || (invoiceOrder as any)?.proposalId,
-                          extraDiscountTotal: Number((invoiceOrder as any)?.discountTotal || 0),
+                          extraDiscountTotal: adjustedExtraDiscount,
                           withholdingRate: previewWithholdingFraction,
                           accommodationTaxRate:
                             previewInvoice.invoiceType === 'KONAKLAMAVERGISI'
                               ? Number((previewInvoice as any).accommodationTaxRate ?? 2)
                               : undefined,
                           notesOverride: extraDocNotes.length > 0 ? extraDocNotes.join('\n') : undefined,
-                          customer: {
-                            name: previewInvoice.customerName || invoiceCustomer?.name || 'Müşteri',
-                            address: invoiceCustomer?.address || '',
-                            district: invoiceCustomer?.district || '',
-                            city: invoiceCustomer?.city || '',
-                            country: 'Türkiye',
-                            taxOffice: invoiceCustomer?.taxOffice || '',
-                            taxNumber:
-                              invoiceCustomer?.taxNumber || (invoiceCustomer as any)?.tcNo || '',
-                            phone: invoiceCustomer?.phone || '',
-                            email: invoiceCustomer?.email || '',
-                          },
+                          customer: previewCustomerInfo,
                           items: docItems,
                         }}
                       />
@@ -4328,8 +4986,8 @@ const handleBulkPrint = () => {
                   <tr className="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
                     <th className="p-3">Fatura No</th>
                     <th className="p-3">Tarih</th>
-                    <th className="p-3">VKN/TCKN</th>
-                    <th className="p-3">Unvan</th>
+                    <th className="p-3">VKN / TCKN & V.D.</th>
+                    <th className="p-3">Ünvan / İletişim / Adres</th>
                     <th className="p-3 text-center">Kalem</th>
                     <th className="p-3">KDV</th>
                     <th className="p-3 text-right">Tutar</th>
@@ -4338,13 +4996,34 @@ const handleBulkPrint = () => {
                 <tbody>
                   {pendingIncomingInvoices.map((inv, idx) => (
                     <tr key={idx} className="border-b last:border-0 hover:bg-gray-50 border-gray-100">
-                      <td className="p-3 font-medium text-gray-900">{inv.id}</td>
-                      <td className="p-3 text-gray-600">{new Date(inv.date).toLocaleDateString('tr-TR')}</td>
-                      <td className="p-3 text-gray-600">{inv.supplierTaxNumber || '-'}</td>
-                      <td className="p-3 text-gray-600">{inv.customerName}</td>
-                      <td className="p-3 text-center text-gray-600">{inv.items?.length || 0} ürün</td>
-                      <td className="p-3 text-gray-600">{Number(inv.taxTotal || 0).toLocaleString("tr-TR", { style: "currency", currency: inv.currency || "TRY" })}</td>
-                      <td className="p-3 text-right font-medium text-emerald-600">
+                      <td className="p-3 font-medium text-gray-900 align-top">{inv.id}</td>
+                      <td className="p-3 text-gray-600 align-top whitespace-nowrap">{new Date(inv.date).toLocaleDateString('tr-TR')}</td>
+                      <td className="p-3 text-gray-600 align-top">
+                        <div className="font-mono text-gray-800">{inv.supplierTaxNumber || '-'}</div>
+                        {inv.supplierTaxOffice && (
+                          <div className="text-[11px] text-gray-500">{inv.supplierTaxOffice}</div>
+                        )}
+                      </td>
+                      <td className="p-3 text-gray-700 align-top">
+                        <div className="font-medium text-gray-900">{inv.supplierName || inv.customerName}</div>
+                        {(inv.supplierEmail || inv.supplierPhone) && (
+                          <div className="text-[11px] text-gray-600 mt-0.5">
+                            {[inv.supplierEmail, inv.supplierPhone].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        {(inv.supplierAddress || inv.supplierDistrict || inv.supplierCity) && (
+                          <div className="text-[11px] text-gray-500 mt-0.5">
+                            {[
+                              inv.supplierAddress,
+                              [inv.supplierDistrict, inv.supplierCity].filter(Boolean).join(' / '),
+                              inv.supplierPostalZone,
+                            ].filter(Boolean).join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-center text-gray-600 align-top whitespace-nowrap">{inv.items?.length || 0} ürün</td>
+                      <td className="p-3 text-gray-600 align-top whitespace-nowrap">{Number(inv.taxTotal || 0).toLocaleString("tr-TR", { style: "currency", currency: inv.currency || "TRY" })}</td>
+                      <td className="p-3 text-right font-medium text-emerald-600 align-top whitespace-nowrap">
                         {Number(inv.total || 0).toLocaleString("tr-TR", { style: "currency", currency: inv.currency || "TRY" })}
                       </td>
                     </tr>

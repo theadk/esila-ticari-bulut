@@ -13,6 +13,7 @@ import {
   UserPermissions,
 } from '../types';
 import type { EInvoice } from './store';
+import { foldTurkishToAscii } from './turkishText';
 import { hasPermission } from './permissions';
 import { isCustomerActive, isProductActive } from './statusUtils';
 
@@ -115,17 +116,7 @@ export const VOICE_COMMAND_GUIDE: VoiceGuideItem[] = [
 ];
 
 export function normalizeTurkish(text: string): string {
-  return String(text || '')
-    .toLocaleLowerCase('tr-TR')
-    .replace(/ç/g, 'c')
-    .replace(/ğ/g, 'g')
-    .replace(/ı/g, 'i')
-    .replace(/ö/g, 'o')
-    .replace(/ş/g, 's')
-    .replace(/ü/g, 'u')
-    .replace(/[.,!?;:'"`()[\]{}]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return foldTurkishToAscii(text);
 }
 
 const formatTry = (amount: number): string =>

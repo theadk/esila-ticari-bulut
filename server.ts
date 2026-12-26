@@ -82,6 +82,7 @@ import {
   sendDocumentToKolay,
   queryDocumentStatusFromKolay,
   queryDocumentsByDateRange,
+  parseUblInvoiceLinesFromXml,
   cancelDocumentOnKolay,
   sendApplicationResponseOnKolay,
   generateUuidV4,
@@ -101,6 +102,17 @@ import {
   sendDespatchAppResponseOnKolay,
   sendReceiptAdviceXmlOnKolay,
 } from "./server/kolayDespatch.js";
+import {
+  buildUblTrProducerReceiptXml,
+  parseUblProducerReceiptXml,
+  fetchMmPrefixesFromKolay,
+  getMmCreditCountOnKolay,
+  controlMmXmlOnKolay,
+  sendMmToKolay,
+  queryMmStatusFromKolay,
+  queryMmsByDateRange,
+  cancelMmOnKolay,
+} from "./server/kolayProducerReceipt.js";
 import {
   listQueueJobs,
   enqueueInvoices,
@@ -1841,17 +1853,45 @@ async function startServer() {
         ? rawDate.toISOString().slice(0, 10)
         : new Date().toISOString().slice(0, 10);
 
-      const resolvedCurrency = normalizeCurrencyCode(invoice.currency);
-      let resolvedExchangeRate = resolvedCurrency === "TRY" ? 1 : Number(invoice.exchangeRate) || 0;
-      let exchangeRateSource: "TRY" | "MANUAL" | "TCMB" = resolvedCurrency === "TRY" ? "TRY" : "MANUAL";
-      let exchangeRateDate = issueDate;
+      const rawInvoiceCurrency = normalizeCurrencyCode(invoice.currency);
+      const existingOriginalCurrency = invoice.originalCurrency
+        ? normalizeCurrencyCode(invoice.originalCurrency)
+        : "";
+      const resolvedProfileIdForCurrency = isEArchive
+        ? "EARSIVFATURA"
+        : (invoice.scenario && invoice.scenario !== "EARSIVFATURA" ? invoice.scenario : "TICARIFATURA");
+      const isExportScenario = String(resolvedProfileIdForCurrency).toUpperCase() === "IHRACAT";
 
-      if (resolvedCurrency !== "TRY" && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
-        const tcmb = await getTcmbRateForCurrency(resolvedCurrency, issueDate);
+      // Dövizli satışlarda (İhracat hariç ve kullanıcı özellikle kapatmadıysa) faturayı TCMB kuru ile TL'ye çevir
+      const shouldConvertForeignToTry =
+        rawInvoiceCurrency !== "TRY" &&
+        !isExportScenario &&
+        invoice.convertToTry !== false;
+
+      let resolvedCurrency = shouldConvertForeignToTry ? "TRY" : rawInvoiceCurrency;
+      let resolvedOriginalCurrency = shouldConvertForeignToTry
+        ? rawInvoiceCurrency
+        : (existingOriginalCurrency && existingOriginalCurrency !== "TRY" ? existingOriginalCurrency : "");
+      let resolvedOriginalTotal = Number(invoice.originalTotal || 0);
+      let resolvedExchangeRate =
+        rawInvoiceCurrency === "TRY" && !resolvedOriginalCurrency
+          ? 1
+          : Number(invoice.exchangeRate) || 0;
+      let exchangeRateSource: "TRY" | "MANUAL" | "TCMB" =
+        rawInvoiceCurrency === "TRY" && !resolvedOriginalCurrency ? "TRY" : "MANUAL";
+      let exchangeRateDate = String(invoice.exchangeRateDate || issueDate);
+
+      if (rawInvoiceCurrency !== "TRY" && (!(resolvedExchangeRate > 0) || resolvedExchangeRate === 1)) {
+        const tcmb = await getTcmbRateForCurrency(rawInvoiceCurrency, issueDate);
         if (tcmb.success && tcmb.rate > 0) {
           resolvedExchangeRate = tcmb.rate;
           exchangeRateSource = "TCMB";
           exchangeRateDate = tcmb.date || issueDate;
+        } else if (shouldConvertForeignToTry) {
+          return res.status(400).json({
+            success: false,
+            error: `TCMB ${rawInvoiceCurrency} döviz kuru çekilemediği için fatura TL'ye çevrilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyin veya kuru manuel girin.`,
+          });
         } else if (!(resolvedExchangeRate > 0)) {
           resolvedExchangeRate = 1;
         }
@@ -1861,6 +1901,17 @@ async function startServer() {
         invoice.invoiceType || (invoice.exceptionCode ? "ISTISNA" : "SATIS")
       ).trim().toUpperCase();
 
+      const formatRateDateTr = (dStr: string): string => {
+        const m = String(dStr || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        return m ? `${m[3]}.${m[2]}.${m[1]}` : String(dStr || "");
+      };
+
+      let builtSubTotal: number | undefined;
+      let builtTaxTotal: number | undefined;
+      let builtPayableAmount: number | undefined;
+      let convertedItemsForResponse: any[] | undefined;
+      let appendedTcmbNote = "";
+
       // Build valid GİB UBL-TR 1.2 XML unless caller already supplied real <Invoice XML
       if (!xmlContent.includes("<Invoice")) {
         const fallbackZeroTax =
@@ -1869,39 +1920,98 @@ async function startServer() {
           Number.isFinite(Number(invoice.taxTotal)) &&
           Number(invoice.taxTotal) === 0;
 
-        const normalizedLines = Array.isArray(items) && items.length > 0
-          ? items.map((it: any) => ({
-              name: String(it.productName || it.name || "Ürün / Hizmet"),
-              code: String(it.code || it.sku || ""),
-              quantity: Number(it.quantity) || 1,
-              unit: String(it.unit || "Adet"),
-              unitPrice: Number(it.price ?? it.unitPrice ?? 0),
-              taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : (fallbackZeroTax ? 0 : 20),
-              discountRate: Number(it.discount) || 0,
-              exceptionCode: it.exceptionCode || invoice.exceptionCode,
-            }))
+        const sourceItems =
+          Array.isArray(items) && items.length > 0
+            ? items
+            : Array.isArray(invoice.items) && invoice.items.length > 0
+              ? invoice.items
+              : [];
+
+        const rateMultiplier = shouldConvertForeignToTry ? resolvedExchangeRate : 1;
+
+        if (shouldConvertForeignToTry && !(resolvedOriginalTotal > 0)) {
+          const origFallback = Number(invoice.total || invoice.amount || 0);
+          if (origFallback > 0) {
+            resolvedOriginalTotal = Math.round((origFallback + Number.EPSILON) * 100) / 100;
+          } else if (sourceItems.length > 0) {
+            const sumOrig = sourceItems.reduce((acc: number, it: any) => {
+              const q = Number(it.quantity) || 1;
+              const p = Number(it.price ?? it.unitPrice ?? 0);
+              const disc = Math.max(0, Math.min(100, Number(it.discount ?? it.discountRate) || 0));
+              return acc + q * p * (1 - disc / 100);
+            }, 0);
+            resolvedOriginalTotal = Math.round((sumOrig + Number.EPSILON) * 100) / 100;
+          }
+        }
+
+        const normalizedLines = sourceItems.length > 0
+          ? sourceItems.map((it: any) => {
+              const rawUnitPrice = Number(it.price ?? it.unitPrice ?? 0);
+              const convertedUnitPrice =
+                Math.round(((rawUnitPrice * rateMultiplier) + Number.EPSILON) * 10000) / 10000;
+              return {
+                name: String(it.productName || it.name || "Ürün / Hizmet"),
+                code: String(it.code || it.sku || ""),
+                quantity: Number(it.quantity) || 1,
+                unit: String(it.unit || "Adet"),
+                unitPrice: convertedUnitPrice,
+                taxRate: Number.isFinite(Number(it.taxRate)) ? Number(it.taxRate) : (fallbackZeroTax ? 0 : 20),
+                discountRate: Number(it.discount ?? it.discountRate) || 0,
+                exceptionCode: it.exceptionCode || invoice.exceptionCode,
+              };
+            })
           : [
               {
                 name: "Muhtelif Ürün / Hizmet Satışı",
                 quantity: 1,
                 unit: "Adet",
-                unitPrice: Number(invoice.total || invoice.amount || 0),
+                unitPrice: Math.round(((Number(invoice.total || invoice.amount || 0) * rateMultiplier) + Number.EPSILON) * 100) / 100,
                 taxRate: fallbackZeroTax ? 0 : 20,
                 exceptionCode: invoice.exceptionCode,
               },
             ];
 
+        if (shouldConvertForeignToTry && sourceItems.length > 0) {
+          convertedItemsForResponse = sourceItems.map((it: any) => {
+            const rawUnitPrice = Number(it.price ?? it.unitPrice ?? 0);
+            const rawNetPrice = it.netPrice !== undefined && it.netPrice !== null ? Number(it.netPrice) : undefined;
+            const convPrice = Math.round(((rawUnitPrice * rateMultiplier) + Number.EPSILON) * 10000) / 10000;
+            const convNet = rawNetPrice !== undefined
+              ? Math.round(((rawNetPrice * rateMultiplier) + Number.EPSILON) * 10000) / 10000
+              : undefined;
+            return {
+              ...it,
+              price: convPrice,
+              ...(it.unitPrice !== undefined ? { unitPrice: convPrice } : {}),
+              ...(convNet !== undefined ? { netPrice: convNet } : {}),
+            };
+          });
+        }
+
+        const resolvedProfileId = resolvedProfileIdForCurrency;
+        const ublTypeFields = extractUblTypeFieldsFromInvoice(invoice);
+        if (shouldConvertForeignToTry && ublTypeFields.specialBaseAmount && ublTypeFields.specialBaseAmount > 0) {
+          ublTypeFields.specialBaseAmount =
+            Math.round(((ublTypeFields.specialBaseAmount * rateMultiplier) + Number.EPSILON) * 100) / 100;
+        }
+
+        const rawNotes = [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean);
+        const dedupedNotes = Array.from(new Set(rawNotes.map((n) => String(n).trim()).filter(Boolean)));
+
         const built = buildUblTrInvoiceXml({
           uuid: documentUUID,
           documentId: autoNumber ? "" : String(invoice.id || ""),
           issueDate,
-          profileId: isEArchive ? "EARSIVFATURA" : (invoice.scenario || "TEMELFATURA"),
+          profileId: resolvedProfileId,
           invoiceTypeCode: resolvedInvoiceType,
           currency: resolvedCurrency,
           exchangeRate: resolvedExchangeRate,
-          notes: [invoice.note, invoice.notes, settings.invoiceTemplate_notes].filter(Boolean),
+          originalCurrency: resolvedOriginalCurrency || undefined,
+          originalTotal: resolvedOriginalTotal > 0 ? resolvedOriginalTotal : undefined,
+          exchangeRateDate,
+          notes: dedupedNotes,
           orderId: invoice.orderId,
-          ...extractUblTypeFieldsFromInvoice(invoice),
+          ...ublTypeFields,
           pricesIncludeTax: true,
           isEArchive,
           supplier: {
@@ -1932,7 +2042,34 @@ async function startServer() {
         documentUUID = built.uuid;
         resolvedInvoiceType = built.invoiceTypeCode;
         resolvedExchangeRate = built.exchangeRate;
+        builtSubTotal = built.subTotal;
+        builtTaxTotal = built.taxTotal;
+        builtPayableAmount = built.payableAmount;
+
+        if (resolvedOriginalCurrency && resolvedOriginalCurrency !== "TRY" && resolvedExchangeRate > 0) {
+          const rateTr = resolvedExchangeRate.toLocaleString("tr-TR", {
+            minimumFractionDigits: 4,
+            maximumFractionDigits: 4,
+          });
+          const dateTr = formatRateDateTr(exchangeRateDate);
+          const origPart = resolvedOriginalTotal > 0
+            ? ` | Orijinal Satış Tutarı: ${resolvedOriginalTotal.toLocaleString("tr-TR", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })} ${resolvedOriginalCurrency} (TL Karşılığı: ${built.payableAmount.toLocaleString("tr-TR", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })} TL)`
+            : "";
+          appendedTcmbNote = `TCMB Döviz Kuru${dateTr ? ` (${dateTr})` : ""}: 1 ${resolvedOriginalCurrency} = ${rateTr} TL${origPart}`;
+        }
       }
+
+      const existingNoteText = String(invoice.notes || invoice.note || "").trim();
+      const finalNoteText =
+        appendedTcmbNote && !/TCMB\s+Döviz\s+Kuru/i.test(existingNoteText)
+          ? (existingNoteText ? `${existingNoteText} | ${appendedTcmbNote}` : appendedTcmbNote)
+          : existingNoteText;
 
       let sendResult = await sendDocumentToKolay(creds, {
         channel,
@@ -1944,7 +2081,7 @@ async function startServer() {
         localId: String(invoice.id || documentUUID),
         documentId: autoNumber ? "" : String(invoice.id || ""),
         documentDate: issueDate,
-        note: String(invoice.notes || invoice.note || ""),
+        note: finalNoteText,
         autoGenerateNumber: autoNumber,
         saveAsDraft: Boolean(saveAsDraft),
       });
@@ -1984,7 +2121,7 @@ async function startServer() {
               localId: String(invoice.id || documentUUID),
               documentId: autoNumber ? "" : String(invoice.id || ""),
               documentDate: issueDate,
-              note: String(invoice.notes || invoice.note || ""),
+              note: finalNoteText,
               autoGenerateNumber: autoNumber,
               saveAsDraft: Boolean(saveAsDraft),
             });
@@ -2001,11 +2138,22 @@ async function startServer() {
         documentUUID: sendResult.documentUUID || documentUUID,
         documentID: sendResult.documentID || invoice.id,
         documentNoPrefix: prefix,
+        scenario: isEArchive
+          ? "EARSIVFATURA"
+          : (invoice.scenario && invoice.scenario !== "EARSIVFATURA" ? invoice.scenario : "TICARIFATURA"),
         invoiceType: resolvedInvoiceType,
         currency: resolvedCurrency,
+        originalCurrency: resolvedOriginalCurrency || undefined,
+        originalTotal: resolvedOriginalTotal > 0 ? resolvedOriginalTotal : undefined,
         exchangeRate: resolvedExchangeRate,
         exchangeRateSource,
         exchangeRateDate,
+        convertedToTry: shouldConvertForeignToTry,
+        subTotal: builtSubTotal,
+        taxTotal: builtTaxTotal,
+        total: builtPayableAmount,
+        items: convertedItemsForResponse,
+        notes: finalNoteText || undefined,
         sourceUrn,
         destinationUrn,
         xmlContent,
@@ -2133,7 +2281,7 @@ async function startServer() {
             channel: "E-Fatura",
             startDate,
             endDate,
-            withXML: "NONE",
+            withXML: "XML",
           })
         );
       }
@@ -2144,7 +2292,7 @@ async function startServer() {
             channel: "E-Arşiv",
             startDate,
             endDate,
-            withXML: "NONE",
+            withXML: "XML",
           })
         );
       }
@@ -2180,13 +2328,21 @@ async function startServer() {
           ? "E-Arşiv"
           : "E-Fatura";
 
-      const result = await queryDocumentStatusFromKolay(creds, {
+      const result: any = await queryDocumentStatusFromKolay(creds, {
         channel: resolvedChannel,
         uuid,
         documentId,
         direction: direction === "inbox" ? "inbox" : "outbox",
         withXML: safeFormat,
       });
+
+      if (safeFormat === "XML" && result?.success && result.content?.xmlText) {
+        const parsedUbl = parseUblInvoiceLinesFromXml(result.content.xmlText);
+        if (parsedUbl) {
+          result.items = parsedUbl.items;
+          result.parsed = parsedUbl;
+        }
+      }
 
       return res.json(result);
     } catch (error: any) {
@@ -2293,6 +2449,12 @@ async function startServer() {
           responseDate VARCHAR(50),
           receiptAdviceUuid VARCHAR(100),
           receiptAdviceId VARCHAR(100),
+          warehouseReceiptStatus VARCHAR(50),
+          warehouseReceiptWarehouse VARCHAR(255),
+          warehouseReceiptDate VARCHAR(50),
+          warehouseReceiptBy VARCHAR(255),
+          warehouseReceiptNote TEXT,
+          warehouseReceiptLines JSON,
           orderId VARCHAR(255),
           linkedInvoiceId VARCHAR(255),
           notes TEXT,
@@ -2301,6 +2463,17 @@ async function startServer() {
           updatedAt VARCHAR(50)
         )
       `);
+      const extraDespatchCols = [
+        "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptStatus VARCHAR(50)",
+        "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptWarehouse VARCHAR(255)",
+        "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptDate VARCHAR(50)",
+        "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptBy VARCHAR(255)",
+        "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptNote TEXT",
+        "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptLines JSON",
+      ];
+      for (const ddl of extraDespatchCols) {
+        await pool.query(ddl).catch(() => {});
+      }
       const settingsCols = [
         "ALTER TABLE settings ADD COLUMN prefix_eirsaliye VARCHAR(20)",
         "ALTER TABLE settings ADD COLUMN next_eirsaliye_id INT DEFAULT 1",
@@ -3065,6 +3238,572 @@ async function startServer() {
         responseCode: normalizedCode,
         receiptAdviceNote: String(receiptAdviceNote || ""),
         selectedPrefix: receiptPrefix || undefined,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // ============================================================================
+  // E-MÜSTAHSİL MAKBUZU (e-MM) — KolayEntegrasyon / Esila EArchiveVoucherWS
+  // ============================================================================
+
+  let eProducerReceiptsTableEnsured = false;
+  async function ensureEProducerReceiptsTable() {
+    if (eProducerReceiptsTableEnsured) return;
+    const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+    if (!isMySQL) {
+      eProducerReceiptsTableEnsured = true;
+      return;
+    }
+    try {
+      const pool = getPool();
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS e_producer_receipts (
+          vkn VARCHAR(50),
+          id VARCHAR(255) PRIMARY KEY,
+          uuid VARCHAR(100),
+          customerId VARCHAR(255),
+          producerName VARCHAR(255),
+          producerTaxNumber VARCHAR(50),
+          producerTaxOffice VARCHAR(150),
+          producerAddress TEXT,
+          producerCity VARCHAR(100),
+          producerDistrict VARCHAR(100),
+          producerPostalZone VARCHAR(20),
+          producerPhone VARCHAR(50),
+          producerEmail VARCHAR(150),
+          date VARCHAR(50),
+          issueTime VARCHAR(20),
+          deliveryDate VARCHAR(50),
+          sendingType VARCHAR(20) DEFAULT 'ELEKTRONIK',
+          currency VARCHAR(10) DEFAULT 'TRY',
+          exchangeRate DECIMAL(15,6) DEFAULT 1,
+          items JSON,
+          grossTotal DECIMAL(15,2) DEFAULT 0,
+          gvStopajTotal DECIMAL(15,2) DEFAULT 0,
+          sgkTotal DECIMAL(15,2) DEFAULT 0,
+          borsaTotal DECIMAL(15,2) DEFAULT 0,
+          meraTotal DECIMAL(15,2) DEFAULT 0,
+          deductionTotal DECIMAL(15,2) DEFAULT 0,
+          netPayable DECIMAL(15,2) DEFAULT 0,
+          status VARCHAR(50) DEFAULT 'Taslak',
+          gibStatusCode VARCHAR(50),
+          gibStatusDescription TEXT,
+          cancelReason TEXT,
+          warehouseName VARCHAR(150),
+          isStockProcessed BOOLEAN DEFAULT FALSE,
+          purchaseRefNo VARCHAR(100),
+          paymentMethod VARCHAR(50),
+          paymentAccountId VARCHAR(100),
+          isPurchaseRecorded BOOLEAN DEFAULT FALSE,
+          isCariProcessed BOOLEAN DEFAULT FALSE,
+          isPaymentProcessed BOOLEAN DEFAULT FALSE,
+          importBatchId VARCHAR(100),
+          notes TEXT,
+          xmlContent LONGTEXT,
+          createdAt VARCHAR(50),
+          updatedAt VARCHAR(50)
+        )
+      `);
+      const extraCols = [
+        "ALTER TABLE settings ADD COLUMN prefix_emustahsil VARCHAR(20)",
+        "ALTER TABLE settings ADD COLUMN next_emustahsil_id INT DEFAULT 1",
+        "ALTER TABLE e_producer_receipts ADD COLUMN purchaseRefNo VARCHAR(100)",
+        "ALTER TABLE e_producer_receipts ADD COLUMN paymentMethod VARCHAR(50)",
+        "ALTER TABLE e_producer_receipts ADD COLUMN paymentAccountId VARCHAR(100)",
+        "ALTER TABLE e_producer_receipts ADD COLUMN isPurchaseRecorded BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE e_producer_receipts ADD COLUMN isCariProcessed BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE e_producer_receipts ADD COLUMN isPaymentProcessed BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE e_producer_receipts ADD COLUMN importBatchId VARCHAR(100)",
+      ];
+      for (const ddl of extraCols) {
+        await pool.query(ddl).catch(() => {});
+      }
+      eProducerReceiptsTableEnsured = true;
+    } catch {
+      // Fallback JSON DB handles e_producer_receipts automatically if MySQL is unreachable
+    }
+  }
+  void ensureEProducerReceiptsTable();
+
+  async function persistTenantMmSettings(
+    vkn: string,
+    currentSettings: Record<string, any>,
+    updates: {
+      prefix_emustahsil?: string;
+      next_emustahsil_id?: number;
+    },
+    overwrite = false
+  ) {
+    const cleanUpdates: Record<string, any> = {};
+    const cleanPrefix = String(updates.prefix_emustahsil || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")
+      .slice(0, 3);
+    const existingPrefix = String(currentSettings?.prefix_emustahsil || "").trim().toUpperCase();
+    const isPlaceholderPrefix = !existingPrefix || existingPrefix === "EMM" || existingPrefix === "MST";
+    if (cleanPrefix && (overwrite || isPlaceholderPrefix)) {
+      cleanUpdates.prefix_emustahsil = cleanPrefix;
+    }
+    if (Number.isFinite(updates.next_emustahsil_id) && Number(updates.next_emustahsil_id) > 0) {
+      cleanUpdates.next_emustahsil_id = Number(updates.next_emustahsil_id);
+    }
+
+    if (Object.keys(cleanUpdates).length > 0) {
+      try {
+        const isMySQL = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql"));
+        if (isMySQL) {
+          await ensureEProducerReceiptsTable();
+          const pool = getPool();
+          const allowedCols = new Set(["prefix_emustahsil", "next_emustahsil_id"]);
+          const safeEntries = Object.entries(cleanUpdates).filter(([k]) => allowedCols.has(k));
+          if (safeEntries.length > 0) {
+            const setParts = safeEntries.map(([k]) => `\`${k}\` = ?`);
+            const vals = safeEntries.map(([, val]) => val);
+            await pool
+              .query(`UPDATE settings SET ${setParts.join(", ")} WHERE vkn = ?`, [...vals, vkn])
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // ignore MySQL error, fallback updated below
+      }
+
+      try {
+        const fbRows = getFallbackTable("settings", vkn);
+        const fbRow = fbRows[0];
+        updateFallbackRow("settings", String(fbRow?.id || 1), vkn, {
+          ...(fbRow || {}),
+          ...cleanUpdates,
+          vkn,
+        });
+      } catch {
+        // ignore fallback error
+      }
+    }
+    return cleanUpdates;
+  }
+
+  // M1. Fetch e-Müstahsil Makbuzu Prefix / Series List from Webservice
+  app.post("/api/kolayentegrasyon/mm/prefixes", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, prefixes: [], error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      if (req.body?.username && req.body?.password) {
+        await persistTenantKolayCredentials(vkn, settings, creds);
+      }
+      const ownTax = String(req.body?.vkn || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await fetchMmPrefixesFromKolay(creds, ownTax);
+      let savedMmPrefix = "";
+      const shouldSave = req.body?.autoSave !== false && (req.body?.saveToSettings !== false);
+      const overwrite = Boolean(req.body?.overwrite || req.body?.saveToSettings);
+      if (result.success && result.defaultPrefix && shouldSave) {
+        const defaultOpt = result.prefixes.find((p) => p.prefix === result.defaultPrefix);
+        const saved = await persistTenantMmSettings(
+          vkn,
+          settings,
+          {
+            prefix_emustahsil: result.defaultPrefix,
+            next_emustahsil_id: defaultOpt?.nextSequence || result.defaultNextSeq || undefined,
+          },
+          overwrite
+        );
+        savedMmPrefix = saved.prefix_emustahsil || result.defaultPrefix;
+      }
+      return res.json({
+        ...result,
+        savedMmPrefix: savedMmPrefix || result.defaultPrefix || "",
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, prefixes: [], error: String(error?.message || error) });
+    }
+  });
+
+  // M2. Query Remaining e-Müstahsil Credit Count
+  app.post("/api/kolayentegrasyon/mm/credit", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      const ownTax = String(req.body?.taxNumber || settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const result = await getMmCreditCountOnKolay(creds, ownTax);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // M3. Schematron / XML Control (controlXmlMm)
+  app.post("/api/kolayentegrasyon/mm/control", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      const { receipt, xmlContent } = req.body || {};
+      let xml = String(xmlContent || "");
+      let builtMeta: any = null;
+
+      if (!xml && receipt) {
+        const currency = String(receipt.currency || "TRY").toUpperCase();
+        let exchangeRate = Number(receipt.exchangeRate) || 1;
+        if (currency !== "TRY" && exchangeRate <= 1) {
+          const tcmb = await getTcmbRateForCurrency(currency, receipt.date);
+          if (tcmb.success && tcmb.rate > 0) exchangeRate = tcmb.rate;
+        }
+        const built = buildUblTrProducerReceiptXml({
+          uuid: receipt.uuid || undefined,
+          documentId: receipt.id || undefined,
+          issueDate: receipt.date,
+          issueTime: receipt.issueTime,
+          deliveryDate: receipt.deliveryDate || receipt.date,
+          sendingType: receipt.sendingType === "KAGIT" ? "KAGIT" : "ELEKTRONIK",
+          currency,
+          exchangeRate,
+          notes: receipt.notes ? [String(receipt.notes)] : [],
+          supplier: {
+            name: settings.companyName || "Şirket Unvanı",
+            taxNumber: String(settings.taxNumber || vkn || "1111111111"),
+            taxOffice: settings.taxOffice || "Vergi Dairesi",
+            address: settings.address || "Merkez",
+            city: settings.city || "İstanbul",
+            district: settings.district || "Merkez",
+            postalZone: settings.postalCode || settings.postalZone || "34000",
+            phone: settings.phone || "",
+            email: settings.email || "",
+            mersisNo: settings.mersisNo || "",
+            ticaretSicilNo: settings.ticaretSicilNo || "",
+          },
+          producer: {
+            name: String(receipt.producerName || "Üretici"),
+            taxNumber: String(receipt.producerTaxNumber || "11111111111"),
+            taxOffice: String(receipt.producerTaxOffice || ""),
+            address: String(receipt.producerAddress || "Merkez"),
+            city: String(receipt.producerCity || settings.city || "İstanbul"),
+            district: String(receipt.producerDistrict || "Merkez"),
+            postalZone: String(receipt.producerPostalZone || "34000"),
+            phone: String(receipt.producerPhone || ""),
+            email: String(receipt.producerEmail || ""),
+          },
+          lines: Array.isArray(receipt.items) ? receipt.items : [],
+        });
+        xml = built.xml;
+        builtMeta = built;
+      }
+
+      if (!xml) {
+        return res.status(400).json({ success: false, error: "Kontrol edilecek e-Müstahsil XML içeriği oluşturulamadı." });
+      }
+
+      const result = await controlMmXmlOnKolay(creds, xml);
+      return res.json({
+        ...result,
+        xmlContent: xml,
+        ...(builtMeta ? {
+          grossTotal: builtMeta.grossTotal,
+          gvStopajTotal: builtMeta.gvStopajTotal,
+          sgkTotal: builtMeta.sgkTotal,
+          borsaTotal: builtMeta.borsaTotal,
+          meraTotal: builtMeta.meraTotal,
+          deductionTotal: builtMeta.deductionTotal,
+          netPayable: builtMeta.netPayable,
+        } : {}),
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // M4. Issue & Send e-Müstahsil Makbuzu (sendMM / updateMM)
+  app.post("/api/kolayentegrasyon/mm/send", async (req, res) => {
+    try {
+      const { vkn, settings, creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      if (req.body?.username && req.body?.password) {
+        await persistTenantKolayCredentials(vkn, settings, creds);
+      }
+
+      const {
+        receipt,
+        selectedPrefix,
+        autoGenerateNumber = true,
+        saveAsDraft = false,
+        isUpdate = false,
+      } = req.body || {};
+
+      if (!receipt || typeof receipt !== "object") {
+        return res.status(400).json({ success: false, error: "Gönderilecek e-Müstahsil Makbuzu verisi eksik." });
+      }
+
+      const producerDigits = String(receipt.producerTaxNumber || "").replace(/\D/g, "");
+      if (producerDigits.length !== 11 && producerDigits.length !== 10) {
+        return res.status(400).json({
+          success: false,
+          error: "Müstahsil (üretici) TCKN (11 hane) veya VKN (10 hane) bilgisi geçerli olmalıdır.",
+        });
+      }
+
+      if (!Array.isArray(receipt.items) || receipt.items.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "En az bir mal/ürün satırı girilmelidir.",
+        });
+      }
+
+      // 1. Resolve prefix from request -> settings -> live webservice getMMPrefixList
+      const ownTax = String(settings.taxNumber || vkn || "").replace(/\D/g, "");
+      const normalizePrefix3 = (p: any) =>
+        String(p || "")
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, "")
+          .slice(0, 3);
+
+      let documentNoPrefix = normalizePrefix3(selectedPrefix) || normalizePrefix3(settings.prefix_emustahsil);
+      if (!documentNoPrefix || documentNoPrefix === "EMM" || documentNoPrefix === "MST") {
+        try {
+          const prefRes = await fetchMmPrefixesFromKolay(creds, ownTax);
+          if (prefRes.success && prefRes.defaultPrefix) {
+            documentNoPrefix = prefRes.defaultPrefix;
+            await persistTenantMmSettings(vkn, settings, { prefix_emustahsil: documentNoPrefix }, false);
+          }
+        } catch {
+          // keep fallback prefix
+        }
+      }
+      if (!documentNoPrefix) documentNoPrefix = "EMM";
+
+      // 2. Resolve currency & TCMB exchange rate if foreign currency
+      const currency = String(receipt.currency || "TRY").toUpperCase();
+      let exchangeRate = Number(receipt.exchangeRate) || 1;
+      if (currency !== "TRY" && exchangeRate <= 1) {
+        const tcmb = await getTcmbRateForCurrency(currency, receipt.date);
+        if (tcmb.success && tcmb.rate > 0) {
+          exchangeRate = tcmb.rate;
+        }
+      }
+
+      // 3. Build UBL-TR 1.2 CreditNote (MUSTAHSILMAKBUZ) XML
+      const built = buildUblTrProducerReceiptXml({
+        uuid: receipt.uuid || undefined,
+        documentId: autoGenerateNumber ? "" : (receipt.id || ""),
+        issueDate: receipt.date,
+        issueTime: receipt.issueTime,
+        deliveryDate: receipt.deliveryDate || receipt.date,
+        sendingType: receipt.sendingType === "KAGIT" ? "KAGIT" : "ELEKTRONIK",
+        currency,
+        exchangeRate,
+        notes: receipt.notes ? [String(receipt.notes)] : [],
+        supplier: {
+          name: settings.companyName || "Şirket Unvanı",
+          taxNumber: String(settings.taxNumber || vkn || "1111111111"),
+          taxOffice: settings.taxOffice || "Vergi Dairesi",
+          address: settings.address || "Merkez",
+          city: settings.city || "İstanbul",
+          district: settings.district || "Merkez",
+          postalZone: settings.postalCode || settings.postalZone || "34000",
+          phone: settings.phone || "",
+          email: settings.email || "",
+          mersisNo: settings.mersisNo || "",
+          ticaretSicilNo: settings.ticaretSicilNo || "",
+        },
+        producer: {
+          name: String(receipt.producerName || "Üretici"),
+          taxNumber: producerDigits,
+          taxOffice: String(receipt.producerTaxOffice || ""),
+          address: String(receipt.producerAddress || "Merkez"),
+          city: String(receipt.producerCity || settings.city || "İstanbul"),
+          district: String(receipt.producerDistrict || "Merkez"),
+          postalZone: String(receipt.producerPostalZone || "34000"),
+          phone: String(receipt.producerPhone || ""),
+          email: String(receipt.producerEmail || ""),
+        },
+        lines: receipt.items.map((item: any) => ({
+          code: item.code ? String(item.code) : undefined,
+          name: String(item.productName || item.name || "Zirai Ürün"),
+          quantity: Number(item.quantity) || 1,
+          unit: String(item.unitCode || item.unit || "KGM"),
+          unitPrice: Number(item.unitPrice) || 0,
+          gvStopajRate: Number(item.gvStopajRate) || 0,
+          sgkRate: Number(item.sgkRate) || 0,
+          borsaRate: Number(item.borsaRate) || 0,
+          meraRate: Number(item.meraRate) || 0,
+        })),
+      });
+
+      // 4. Submit to KolayEntegrasyon EArchiveVoucherWS
+      let sendRes = await sendMmToKolay(creds, {
+        documentUUID: built.uuid,
+        xmlContent: built.xml,
+        documentNoPrefix,
+        localId: String(receipt.id || built.uuid),
+        documentId: autoGenerateNumber ? "" : (receipt.id || ""),
+        documentDate: receipt.date,
+        note: String(receipt.notes || ""),
+        autoGenerateNumber: Boolean(autoGenerateNumber),
+        saveAsDraft: Boolean(saveAsDraft),
+        isUpdate: Boolean(isUpdate),
+      });
+
+      // Auto-retry once if integrator rejected prefix and webservice exposes a valid one
+      if (!sendRes.success) {
+        const errUpper = `${sendRes.explanation || ""} ${sendRes.cause || ""}`.toUpperCase();
+        if (
+          errUpper.includes("ÖN EK") ||
+          errUpper.includes("ON EK") ||
+          errUpper.includes("SERİ") ||
+          errUpper.includes("SERI") ||
+          errUpper.includes("PREFIX")
+        ) {
+          try {
+            const prefRes = await fetchMmPrefixesFromKolay(creds, ownTax);
+            if (prefRes.success && prefRes.defaultPrefix && prefRes.defaultPrefix !== documentNoPrefix) {
+              documentNoPrefix = prefRes.defaultPrefix;
+              await persistTenantMmSettings(vkn, settings, { prefix_emustahsil: documentNoPrefix }, true);
+              sendRes = await sendMmToKolay(creds, {
+                documentUUID: built.uuid,
+                xmlContent: built.xml,
+                documentNoPrefix,
+                localId: String(receipt.id || built.uuid),
+                documentId: autoGenerateNumber ? "" : (receipt.id || ""),
+                documentDate: receipt.date,
+                note: String(receipt.notes || ""),
+                autoGenerateNumber: Boolean(autoGenerateNumber),
+                saveAsDraft: Boolean(saveAsDraft),
+                isUpdate: Boolean(isUpdate),
+              });
+            }
+          } catch {
+            // keep original error
+          }
+        }
+      }
+
+      if (sendRes.success && documentNoPrefix) {
+        await persistTenantMmSettings(vkn, settings, { prefix_emustahsil: documentNoPrefix }, false);
+      }
+
+      return res.json({
+        success: sendRes.success,
+        code: sendRes.code,
+        explanation: sendRes.explanation,
+        cause: sendRes.cause,
+        error: sendRes.success ? undefined : (sendRes.explanation || sendRes.cause || "e-Müstahsil Makbuzu gönderilemedi."),
+        documentUUID: sendRes.documentUUID || built.uuid,
+        documentID: sendRes.documentID || receipt.id || "",
+        documentNoPrefix,
+        exchangeRate,
+        xmlContent: built.xml,
+        grossTotal: built.grossTotal,
+        gvStopajTotal: built.gvStopajTotal,
+        sgkTotal: built.sgkTotal,
+        borsaTotal: built.borsaTotal,
+        meraTotal: built.meraTotal,
+        deductionTotal: built.deductionTotal,
+        netPayable: built.netPayable,
+        computedLines: built.computedLines,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // M5. Batch Status Check for e-Müstahsil Makbuzları
+  app.post("/api/kolayentegrasyon/mm/status", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, results: [], error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
+      if (items.length === 0) {
+        return res.status(400).json({ success: false, results: [], error: "Sorgulanacak makbuz listesi boş." });
+      }
+      const results: any[] = [];
+      for (const item of items) {
+        const r = await queryMmStatusFromKolay(creds, {
+          uuid: item.uuid || undefined,
+          documentId: item.documentId || item.id || undefined,
+          withXML: "NONE",
+        });
+        results.push({
+          id: item.id,
+          uuid: item.uuid,
+          ...r,
+        });
+      }
+      return res.json({ success: true, results });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, results: [], error: String(error?.message || error) });
+    }
+  });
+
+  // M6. Sync e-Müstahsil Makbuzları by Date Range from Portal
+  app.post("/api/kolayentegrasyon/mm/sync", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, documents: [], error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      const now = new Date();
+      const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      const startDate = String(req.body?.startDate || monthAgo.toISOString().slice(0, 10)).slice(0, 10);
+      const endDate = String(req.body?.endDate || now.toISOString().slice(0, 10)).slice(0, 10);
+      const withXML = req.body?.withXML === "NONE" ? "NONE" : "XML";
+
+      const result = await queryMmsByDateRange(creds, {
+        startDate,
+        endDate,
+        withXML,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, documents: [], error: String(error?.message || error) });
+    }
+  });
+
+  // M7. Download Official e-Müstahsil PDF / HTML / XML
+  app.post("/api/kolayentegrasyon/mm/document", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      const { uuid, documentId, format = "PDF" } = req.body || {};
+      const safeFormat = ["PDF", "HTML", "XML"].includes(String(format).toUpperCase())
+        ? (String(format).toUpperCase() as "PDF" | "HTML" | "XML")
+        : "PDF";
+      const result = await queryMmStatusFromKolay(creds, {
+        uuid: uuid || undefined,
+        documentId: documentId || undefined,
+        withXML: safeFormat,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // M8. Cancel e-Müstahsil Makbuzu (cancelMM)
+  app.post("/api/kolayentegrasyon/mm/cancel", async (req, res) => {
+    try {
+      const { creds } = await resolveTenantKolayContext(req);
+      if (!creds.username || !creds.password) {
+        return res.status(400).json({ success: false, error: "Esila / KolayEntegrasyon API bilgileri eksik." });
+      }
+      const { uuid, cancelReason, cancelDate } = req.body || {};
+      const result = await cancelMmOnKolay(creds, {
+        uuid: String(uuid || ""),
+        cancelReason: cancelReason ? String(cancelReason) : undefined,
+        cancelDate: cancelDate ? String(cancelDate) : undefined,
       });
       return res.json(result);
     } catch (error: any) {
@@ -8637,6 +9376,7 @@ async function startServer() {
     "service_tickets",
     "e_invoices",
     "e_despatches",
+    "e_producer_receipts",
     "job_applications",
     "reminder_notes",
     "purchase_requests",
@@ -8790,6 +9530,7 @@ async function startServer() {
     "cash_transactions",
     "e_invoices",
     "e_despatches",
+    "e_producer_receipts",
     "service_tickets",
     "cheque_notes",
     "waybills",
@@ -9246,7 +9987,7 @@ async function startServer() {
       const ALL_TABLES = [
         "users", "settings", "categories", "brands", "products", "warehouses", "stock_transfers",
         "customers", "customer_transactions", "cash_transactions", "personnel", "personnel_records", 
-        "orders", "proposals", "reconciliations", "service_tickets", "e_invoices", "e_despatches", 
+        "orders", "proposals", "reconciliations", "service_tickets", "e_invoices", "e_despatches", "e_producer_receipts",
         "email_logs", "reminder_notes", "job_applications", "purchase_requests", "cheque_notes",
         "notifications", "campaigns", "meeting_notes"
       ];
@@ -9301,11 +10042,12 @@ async function startServer() {
         if (backupJSON.cashTransactions) { backupJSON.cash_transactions = backupJSON.cashTransactions; }
         if (backupJSON.eInvoices) { backupJSON.e_invoices = backupJSON.eInvoices; }
         if (backupJSON.eDespatches) { backupJSON.e_despatches = backupJSON.eDespatches; }
+        if (backupJSON.eProducerReceipts) { backupJSON.e_producer_receipts = backupJSON.eProducerReceipts; }
         if (backupJSON.serviceTickets) { backupJSON.service_tickets = backupJSON.serviceTickets; }
 
         const fs = await import('fs');
         const isMySQL = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql");
-        const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'e_despatches', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
+        const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'e_despatches', 'e_producer_receipts', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
 
         if (isMySQL) {
             const pool = getPool();
@@ -9405,7 +10147,7 @@ async function startServer() {
       }
 
       const isMySQL = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql");
-      const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'e_despatches', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
+      const allowedTables = ['customers', 'products', 'customer_transactions', 'cash_transactions', 'settings', 'users', 'job_applications', 'e_invoices', 'e_despatches', 'e_producer_receipts', 'service_tickets', 'proposals', 'orders', 'personnel', 'reminder_notes', 'purchase_requests', 'cheque_notes', 'boms', 'work_orders', 'bank_accounts', 'attendance', 'salary_adjustments', 'personnel_tasks', 'documents', 'meeting_notes'];
 
       if (isMySQL) {
           const pool = getPool();

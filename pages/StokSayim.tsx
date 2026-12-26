@@ -8,6 +8,12 @@ import toast from 'react-hot-toast';
 
 import { hasPermission } from '../lib/permissions';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
+import {
+  normalizeTurkishSearchText,
+  foldTurkishToAscii,
+  compactTurkishAlnum,
+  turkishIncludes,
+} from '../lib/turkishText';
 
 interface CountedProduct {
   productId: string;
@@ -49,39 +55,24 @@ const SPOKEN_NUMBERS: Record<string, string> = {
   'yüz': '100'
 };
 
-const normalizeTr = (str?: string): string => {
-  if (!str) return '';
-  return str
-    .toLocaleLowerCase('tr-TR')
-    .replace(/[.,!?;:"'()[\]{}]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-};
+const normalizeTr = (str?: string): string => normalizeTurkishSearchText(str);
 
-const normalizeAscii = (str?: string): string => {
-  return normalizeTr(str)
-    .replace(/ı/g, 'i')
-    .replace(/ğ/g, 'g')
-    .replace(/ü/g, 'u')
-    .replace(/ş/g, 's')
-    .replace(/ö/g, 'o')
-    .replace(/ç/g, 'c');
-};
+const normalizeAscii = (str?: string): string => foldTurkishToAscii(str);
 
-const normalizeCode = (str?: string): string => {
-  return normalizeAscii(str).replace(/[\s\-_./\\]/g, '');
-};
+const normalizeCode = (str?: string): string => compactTurkishAlnum(str);
 
 const replaceSpokenNumbers = (text: string): string => {
   return text
     .split(/\s+/)
-    .map(word => SPOKEN_NUMBERS[word] ?? word)
+    .map(word => SPOKEN_NUMBERS[word] ?? SPOKEN_NUMBERS[normalizeAscii(word)] ?? word)
     .join(' ');
 };
 
 const parseVoiceCommand = (rawText: string): {
   cleanQuery: string;
   digitsQuery: string;
+  queryWithoutTrailingQty: string;
+  trailingQuantity: number | null;
   detectedScope: SearchScope | null;
   detectedQuantity: number;
 } => {
@@ -101,12 +92,12 @@ const parseVoiceCommand = (rawText: string): {
     working = withDigits.replace(qtyRegex, '').trim();
   }
 
-  // Detect explicit field definitions spoken by the user
+  // Detect explicit field definitions spoken by the user (case- & diacritic-insensitive)
   const prefixPatterns: { pattern: RegExp; scope: SearchScope }[] = [
-    { pattern: /^(ürün\s+adı|ürünün\s+adı|ürün\s+ismi|ürün\s+tanımı|ürün\s+ismine\s+göre|ürün\s+adına\s+göre|ürün\s+adıyla|isim|adı|ad)\s+/i, scope: 'name' },
-    { pattern: /^(stok\s+kodu|stok\s+koduna\s+göre|stok\s+koduyla|stok\s+kod|ürün\s+kodu|malzeme\s+kodu|referans\s+kodu|kodu|kod)\s+/i, scope: 'code' },
-    { pattern: /^(barkod\s+numarası|barkod\s+kodu|barkoduna\s+göre|barkodu|barkod\s+no|barkod)\s+/i, scope: 'barcode' },
-    { pattern: /^(marka\s+adı|markası|marka|kategori\s+adı|kategorisi|kategori|açıklaması|açıklama|tanımı|tanım|raf\s+no|raf\s+kodu|rafı|raf|seri\s+numarası|seri\s+no)\s+/i, scope: 'other' },
+    { pattern: /^(ürün\s+adı|ürünün\s+adı|ürün\s+ismi|ürün\s+tanımı|ürün\s+ismine\s+göre|ürün\s+adına\s+göre|ürün\s+adıyla|isim|adı|ad)\s+/, scope: 'name' },
+    { pattern: /^(stok\s+kodu|stok\s+koduna\s+göre|stok\s+koduyla|stok\s+kod|ürün\s+kodu|malzeme\s+kodu|referans\s+kodu|kodu|kod)\s+/, scope: 'code' },
+    { pattern: /^(barkod\s+numarası|barkod\s+kodu|barkoduna\s+göre|barkodu|barkod\s+no|barkod)\s+/, scope: 'barcode' },
+    { pattern: /^(marka\s+adı|markası|marka|kategori\s+adı|kategorisi|kategori|açıklaması|açıklama|tanımı|tanım|raf\s+no|raf\s+kodu|rafı|raf|seri\s+numarası|seri\s+no)\s+/, scope: 'other' },
   ];
 
   for (const item of prefixPatterns) {
@@ -117,22 +108,38 @@ const parseVoiceCommand = (rawText: string): {
     }
   }
 
-  // Also strip common trailing action words like "ara", "bul", "say", "getir", "ekle"
+  // Strip common trailing action / question words like "ara", "bul", "say", "getir", "ekle", "kaç adet", "var mı"
   working = working
-    .replace(/\s+(ara|bul|sorgula|say|sayıma\s+ekle|ekle|getir|göster)$/i, '')
-    .replace(/^(ürün|stok)\s+/i, (match) => {
-      // Only strip leading "ürün " or "stok " if there are more words after it
-      const rest = working.slice(match.length).trim();
-      return rest.length > 0 ? '' : match;
-    })
+    .replace(/\s+(ara|bul|sorgula|say|sayıma\s+ekle|ekle|getir|göster|kaç\s+adet|kaç\s+tane|kaç\s+kaldı|var\s+mı|stoku|stoğu)$/, '')
     .trim();
+
+  const leadingProductMatch = working.match(/^(ürün|stok)\s+(.+)$/);
+  if (leadingProductMatch && leadingProductMatch[2].trim().length > 0) {
+    working = leadingProductMatch[2].trim();
+  }
 
   const cleanQuery = working || normalizeTr(rawText);
   const digitsQuery = replaceSpokenNumbers(cleanQuery);
 
+  // Also check trailing bare number (e.g. "elma 5") as fallback quantity if full query doesn't match a model name like "iPhone 15"
+  let queryWithoutTrailingQty = '';
+  let trailingQuantity: number | null = null;
+  if (!qtyMatch) {
+    const bareQtyMatch = digitsQuery.match(/^(.+?)\s+(\d{1,5})$/);
+    if (bareQtyMatch && bareQtyMatch[1].trim().length >= 2) {
+      const qNum = parseInt(bareQtyMatch[2], 10);
+      if (!isNaN(qNum) && qNum > 0) {
+        queryWithoutTrailingQty = bareQtyMatch[1].trim();
+        trailingQuantity = qNum;
+      }
+    }
+  }
+
   return {
     cleanQuery,
     digitsQuery,
+    queryWithoutTrailingQty,
+    trailingQuantity,
     detectedScope,
     detectedQuantity,
   };
@@ -157,6 +164,21 @@ export const StokSayim: React.FC = () => {
   const [isSearchingVoice, setIsSearchingVoice] = useState(false);
 
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
+  const productsRef = useRef<Product[]>(products);
+  const voiceScopeRef = useRef<SearchScope>(voiceScope);
+  const autoAddRef = useRef<boolean>(autoAddSingleMatch);
+
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+
+  useEffect(() => {
+    voiceScopeRef.current = voiceScope;
+  }, [voiceScope]);
+
+  useEffect(() => {
+    autoAddRef.current = autoAddSingleMatch;
+  }, [autoAddSingleMatch]);
 
   useEffect(() => {
     return () => {
@@ -199,35 +221,35 @@ export const StokSayim: React.FC = () => {
     });
   };
 
-  const searchProductsByDefinitions = (rawText: string, explicitScope: SearchScope = voiceScope): {
-    results: VoiceMatchResult[];
-    parsed: ReturnType<typeof parseVoiceCommand>;
-  } => {
-    const parsed = parseVoiceCommand(rawText);
-    const activeScope: SearchScope = explicitScope !== 'all' ? explicitScope : (parsed.detectedScope || 'all');
-
-    const qTr = parsed.cleanQuery;
-    const qDigits = parsed.digitsQuery;
+  const runProductDefinitionSearch = (
+    qTr: string,
+    qDigits: string,
+    rawText: string,
+    activeScope: SearchScope
+  ): VoiceMatchResult[] => {
     const qAscii = normalizeAscii(qDigits);
+    const qTrAscii = normalizeAscii(qTr);
     const qCode = normalizeCode(qDigits);
     const qRawCode = normalizeCode(rawText);
 
-    if (!qTr && !qCode) {
-      return { results: [], parsed };
+    if (!qTr && !qAscii && !qCode) {
+      return [];
     }
 
     const queryTokens = qAscii.split(/\s+/).filter(t => t.length > 0);
-
+    const activeProducts = productsRef.current || products;
     const results: VoiceMatchResult[] = [];
 
-    for (const p of products) {
+    for (const p of activeProducts) {
       if (!isProductActive(p)) continue;
       const matchedFields: string[] = [];
       let score = 0;
 
       const nameTr = normalizeTr(p.name);
       const nameAscii = normalizeAscii(p.name);
+      const nameCompact = normalizeCode(p.name);
       const codeTr = normalizeTr(p.code);
+      const codeAscii = normalizeAscii(p.code);
       const codeCompact = normalizeCode(p.code);
       const barcodeCompact = normalizeCode(p.barcode);
       const brandAscii = normalizeAscii(p.brand);
@@ -244,10 +266,14 @@ export const StokSayim: React.FC = () => {
           if (codeCompact === qCode || codeCompact === qRawCode) {
             score += 120;
             matchedFields.push('Stok Kodu (Tam)');
-          } else if (codeCompact.startsWith(qCode) || qCode.includes(codeCompact)) {
+          } else if (codeCompact.startsWith(qCode) || (codeCompact.length >= 2 && qCode.includes(codeCompact))) {
             score += 90;
             matchedFields.push('Stok Kodu');
-          } else if (codeCompact.includes(qCode) || (codeTr && codeTr.includes(qTr))) {
+          } else if (
+            codeCompact.includes(qCode) ||
+            (codeTr && codeTr.includes(qTr)) ||
+            (codeAscii && codeAscii.includes(qAscii))
+          ) {
             score += 75;
             matchedFields.push('Stok Kodu');
           }
@@ -260,28 +286,51 @@ export const StokSayim: React.FC = () => {
           if (barcodeCompact === qCode || barcodeCompact === qRawCode) {
             score += 120;
             matchedFields.push('Barkod (Tam)');
-          } else if (barcodeCompact.includes(qCode) || qCode.includes(barcodeCompact)) {
+          } else if (barcodeCompact.includes(qCode) || (barcodeCompact.length >= 4 && qCode.includes(barcodeCompact))) {
             score += 85;
             matchedFields.push('Barkod');
           }
         }
       }
 
-      // 3. Ürün Adı Arama
+      // 3. Ürün Adı Arama (Türkçe büyük/küçük harf, İ/I/ı/i, birleşik/ayrık yazım ve çoklu kelime duyarsız)
       if (activeScope === 'all' || activeScope === 'name') {
         if (nameTr || nameAscii) {
-          if (nameTr === qTr || nameAscii === qAscii) {
+          if (
+            nameTr === qTr ||
+            nameAscii === qAscii ||
+            nameAscii === qTrAscii ||
+            (nameCompact && qCode && nameCompact === qCode)
+          ) {
             score += 110;
             matchedFields.push('Ürün Adı (Tam)');
-          } else if (nameTr.startsWith(qTr) || nameAscii.startsWith(qAscii)) {
+          } else if (
+            (qTr && nameTr.startsWith(qTr)) ||
+            (qAscii && nameAscii.startsWith(qAscii)) ||
+            (qCode.length >= 2 && nameCompact.startsWith(qCode))
+          ) {
             score += 85;
             matchedFields.push('Ürün Adı');
-          } else if (nameTr.includes(qTr) || nameAscii.includes(qAscii) || nameTr.includes(qDigits)) {
+          } else if (
+            (qTr && nameTr.includes(qTr)) ||
+            (qAscii && nameAscii.includes(qAscii)) ||
+            (qTrAscii && nameAscii.includes(qTrAscii)) ||
+            (qDigits && nameTr.includes(qDigits)) ||
+            (qCode.length >= 2 && nameCompact.includes(qCode))
+          ) {
             score += 70;
             matchedFields.push('Ürün Adı');
+          } else if (nameAscii.length >= 3 && qAscii.includes(nameAscii)) {
+            score += 68;
+            matchedFields.push('Ürün Adı');
           } else if (
-            queryTokens.length > 1 &&
-            queryTokens.every(token => nameAscii.includes(token))
+            queryTokens.length > 0 &&
+            queryTokens.every(
+              token =>
+                nameAscii.includes(token) ||
+                nameCompact.includes(token) ||
+                (token.length >= 4 && nameAscii.includes(token.slice(0, -1)))
+            )
           ) {
             score += 65;
             matchedFields.push('Ürün Adı');
@@ -291,23 +340,23 @@ export const StokSayim: React.FC = () => {
 
       // 4. Marka, Kategori, Açıklama/Tanım, Raf, Varyant/Seri No Arama
       if (activeScope === 'all' || activeScope === 'other') {
-        if (brandAscii && (brandAscii.includes(qAscii) || qAscii.includes(brandAscii))) {
+        if (brandAscii && qAscii && (brandAscii.includes(qAscii) || (brandAscii.length >= 3 && qAscii.includes(brandAscii)))) {
           score += 50;
           matchedFields.push('Marka');
         }
-        if (categoryAscii.trim() && categoryAscii.includes(qAscii)) {
+        if (categoryAscii.trim() && qAscii && categoryAscii.includes(qAscii)) {
           score += 40;
           matchedFields.push('Kategori');
         }
-        if (descAscii && descAscii.includes(qAscii)) {
+        if (descAscii && qAscii && descAscii.includes(qAscii)) {
           score += 45;
           matchedFields.push('Tanım / Açıklama');
         }
-        if (locationAscii.trim() && locationAscii.includes(qAscii)) {
+        if (locationAscii.trim() && qAscii && locationAscii.includes(qAscii)) {
           score += 35;
           matchedFields.push('Raf / Depo Konumu');
         }
-        if (serialsVariantsAscii.trim() && serialsVariantsAscii.includes(qAscii)) {
+        if (serialsVariantsAscii.trim() && qAscii && serialsVariantsAscii.includes(qAscii)) {
           score += 55;
           matchedFields.push('Varyant / Seri No');
         }
@@ -315,8 +364,13 @@ export const StokSayim: React.FC = () => {
 
       // 5. Çoklu kelime birleşik tanım eşleşmesi (örn. "Samsung STK 01" veya "Mavi Kablo Kod 102")
       if (score === 0 && activeScope === 'all' && queryTokens.length > 0) {
-        const combinedSearchSpace = `${nameAscii} ${codeCompact} ${barcodeCompact} ${brandAscii} ${categoryAscii} ${descAscii} ${locationAscii} ${serialsVariantsAscii}`;
-        const matchedTokenCount = queryTokens.filter(t => combinedSearchSpace.includes(t) || combinedSearchSpace.includes(normalizeCode(t))).length;
+        const combinedSearchSpace = `${nameAscii} ${nameCompact} ${codeAscii} ${codeCompact} ${barcodeCompact} ${brandAscii} ${categoryAscii} ${descAscii} ${locationAscii} ${serialsVariantsAscii}`;
+        const matchedTokenCount = queryTokens.filter(
+          t =>
+            combinedSearchSpace.includes(t) ||
+            combinedSearchSpace.includes(normalizeCode(t)) ||
+            (t.length >= 4 && combinedSearchSpace.includes(t.slice(0, -1)))
+        ).length;
         if (matchedTokenCount === queryTokens.length) {
           score += 55;
           matchedFields.push('Çoklu Tanım Eşleşmesi');
@@ -336,6 +390,31 @@ export const StokSayim: React.FC = () => {
     }
 
     results.sort((a, b) => b.score - a.score);
+    return results;
+  };
+
+  const searchProductsByDefinitions = (rawText: string, explicitScope: SearchScope = voiceScopeRef.current): {
+    results: VoiceMatchResult[];
+    parsed: ReturnType<typeof parseVoiceCommand>;
+  } => {
+    const parsed = parseVoiceCommand(rawText);
+    const activeScope: SearchScope = explicitScope !== 'all' ? explicitScope : (parsed.detectedScope || 'all');
+
+    let results = runProductDefinitionSearch(parsed.cleanQuery, parsed.digitsQuery, rawText, activeScope);
+
+    // If nothing matched and user spoke a trailing bare number (e.g. "elma 5"), retry with the number treated as quantity
+    if (results.length === 0 && parsed.queryWithoutTrailingQty && parsed.trailingQuantity) {
+      results = runProductDefinitionSearch(
+        parsed.queryWithoutTrailingQty,
+        parsed.queryWithoutTrailingQty,
+        parsed.queryWithoutTrailingQty,
+        activeScope
+      );
+      if (results.length > 0) {
+        parsed.detectedQuantity = parsed.trailingQuantity;
+      }
+    }
+
     return { results, parsed };
   };
 
@@ -343,13 +422,13 @@ export const StokSayim: React.FC = () => {
     const trimmed = text.trim();
     if (!trimmed) return;
 
-    const { results, parsed } = searchProductsByDefinitions(trimmed, voiceScope);
+    const { results, parsed } = searchProductsByDefinitions(trimmed, voiceScopeRef.current);
     setVoiceQuantity(parsed.detectedQuantity || 1);
     setVoiceResults(results);
 
     if (results.length > 0) {
       const top = results[0];
-      if (autoAddSingleMatch && (results.length === 1 || top.score >= 110)) {
+      if (autoAddRef.current && (results.length === 1 || top.score >= 110)) {
         addProductToCount(top.product, parsed.detectedQuantity || 1);
         toast.success(
           `${top.product.name} (${top.product.code}) +${parsed.detectedQuantity || 1} adet sayıma eklendi!`
@@ -407,14 +486,14 @@ export const StokSayim: React.FC = () => {
     if (!trimmed) return;
 
     const qCode = normalizeCode(trimmed);
-    const qTr = normalizeTr(trimmed);
+    const qAscii = normalizeAscii(trimmed);
 
-    // First check exact barcode or stock code
+    // First check exact barcode, stock code, or Turkish case-insensitive product name
     let product = products.find(
       p =>
         (p.barcode && (p.barcode === trimmed || normalizeCode(p.barcode) === qCode)) ||
         (p.code && (p.code === trimmed || normalizeCode(p.code) === qCode)) ||
-        (p.name && normalizeTr(p.name) === qTr)
+        (p.name && (normalizeAscii(p.name) === qAscii || normalizeCode(p.name) === qCode))
     );
 
     // If not exact, fallback to smart definition search
@@ -555,10 +634,10 @@ export const StokSayim: React.FC = () => {
     setCountedItems([]);
   };
 
-  const filteredItems = countedItems.filter(item => 
-    item.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-    item.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (item.barcode && item.barcode.includes(searchQuery))
+  const filteredItems = countedItems.filter(item =>
+    turkishIncludes(item.name, searchQuery) ||
+    turkishIncludes(item.code, searchQuery) ||
+    (item.barcode && turkishIncludes(item.barcode, searchQuery))
   );
 
   if (!canView) {

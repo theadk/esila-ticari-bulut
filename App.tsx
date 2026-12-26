@@ -22,6 +22,7 @@ import { Raporlar } from './pages/Raporlar';
 import { Ariza } from './pages/Ariza';
 import { EFatura } from './pages/EFatura';
 import { EIrsaliye } from './pages/EIrsaliye';
+import { EMustahsil } from './pages/EMustahsil';
 import { CustomerDisplay } from './pages/CustomerDisplay';
 import { Ajanda } from './pages/Ajanda';
 import { Dokumanlar } from './pages/Dokumanlar';
@@ -313,6 +314,7 @@ const App: React.FC = () => {
       case 'raporlar': return <Raporlar />;
       case 'efatura': return <EFatura />;
       case 'eirsaliye': return <EIrsaliye />;
+      case 'emustahsil': return <EMustahsil />;
       case 'teklif': return <Teklifler />;
       case 'ajanda': return <Ajanda />;
       case 'dokumanlar': return <Dokumanlar />;

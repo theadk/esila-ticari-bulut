@@ -27,7 +27,13 @@ import {
 import toast from 'react-hot-toast';
 import { Customer, Product, Settings, Order } from '../types';
 import { apiFetch, invalidateApiCache } from '../lib/api';
-import { fetchTcmbRateForCurrency } from '../lib/currency';
+import {
+  fetchTcmbRateForCurrency,
+  formatTcmbConversionNote,
+  appendTcmbConversionNote,
+  roundCurrency2,
+  roundUnitPrice4,
+} from '../lib/currency';
 import {
   GibInvoiceTypeCode,
   GibScenarioCode,
@@ -177,6 +183,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [currency, setCurrency] = useState<'TRY' | 'USD' | 'EUR' | 'GBP'>('TRY');
   const [exchangeRate, setExchangeRate] = useState<number>(1);
+  const [convertForeignToTry, setConvertForeignToTry] = useState<boolean>(true);
   const [isFetchingTcmbRate, setIsFetchingTcmbRate] = useState<boolean>(false);
   const [tcmbRateDate, setTcmbRateDate] = useState<string>('');
   const [pricesIncludeTax, setPricesIncludeTax] = useState<boolean>(false);
@@ -703,6 +710,18 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
   };
 
   // Line helpers
+  const maybeAutoSwitchToIstisna = (nextLines: ManualInvoiceLine[]) => {
+    if (
+      invoiceType === 'SATIS' &&
+      nextLines.length > 0 &&
+      nextLines.every((l) => Number(l.taxRate) === 0)
+    ) {
+      setInvoiceType('ISTISNA');
+      setExceptionCode((prevCode) => prevCode || '351');
+      toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
+    }
+  };
+
   const addLineFromProduct = (prod: Product) => {
     const lineTax = isZeroKdvType ? 0 : (Number.isFinite(Number(prod.taxRate)) ? Number(prod.taxRate) : 20);
     const newLine: ManualInvoiceLine = {
@@ -717,53 +736,33 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
       discount: 0,
     };
 
-    setLines((prev) => {
-      const nextLines =
-        prev.length === 1 && !prev[0].name.trim() && prev[0].unitPrice === 0
-          ? [newLine]
-          : [...prev, newLine];
-      if (
-        invoiceType === 'SATIS' &&
-        nextLines.length > 0 &&
-        nextLines.every((l) => Number(l.taxRate) === 0)
-      ) {
-        setInvoiceType('ISTISNA');
-        setExceptionCode((prevCode) => prevCode || '351');
-        toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
-      }
-      return nextLines;
-    });
+    const nextLines =
+      lines.length === 1 && !lines[0].name.trim() && lines[0].unitPrice === 0
+        ? [newLine]
+        : [...lines, newLine];
+    setLines(nextLines);
+    maybeAutoSwitchToIstisna(nextLines);
     setProductSearch('');
     setShowProductPicker(false);
   };
 
   const applyProductToLine = (lineId: string, prod: Product) => {
     const lineTax = isZeroKdvType ? 0 : (Number.isFinite(Number(prod.taxRate)) ? Number(prod.taxRate) : 20);
-    setLines((prev) => {
-      const nextLines = prev.map((line) =>
-        line.id === lineId
-          ? {
-              ...line,
-              productId: prod.id,
-              code: String(prod.code || ''),
-              name: String(prod.name || ''),
-              unit: resolveGibUnitCode(prod.unit),
-              unitPrice: Number(prod.price || 0),
-              taxRate: lineTax,
-            }
-          : line
-      );
-      if (
-        invoiceType === 'SATIS' &&
-        nextLines.length > 0 &&
-        nextLines.every((l) => Number(l.taxRate) === 0)
-      ) {
-        setInvoiceType('ISTISNA');
-        setExceptionCode((prevCode) => prevCode || '351');
-        toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
-      }
-      return nextLines;
-    });
+    const nextLines = lines.map((line) =>
+      line.id === lineId
+        ? {
+            ...line,
+            productId: prod.id,
+            code: String(prod.code || ''),
+            name: String(prod.name || ''),
+            unit: resolveGibUnitCode(prod.unit),
+            unitPrice: Number(prod.price || 0),
+            taxRate: lineTax,
+          }
+        : line
+    );
+    setLines(nextLines);
+    maybeAutoSwitchToIstisna(nextLines);
     setActiveStockLineId(null);
     setStockDropdownPos(null);
   };
@@ -804,20 +803,11 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
   }, [activeProducts, activeStockLine?.name]);
 
   const updateLine = (id: string, patch: Partial<ManualInvoiceLine>) => {
-    setLines((prev) => {
-      const nextLines = prev.map((line) => (line.id === id ? { ...line, ...patch } : line));
-      if (
-        patch.taxRate === 0 &&
-        invoiceType === 'SATIS' &&
-        nextLines.length > 0 &&
-        nextLines.every((l) => Number(l.taxRate) === 0)
-      ) {
-        setInvoiceType('ISTISNA');
-        setExceptionCode((prevCode) => prevCode || '351');
-        toast.success('KDV %0 olduğu için fatura tipi otomatik olarak İstisna (ISTISNA) yapıldı.');
-      }
-      return nextLines;
-    });
+    const nextLines = lines.map((line) => (line.id === id ? { ...line, ...patch } : line));
+    setLines(nextLines);
+    if (patch.taxRate === 0) {
+      maybeAutoSwitchToIstisna(nextLines);
+    }
   };
 
   const removeLine = (id: string) => {
@@ -1154,10 +1144,65 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
             : '';
 
       let effectiveExchangeRate = currency === 'TRY' ? 1 : Number(exchangeRate) || 0;
+      let effectiveRateDate = tcmbRateDate || invoiceDate;
+      const shouldConvertToTry =
+        currency !== 'TRY' && convertForeignToTry && resolvedScenario !== 'IHRACAT';
+
       if (currency !== 'TRY' && (!(effectiveExchangeRate > 0) || effectiveExchangeRate === 1)) {
-        const fetchedRate = await loadTcmbRate(currency, invoiceDate, false);
-        effectiveExchangeRate = fetchedRate > 0 ? fetchedRate : (effectiveExchangeRate || 1);
+        const fetchedRes = await fetchTcmbRateForCurrency(currency, invoiceDate);
+        if (fetchedRes.success && fetchedRes.rate > 0) {
+          effectiveExchangeRate = fetchedRes.rate;
+          effectiveRateDate = fetchedRes.date || invoiceDate;
+          setExchangeRate(fetchedRes.rate);
+          setTcmbRateDate(effectiveRateDate);
+        } else if (shouldConvertToTry) {
+          toast.error(
+            fetchedRes.error ||
+              `TCMB ${currency} kuru çekilemediği için fatura TL'ye çevrilemedi. Lütfen kuru manuel girin veya tekrar deneyin.`
+          );
+          return;
+        } else if (!(effectiveExchangeRate > 0)) {
+          effectiveExchangeRate = 1;
+        }
       }
+
+      const rateMultiplier = shouldConvertToTry ? effectiveExchangeRate : 1;
+      const finalItems = shouldConvertToTry
+        ? normalizedItems.map((it) => ({
+            ...it,
+            price: roundUnitPrice4(Number(it.price || 0) * rateMultiplier),
+            netPrice: roundUnitPrice4(Number(it.netPrice || 0) * rateMultiplier),
+          }))
+        : normalizedItems;
+
+      const finalSubTotal = shouldConvertToTry ? roundCurrency2(totals.subTotal * rateMultiplier) : totals.subTotal;
+      const finalTaxTotal = shouldConvertToTry ? roundCurrency2(totals.taxTotal * rateMultiplier) : totals.taxTotal;
+      const finalGrandTotal = shouldConvertToTry ? roundCurrency2(totals.grandTotal * rateMultiplier) : totals.grandTotal;
+      const finalWithholdingAmount = shouldConvertToTry
+        ? roundCurrency2(totals.withholdingAmount * rateMultiplier)
+        : totals.withholdingAmount;
+      const finalPayableTaxTotal = shouldConvertToTry
+        ? roundCurrency2(totals.payableTaxTotal * rateMultiplier)
+        : totals.payableTaxTotal;
+      const finalSpecialBase = shouldConvertToTry
+        ? roundCurrency2(totals.cappedSpecialBase * rateMultiplier)
+        : totals.cappedSpecialBase;
+      const finalAccommodationTotal = shouldConvertToTry
+        ? roundCurrency2(totals.accommodationTotal * rateMultiplier)
+        : totals.accommodationTotal;
+
+      const tcmbNote =
+        currency !== 'TRY' && effectiveExchangeRate > 0
+          ? formatTcmbConversionNote({
+              originalCurrency: currency,
+              exchangeRate: effectiveExchangeRate,
+              exchangeRateDate: effectiveRateDate,
+              originalTotal: shouldConvertToTry ? roundCurrency2(totals.grandTotal) : undefined,
+              tryTotal: shouldConvertToTry ? finalGrandTotal : undefined,
+            })
+          : '';
+      const finalNotesText = appendTcmbConversionNote(notes, tcmbNote);
+      const finalCurrency = shouldConvertToTry ? 'TRY' : currency;
 
       const baseInvoiceRecord: any = {
         ...(isEditing ? editingInvoice : {}),
@@ -1172,12 +1217,24 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         customerDistrict: district.trim() || 'Merkez',
         customerEmail: email.trim(),
         customerPhone: phone.trim(),
-        amount: totals.grandTotal,
-        subTotal: totals.subTotal,
-        taxTotal: totals.taxTotal,
-        total: totals.grandTotal,
-        currency,
+        amount: finalGrandTotal,
+        subTotal: finalSubTotal,
+        taxTotal: finalTaxTotal,
+        total: finalGrandTotal,
+        currency: finalCurrency,
         exchangeRate: effectiveExchangeRate,
+        ...(shouldConvertToTry
+          ? {
+              originalCurrency: currency,
+              originalTotal: roundCurrency2(totals.grandTotal),
+              exchangeRateDate: effectiveRateDate,
+            }
+          : currency !== 'TRY'
+            ? {
+                exchangeRateDate: effectiveRateDate,
+                convertToTry: false,
+              }
+            : {}),
         type: isEArchive ? 'E-Arşiv Fatura' : 'E-Fatura',
         scenario: isEArchive ? 'EARSIVFATURA' : resolvedScenario,
         invoiceType: effectiveInvoiceType,
@@ -1188,17 +1245,17 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         withholdingCode: isWithholdingType && selectedTevkifat ? selectedTevkifat.code : '',
         withholdingReason: isWithholdingType && selectedTevkifat ? selectedTevkifat.name : '',
         withholdingRate: isWithholdingType && selectedTevkifat ? selectedTevkifat.ratioLabel : '',
-        withholdingAmount: isWithholdingType ? totals.withholdingAmount : 0,
-        payableTaxTotal: totals.payableTaxTotal,
+        withholdingAmount: isWithholdingType ? finalWithholdingAmount : 0,
+        payableTaxTotal: finalPayableTaxTotal,
         specialBaseCode: invoiceType === 'OZELMATRAH' ? specialBaseCode : '',
         specialBaseReason: invoiceType === 'OZELMATRAH' ? (selectedSpecialBase?.name || '') : '',
-        specialBaseAmount: invoiceType === 'OZELMATRAH' ? totals.cappedSpecialBase : 0,
+        specialBaseAmount: invoiceType === 'OZELMATRAH' ? finalSpecialBase : 0,
         specialBaseTaxRate: invoiceType === 'OZELMATRAH' ? Number(specialBaseTaxRate) || 0 : 0,
         exportRegisteredCode: invoiceType === 'IHRACKAYITLI' ? exportRegisteredCode : '',
         exportRegisteredReason: invoiceType === 'IHRACKAYITLI' ? (selectedExportRegistered?.name || '') : '',
         exportRegisteredDiibNo: invoiceType === 'IHRACKAYITLI' ? exportRegisteredDiibNo.trim() : '',
         accommodationTaxRate: invoiceType === 'KONAKLAMAVERGISI' ? Number(accommodationTaxRate) || 0 : 0,
-        accommodationTaxAmount: invoiceType === 'KONAKLAMAVERGISI' ? totals.accommodationTotal : 0,
+        accommodationTaxAmount: invoiceType === 'KONAKLAMAVERGISI' ? finalAccommodationTotal : 0,
         sgkInvoiceType: invoiceType === 'SGK' ? sgkInvoiceType : '',
         sgkPartyCode: invoiceType === 'SGK' ? sgkPartyCode.trim() : '',
         sgkPartyName: invoiceType === 'SGK' ? sgkPartyName.trim() : '',
@@ -1225,9 +1282,9 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         sourceUrn: isEArchive ? '' : (sourceUrn.trim() || settings.efatura_gb_alias || ''),
         destinationUrn: isEArchive ? '' : resolvedUrn,
         date: invoiceDate,
-        note: notes.trim(),
-        notes: notes.trim(),
-        items: normalizedItems,
+        note: finalNotesText,
+        notes: finalNotesText,
+        items: finalItems,
         xmlContent: '',
         status: 'Taslak' as const,
       };
@@ -1260,7 +1317,7 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         body: JSON.stringify({
           invoice: baseInvoiceRecord,
           customer: customerPayload,
-          items: normalizedItems,
+          items: finalItems,
           channel: resolvedChannel,
           autoDetectChannel: false,
           saveAsDraft: false,
@@ -1287,6 +1344,10 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
         invoiceType: data.invoiceType || baseInvoiceRecord.invoiceType,
         currency: data.currency || baseInvoiceRecord.currency,
         exchangeRate: data.exchangeRate || baseInvoiceRecord.exchangeRate,
+        ...(data.originalCurrency ? { originalCurrency: data.originalCurrency } : {}),
+        ...(data.originalTotal ? { originalTotal: data.originalTotal } : {}),
+        ...(data.exchangeRateDate ? { exchangeRateDate: data.exchangeRateDate } : {}),
+        ...(data.notes ? { note: data.notes, notes: data.notes } : {}),
         status: 'Gönderildi' as const,
         xmlContent: data.xmlContent || '',
         sourceUrn: data.sourceUrn || sourceUrn || '',
@@ -1818,8 +1879,8 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {currency !== 'TRY' && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-500">Kur (₺):</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-500">TCMB Kur (₺):</span>
                     <input
                       type="number"
                       min="0.0001"
@@ -1842,6 +1903,22 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                       <span className="text-[10px] font-mono text-slate-500">
                         TCMB {tcmbRateDate}
                       </span>
+                    )}
+                    {scenario !== 'IHRACAT' && (
+                      <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={convertForeignToTry}
+                          onChange={(e) => setConvertForeignToTry(e.target.checked)}
+                          className="rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span>TL'ye Çevirerek Kes</span>
+                        {convertForeignToTry && Number(exchangeRate) > 0 && totals.grandTotal > 0 && (
+                          <span className="font-mono font-bold text-emerald-700">
+                            (≈ {(totals.grandTotal * Number(exchangeRate)).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺)
+                          </span>
+                        )}
+                      </label>
                     )}
                   </div>
                 )}
