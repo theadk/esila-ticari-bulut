@@ -10,8 +10,8 @@ import {
 import { resolveGibUnitCode } from "../lib/gibTaxCodes";
 
 export const KOLAY_DESPATCH_ENDPOINTS = {
-  despatch: "https://servis.kolayentegrasyon.net/DespatchService/DespatchWS",
-  queryDespatch: "https://servis.kolayentegrasyon.net/QueryDespatchService/QueryDespatchWS",
+  despatch: "https://service.smartdonusum.com/DespatchService/DespatchWS",
+  queryDespatch: "https://service.smartdonusum.com/QueryDespatchService/QueryDespatchWS",
 } as const;
 
 export const KOLAY_DESPATCH_NAMESPACES = {

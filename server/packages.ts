@@ -52,6 +52,8 @@ export const VALID_MODULE_IDS = new Set([
   'satinalma',
   'ceksenet',
   'efatura',
+  'eirsaliye',
+  'emustahsil',
   'teklif',
   'mutabakat',
   'raporlar',
@@ -84,6 +86,7 @@ const PERIOD_DEFAULT_MONTHS: Record<BillingPeriod, number> = {
 };
 
 const ALL_MODULES = Array.from(VALID_MODULE_IDS);
+const LEGACY_ALL_MODULE_IDS = ALL_MODULES.filter((id) => id !== 'eirsaliye' && id !== 'emustahsil');
 const STANDARD_MODULES = [
   'dashboard',
   'hizlisatis',
@@ -93,6 +96,8 @@ const STANDARD_MODULES = [
   'siparisler',
   'kasa',
   'efatura',
+  'eirsaliye',
+  'emustahsil',
   'teklif',
   'ariza',
   'raporlar',
@@ -585,6 +590,64 @@ export function validatePackageInput(
   };
 }
 
+let hasSyncedNewModulesToPackages = false;
+
+async function syncNewModulesToFullPackages(): Promise<void> {
+  if (hasSyncedNewModulesToPackages) return;
+  hasSyncedNewModulesToPackages = true;
+
+  const fullPackageIds = new Set(['pkg-yillik', 'pkg-kurumsal']);
+  const now = new Date().toISOString();
+
+  const shouldUpgradeModules = (mods: string[]): string[] | null => {
+    const set = new Set(mods);
+    const hasAllLegacy = LEGACY_ALL_MODULE_IDS.every((id) => set.has(id));
+    if (!hasAllLegacy) return null;
+    if (set.has('eirsaliye') && set.has('emustahsil')) return null;
+    set.add('eirsaliye');
+    set.add('emustahsil');
+    return Array.from(set);
+  };
+
+  if (isMysqlActive()) {
+    try {
+      const pool = getPool();
+      const [rows]: any = await pool.query(
+        'SELECT id, modules FROM license_packages WHERE id IN (?, ?)',
+        ['pkg-yillik', 'pkg-kurumsal']
+      );
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          const parsed = parseModules(row?.modules);
+          const upgraded = shouldUpgradeModules(parsed);
+          if (upgraded) {
+            await pool.query(
+              'UPDATE license_packages SET modules = ?, updatedAt = ? WHERE id = ?',
+              [JSON.stringify(upgraded), now, row.id]
+            );
+          }
+        }
+      }
+    } catch {
+      // ignore and sync fallback store below
+    }
+  }
+
+  const fallbackRows = getFallbackTable('license_packages') || [];
+  for (const row of fallbackRows) {
+    if (!fullPackageIds.has(String(row?.id || ''))) continue;
+    const parsed = parseModules(row?.modules);
+    const upgraded = shouldUpgradeModules(parsed);
+    if (upgraded) {
+      updateFallbackRow('license_packages', String(row.id), '1111111111', {
+        ...row,
+        modules: upgraded,
+        updatedAt: now,
+      });
+    }
+  }
+}
+
 async function seedDefaultPackagesIfEmpty(): Promise<void> {
   const now = new Date().toISOString();
   if (isMysqlActive()) {
@@ -620,6 +683,8 @@ async function seedDefaultPackagesIfEmpty(): Promise<void> {
             ]
           );
         }
+      } else {
+        await syncNewModulesToFullPackages();
       }
       return;
     } catch {
@@ -632,6 +697,8 @@ async function seedDefaultPackagesIfEmpty(): Promise<void> {
     for (const pkg of DEFAULT_PACKAGES) {
       insertFallbackRow('license_packages', { ...pkg, createdAt: now, updatedAt: now });
     }
+  } else {
+    await syncNewModulesToFullPackages();
   }
 }
 

@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Search, Home, Users, Package, ShoppingCart, Settings, Box, FileText, ClipboardList, Truck, Sprout } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Search, Home, Users, Package, ShoppingCart, Settings, Box, FileText, ClipboardList, Truck, Sprout, MessageCircle } from 'lucide-react';
 import { useKeyboardShortcuts } from '../lib/useKeyboardShortcuts';
+import { toTurkishLower } from '../lib/turkishText';
 
 interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
   setActivePage: (page: string) => void;
+  tenantInfo?: any;
 }
 
 const pages = [
@@ -26,6 +28,7 @@ const pages = [
   { id: 'ceksenet', name: 'Çek & Senet', icon: FileText, shortcut: 'N' },
   { id: 'personel', name: 'Personel & İK', icon: Users, shortcut: 'P' },
   { id: 'crm', name: 'CRM & Kampanya', icon: Users, shortcut: 'G' },
+  { id: 'whatsapp', name: 'WhatsApp Business', icon: MessageCircle, shortcut: 'W' },
   { id: 'mutabakat', name: 'Mutabakat', icon: FileText, shortcut: 'O' },
   { id: 'ariza', name: 'Arıza & Teknik Servis', icon: ClipboardList, shortcut: 'Z' },
   { id: 'ajanda', name: 'Ajanda & Notlar', icon: ClipboardList, shortcut: 'J' },
@@ -35,14 +38,33 @@ const pages = [
   { id: 'ayarlar', name: 'Ayarlar', icon: Settings, shortcut: 'A' },
 ];
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, setActivePage }) => {
+export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose, setActivePage, tenantInfo }) => {
   const [search, setSearch] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const filteredPages = pages.filter(p => 
-    p.name.toLowerCase().includes(search.toLowerCase())
-  );
+  const allowedModules = useMemo<string[]>(() => {
+    if (!tenantInfo?.modules) return ['all'];
+    if (typeof tenantInfo.modules === 'string') {
+      try {
+        const parsed = JSON.parse(tenantInfo.modules);
+        return Array.isArray(parsed) ? parsed : ['all'];
+      } catch {
+        return ['all'];
+      }
+    }
+    return Array.isArray(tenantInfo.modules) ? tenantInfo.modules : ['all'];
+  }, [tenantInfo]);
+
+  const filteredPages = useMemo(() => {
+    const q = toTurkishLower(search.trim());
+    return pages.filter((p) => {
+      if (!allowedModules.includes('all') && p.id !== 'ayarlar' && p.id !== 'dashboard') {
+        if (!allowedModules.includes(p.id)) return false;
+      }
+      return !q || toTurkishLower(p.name).includes(q);
+    });
+  }, [allowedModules, search]);
 
   useEffect(() => {
     if (isOpen) {

@@ -399,6 +399,7 @@ const App: React.FC = () => {
         isOpen={isCommandPaletteOpen} 
         onClose={() => setIsCommandPaletteOpen(false)} 
         setActivePage={setActivePage} 
+        tenantInfo={tenantInfo}
       />
 
       <style>{`

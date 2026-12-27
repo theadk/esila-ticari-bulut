@@ -19,11 +19,14 @@ const DEFAULT_PERMISSIONS: UserPermissions = {
   ajanda: { view: true, create: false, edit: false, delete: false },
   depo: { view: true, create: false, edit: false, delete: false },
   efatura: { view: true, create: false, edit: false, delete: false },
+  eirsaliye: { view: true, create: false, edit: false, delete: false },
+  emustahsil: { view: true, create: false, edit: false, delete: false },
   mutabakat: { view: true, create: false, edit: false, delete: false },
   stoksayim: { view: true, create: false, edit: false, delete: false },
   raporlar: { view: true, create: false, edit: false, delete: false },
   izin_yonetimi: { view: false, create: false, edit: false, delete: false },
   crm: { view: true, create: false, edit: false, delete: false },
+  whatsapp: { view: true, create: false, edit: false, delete: false },
   terminal: { view: true, create: false, edit: false, delete: false },
   dokumanlar: { view: true, create: false, edit: false, delete: false },
 };
@@ -62,10 +65,20 @@ export const UsersSettings: React.FC = () => {
   };
 
   const handleEdit = (user: User) => {
+    const baseDefaults: UserPermissions = JSON.parse(JSON.stringify(DEFAULT_PERMISSIONS));
+    const existingPerms = user.permissions || ({} as Partial<UserPermissions>);
+    const mergedPerms: UserPermissions = {
+      ...baseDefaults,
+      ...existingPerms,
+      eirsaliye: existingPerms.eirsaliye || existingPerms.efatura || baseDefaults.eirsaliye,
+      emustahsil: existingPerms.emustahsil || existingPerms.efatura || baseDefaults.emustahsil,
+      whatsapp: existingPerms.whatsapp || baseDefaults.whatsapp,
+      dokumanlar: existingPerms.dokumanlar || baseDefaults.dokumanlar,
+    };
     setFormData({
       ...user,
       passwordHash: '',
-      permissions: user.permissions || JSON.parse(JSON.stringify(DEFAULT_PERMISSIONS))
+      permissions: mergedPerms
     });
     setIsEditing(true);
     setIsModalOpen(true);
@@ -311,11 +324,14 @@ export const UsersSettings: React.FC = () => {
                        ajanda: 'Ajanda',
                        depo: 'Depo',
                        efatura: 'E-Fatura',
+                       eirsaliye: 'E-İrsaliye',
+                       emustahsil: 'E-Müstahsil Makbuzu',
                        mutabakat: 'Mutabakat',
                        stoksayim: 'Stok Sayım',
                        raporlar: 'Raporlar',
                        izin_yonetimi: 'Personel İzin Yönetimi',
                        crm: 'CRM & Kampanya',
+                       whatsapp: 'WhatsApp Business',
                        dokumanlar: 'Dökümanlar'
                      }).map(([key, label]) => {
                        const permKey = key as keyof UserPermissions;

@@ -8031,11 +8031,16 @@ async function startServer() {
 
       const defaultModules = [
         "dashboard",
+        "hizlisatis",
+        "satislar",
         "cariler",
         "urunler",
         "depo",
         "siparisler",
         "kasa",
+        "efatura",
+        "eirsaliye",
+        "emustahsil",
         "personel",
         "teklif",
         "mutabakat",

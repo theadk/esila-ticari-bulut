@@ -58,7 +58,10 @@ export const hasPermission = (
     return action === 'view';
   }
 
-  const modulePerms = perms[module];
+  let modulePerms = perms[module];
+  if ((!modulePerms || typeof modulePerms !== 'object') && (module === 'eirsaliye' || module === 'emustahsil')) {
+    modulePerms = perms.efatura;
+  }
   if (!modulePerms || typeof modulePerms !== 'object') {
     if (module === 'izin_yonetimi') return false;
     return action === 'view';

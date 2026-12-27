@@ -346,11 +346,14 @@ export interface UserPermissions {
   ajanda: PermissionSet;
   depo: PermissionSet;
   efatura: PermissionSet;
+  eirsaliye?: PermissionSet;
+  emustahsil?: PermissionSet;
   mutabakat: PermissionSet;
   stoksayim: PermissionSet;
   raporlar: PermissionSet;
   izin_yonetimi?: PermissionSet;
   crm: PermissionSet;
+  whatsapp?: PermissionSet;
   terminal: PermissionSet;
   dokumanlar?: PermissionSet;
 }

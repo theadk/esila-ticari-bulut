@@ -303,6 +303,15 @@
       "status": "Başarılı",
       "errorMessage": null,
       "date": "2026-12-24T15:05:48.759Z"
+    },
+    {
+      "id": "1798367593520etvwpi",
+      "vkn": "1111111111",
+      "recipient": "ahdurko@gmail.com",
+      "subject": "⚠️ Kritik Uyarı: Veritabanı Bağlantısı Kesildi - Esila Ticari",
+      "status": "Başarılı",
+      "errorMessage": null,
+      "date": "2026-12-27T10:33:13.520Z"
     }
   ],
   "reminder_notes": [],
@@ -365,6 +374,8 @@
         "siparisler",
         "kasa",
         "efatura",
+        "eirsaliye",
+        "emustahsil",
         "teklif",
         "ariza",
         "raporlar"
@@ -402,6 +413,8 @@
         "satinalma",
         "ceksenet",
         "efatura",
+        "eirsaliye",
+        "emustahsil",
         "teklif",
         "mutabakat",
         "raporlar",
@@ -445,6 +458,8 @@
         "satinalma",
         "ceksenet",
         "efatura",
+        "eirsaliye",
+        "emustahsil",
         "teklif",
         "mutabakat",
         "raporlar",

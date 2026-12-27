@@ -173,6 +173,8 @@ const MODULES = [
   { id: 'satinalma', name: 'Satın Alma' },
   { id: 'ceksenet', name: 'Çek & Senet' },
   { id: 'efatura', name: 'E-Fatura' },
+  { id: 'eirsaliye', name: 'E-İrsaliye' },
+  { id: 'emustahsil', name: 'E-Müstahsil Makbuzu' },
   { id: 'teklif', name: 'Teklifler' },
   { id: 'mutabakat', name: 'Mutabakat' },
   { id: 'raporlar', name: 'Raporlar' },
@@ -195,6 +197,8 @@ const MODULE_PRESETS = {
     'siparisler',
     'kasa',
     'efatura',
+    'eirsaliye',
+    'emustahsil',
     'teklif',
     'ariza',
     'raporlar',
@@ -203,17 +207,23 @@ const MODULE_PRESETS = {
 };
 
 const parseTenantModules = (raw: any): string[] => {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
+  let list: string[] = [];
+  if (Array.isArray(raw)) {
+    list = raw.map((item) => String(item || '').trim()).filter(Boolean);
+  } else if (typeof raw === 'string') {
     try {
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      if (Array.isArray(parsed)) {
+        list = parsed.map((item) => String(item || '').trim()).filter(Boolean);
+      }
     } catch {
-      return [];
+      list = [];
     }
   }
-  return [];
+  if (list.includes('all')) {
+    return [...MODULE_PRESETS.all];
+  }
+  return Array.from(new Set(list));
 };
 
 export const SuperAdminDashboard: React.FC<{

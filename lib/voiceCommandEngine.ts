@@ -135,6 +135,8 @@ const ROUTE_DEFS: RouteDef[] = [
   { page: 'satinalma', label: 'Satın Alma', permission: 'satinalma', keywords: ['satin alma', 'satinalma', 'mal kabul', 'tedarik'] },
   { page: 'ceksenet', label: 'Çek & Senet', permission: 'ceksenet', keywords: ['cek senet', 'cekler', 'senetler', 'cek'] },
   { page: 'efatura', label: 'E-Fatura / E-Arşiv', permission: 'efatura', keywords: ['e fatura', 'efatura', 'e-fatura', 'e arsiv', 'earsiv', 'faturalar', 'fatura'] },
+  { page: 'eirsaliye', label: 'E-İrsaliye', permission: 'eirsaliye', keywords: ['e irsaliye', 'eirsaliye', 'e-irsaliye', 'irsaliyeler', 'irsaliye'] },
+  { page: 'emustahsil', label: 'E-Müstahsil Makbuzu', permission: 'emustahsil', keywords: ['e mustahsil', 'emustahsil', 'e-mustahsil', 'mustahsil', 'mustahsil makbuzu', 'e mm', 'emm'] },
   { page: 'dashboard', label: 'Ana Sayfa', keywords: ['ana sayfa', 'anasayfa', 'panel', 'dashboard', 'gosterge', 'baslangic'] },
   { page: 'cariler', label: 'Cariler', permission: 'cariler', keywords: ['cariler', 'cari hesaplar', 'cari', 'musteriler', 'musteri', 'tedarikciler'] },
   { page: 'urunler', label: 'Ürünler & Stok', permission: 'urunler', keywords: ['urunler', 'urun listesi', 'stoklar', 'envanter'] },

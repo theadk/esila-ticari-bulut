@@ -28,8 +28,12 @@ import {
   Trash2,
   TrendingUp,
   ShieldCheck,
-  Mic
+  Mic,
+  Truck,
+  Sprout,
+  MessageCircle
 } from 'lucide-react';
+import { toTurkishLower } from '../lib/turkishText';
 
 export const UserManual: React.FC = () => {
   const [activeSection, setActiveSection] = useState<
@@ -43,6 +47,8 @@ export const UserManual: React.FC = () => {
     | 'satinalma'
     | 'uretim'
     | 'efatura'
+    | 'eirsaliye'
+    | 'emustahsil'
     | 'depo'
     | 'sayim'
     | 'kasa'
@@ -55,6 +61,7 @@ export const UserManual: React.FC = () => {
     | 'raporlar'
     | 'teklif'
     | 'ayarlar'
+    | 'whatsapp'
     | 'sesliasistan'
     | 'lisansodeme'
   >('dashboard');
@@ -68,7 +75,7 @@ export const UserManual: React.FC = () => {
 
   const sectionsList = [
     { id: 'dashboard', label: '1. Panel (Dashboard)', icon: LayoutDashboard },
-    { id: 'hizlisatis', label: '2. Hızlı Satış (POS)', icon: Zap },
+    { id: 'hizlisatis', label: '2. Hızlı Satış (POS) & Satışlar', icon: Zap },
     { id: 'terminal', label: '3. El Terminali & Mobil Barkod', icon: ScanLine },
     { id: 'cariler', label: '4. Cari Yönetimi', icon: Users },
     { id: 'crm', label: '5. CRM & Kampanya', icon: Users },
@@ -76,25 +83,28 @@ export const UserManual: React.FC = () => {
     { id: 'siparisler', label: '7. Sipariş Yönetimi', icon: ShoppingCart },
     { id: 'satinalma', label: '8. Satın Alma Yönetimi', icon: ShoppingBag },
     { id: 'uretim', label: '9. Üretim & Reçete (BOM)', icon: Factory },
-    { id: 'efatura', label: '10. E-Fatura & Termal E-Arşiv', icon: FileText },
-    { id: 'depo', label: '11. Çoklu Depo & Sevk', icon: Warehouse },
-    { id: 'sayim', label: '12. Stok Sayım & Denetim', icon: ScanLine },
-    { id: 'kasa', label: '13. Kasa & Gider Yönetimi', icon: Wallet },
-    { id: 'ceksenet', label: '14. Çek & Senet Takibi', icon: DollarSign },
-    { id: 'dokumanlar', label: '15. Döküman Yönetimi', icon: BookOpen },
-    { id: 'personel', label: '16. Personel, Puantaj & İzin', icon: UserCheck },
-    { id: 'mutabakat', label: '17. Cari Mutabakat (Dijital)', icon: Handshake },
-    { id: 'ariza', label: '18. Arıza & Teknik Servis', icon: Wrench },
-    { id: 'ajanda', label: '19. Ajanda & Hatırlatıcı', icon: CalendarDays },
-    { id: 'raporlar', label: '20. Finansal Raporlar & Nakit Akışı', icon: TrendingUp },
-    { id: 'teklif', label: '21. Teklif & Bulut Onay', icon: FileBadge },
-    { id: 'ayarlar', label: '22. Ayarlar, DB İzleme & Yedekleme', icon: SettingsIcon },
-    { id: 'sesliasistan', label: '23. Sesli Asistan & Komut Paleti', icon: Mic },
-    { id: 'lisansodeme', label: '24. Lisans & Havale/EFT Bildirimi', icon: Landmark },
+    { id: 'efatura', label: '10. E-Fatura, E-Arşiv & TCMB Kur', icon: FileText },
+    { id: 'eirsaliye', label: '11. E-İrsaliye & Depo Mal Kabul', icon: Truck },
+    { id: 'emustahsil', label: '12. E-Müstahsil Makbuzu (E-MM)', icon: Sprout },
+    { id: 'depo', label: '13. Çoklu Depo & Sevk', icon: Warehouse },
+    { id: 'sayim', label: '14. Sesli & Barkodlu Stok Sayım', icon: ScanLine },
+    { id: 'kasa', label: '15. Kasa & Gider Yönetimi', icon: Wallet },
+    { id: 'ceksenet', label: '16. Çek & Senet Takibi', icon: DollarSign },
+    { id: 'dokumanlar', label: '17. Döküman Yönetimi', icon: BookOpen },
+    { id: 'personel', label: '18. Personel, Puantaj & İzin', icon: UserCheck },
+    { id: 'mutabakat', label: '19. Cari Mutabakat (Dijital)', icon: Handshake },
+    { id: 'ariza', label: '20. Arıza, Servis & Siparişe Çevirme', icon: Wrench },
+    { id: 'ajanda', label: '21. Ajanda & Hatırlatıcı', icon: CalendarDays },
+    { id: 'raporlar', label: '22. Finansal Raporlar & Nakit Akışı', icon: TrendingUp },
+    { id: 'teklif', label: '23. Teklif & Bulut Onay', icon: FileBadge },
+    { id: 'ayarlar', label: '24. Ayarlar, DB İzleme & Yedekleme', icon: SettingsIcon },
+    { id: 'whatsapp', label: '25. WhatsApp Business Entegrasyonu', icon: MessageCircle },
+    { id: 'sesliasistan', label: '26. Sesli Asistan & Komut Paleti', icon: Mic },
+    { id: 'lisansodeme', label: '27. Lisans, Süper Admin & Ödeme', icon: Landmark },
   ];
 
   const filteredSections = sectionsList.filter((s) =>
-    s.label.toLowerCase().includes(searchTerm.toLowerCase())
+    toTurkishLower(s.label).includes(toTurkishLower(searchTerm))
   );
 
   return (
@@ -107,7 +117,7 @@ export const UserManual: React.FC = () => {
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight font-sans">ESİLA TİCARİ MODÜLER KULLANIM REHBERİ</h1>
           </div>
           <p className="text-emerald-100 text-sm md:text-base mt-2 max-w-2xl">
-            Sistem içindeki tüm <strong>24 ana modülün</strong> güncel çalışma prensipleri, yeni eklenen operasyonel özellikler, görsel arayüz simülasyonları ve kurumsal iş akışları aşağıda detaylı olarak listelenmiştir.
+            Sistem içindeki tüm <strong>{sectionsList.length} ana modülün</strong> güncel çalışma prensipleri, E-İrsaliye, E-Müstahsil Makbuzu, TCMB dövizli fatura dönüşümü, sesli stok sayımı ve Süper Admin yetkilendirme akışları aşağıda detaylı olarak listelenmiştir.
           </p>
         </div>
         <button
@@ -178,7 +188,7 @@ export const UserManual: React.FC = () => {
             <div className="flex justify-between items-center">
               <div>
                 <h1 className="text-4xl font-extrabold text-emerald-800 m-0">ESİLA TİCARİ ERP</h1>
-                <p className="text-gray-600 text-xs m-1">Kapsamlı Bulut Entegre Ticari Otomasyon ve Kurumsal Kaynak Yönetimi Kılavuzu (v4.5 Güncel Sürüm)</p>
+                <p className="text-gray-600 text-xs m-1">Kapsamlı Bulut Entegre Ticari Otomasyon ve Kurumsal Kaynak Yönetimi Kılavuzu (v5.0 Güncel Sürüm)</p>
               </div>
               <div className="text-right">
                 <span className="font-bold text-xs bg-emerald-50 text-emerald-800 px-3 py-1 rounded border border-emerald-200 uppercase">Resmi Modüler El Kitabı</span>
@@ -370,6 +380,13 @@ export const UserManual: React.FC = () => {
               <div className="bg-slate-50 p-2.5 border rounded-lg text-center"><span className="font-mono bg-white border px-1.5 py-0.5 rounded shadow-xs font-bold text-gray-800 mr-2">F4</span> <span className="font-semibold text-blue-800">Kredi Kartı</span></div>
               <div className="bg-slate-50 p-2.5 border rounded-lg text-center"><span className="font-mono bg-white border px-1.5 py-0.5 rounded shadow-xs font-bold text-gray-800 mr-2">F5</span> <span className="font-semibold text-amber-800">Cariye Veresiye</span></div>
             </div>
+
+            <h3 className="text-base font-bold text-gray-800 mt-5">2.3 Satışlar Listesi, E-İrsaliye Kesimi ve Dövizli Satış Yönetimi</h3>
+            <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
+              <li><strong>Doğrudan Satış Listesi Görünümü:</strong> <em>Satışlar</em> sayfası açıldığında tüm perakende ve cari satış kayıtları sade, hızlı filtrelenebilir liste formatında doğrudan önünüze gelir.</li>
+              <li><strong>Satıştan Tekli &amp; Toplu E-İrsaliye Kesimi:</strong> Her satış satırındaki <strong>E-İrsaliye</strong> aksiyonu ile doğrudan sevkiyat belgesi kesebilir veya birden fazla satışı seçerek toplu e-irsaliye oluşturabilirsiniz.</li>
+              <li><strong>Dövizli Satışlarda TCMB Kuru ile TL Fatura:</strong> USD, EUR veya GBP cinsinden yapılan satışlar faturalandırılırken sistem TCMB günlük döviz satış kurunu otomatik çeker, kalemleri TL'ye çevirir ve kur bilgisini fatura üzerine yazar.</li>
+            </ul>
           </section>
 
           {/* ========================================================= */}
@@ -683,30 +700,137 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">10.1 Akıllı Mükellef Sorgulama, Taslak Kayıt ve Termal E-Arşiv</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">10.1 Akıllı Mükellef Sorgulama, Ticari Senaryo, Taslak Kayıt ve Termal E-Arşiv</h3>
             <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
-              <li><strong>Mükellef Otomatik Algılama:</strong> Müşteriye ait VKN veya TCKN sorgulandığında alıcının E-Fatura mükellefi olup olmadığı otomatik denetlenir; mükellef ise E-Fatura, değilse E-Arşiv Fatura senaryosu seçilir.</li>
+              <li><strong>Mükellef Otomatik Algılama &amp; Ticari Senaryo:</strong> Müşteriye ait VKN veya TCKN sorgulandığında alıcının E-Fatura mükellefi olup olmadığı otomatik denetlenir; E-Fatura gönderimlerinde varsayılan olarak <strong>Ticari Fatura</strong> senaryosu kullanılır ve çok kalemli satışların tüm satırları eksiksiz olarak XML'e aktarılır.</li>
               <li><strong>Taslak E-Fatura Yönetimi:</strong> Faturayı resmileştirmeden önce <strong>Taslak</strong> olarak kaydedebilir, sonradan kalemlerini, para birimini veya dipnotlarını düzenleyip onaylayabilirsiniz.</li>
               <li><strong>Termal E-Arşiv (80mm POS Yazıcı):</strong> Perakende ve saha satışlarında A4 yazıcıya ihtiyaç duymadan, karekodlu (QR) resmi E-Arşiv faturanızı 80mm termal fiş yazıcısından anında basabilirsiniz.</li>
             </ul>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">10.2 Gelen Faturaların Otomatik Cari ve Ürün Eşleştirmesi</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">10.2 Gelen Faturalarda Tam Cari Kimlik Bilgileri ve Otomatik Eşleştirme</h3>
             <ul className="text-sm space-y-2 text-gray-650 pl-5 list-disc mt-1.5">
-              <li><strong>Otomatik Cari Kaydı:</strong> Gelen faturayı kesen firma sisteminizde kayıtlı değilse, XML dosyasındaki VKN, Unvan ve Adres bilgilerini ayrıştırarak yeni bir <strong>Tedarikçi Cari Kartı</strong> açar.</li>
+              <li><strong>Eksiksiz Cari Kart Bilgisi Alma:</strong> Gelen e-fatura XML içeriğinden satıcının <strong>tam ünvanı, VKN/TCKN, vergi dairesi, e-posta adresi, telefon numarası ve açık adresi (il/ilçe/mahalle/cadde)</strong> eksiksiz ayrıştırılır; mevcut cari kart güncellenir veya kayıtlı değilse otomatik yeni tedarikçi cari kartı açılır.</li>
               <li><strong>Otomatik Ürün Eşleştirme ve Stok Girişi:</strong> Gelen faturadaki ürün kalemlerini envanterinizle eşleştirerek stoğunu artırır; sistemde olmayan ürünleri otomatik olarak yeni ürün kartı olarak tanımlar.</li>
               <li><strong>Otomatik Ödeme Hatırlatıcı Takvimi:</strong> Faturanın vade tarihini ayrıştırarak <strong>Ajanda</strong> modülüne otomatik ödeme hatırlatması ekler.</li>
+            </ul>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">10.3 Dövizli Satışlarda TCMB Kuru ile Otomatik TL Fatura Dönüşümü</h3>
+            <ul className="text-sm space-y-2 text-gray-650 pl-5 list-disc mt-1.5">
+              <li><strong>Canlı TCMB Kur Çekimi:</strong> USD, EUR, GBP gibi yabancı para birimleriyle oluşturulan satış ve siparişlerde fatura kesimi sırasında <strong>T.C. Merkez Bankası (TCMB)</strong> günlük döviz satış kuru otomatik çekilir.</li>
+              <li><strong>Tam TL Hesaplama &amp; Kur İbaresi:</strong> Tüm satır birim fiyatları, iskonto, KDV ve genel toplam tutarları anlık TCMB kuru üzerinden <strong>TL (TRY)</strong> cinsine dönüştürülür. Kullanılan <strong>TCMB döviz kuru, kur tarihi ve orijinal döviz tutarı</strong> hem resmi UBL-TR XML fatura notlarına hem de A4 ve 80mm termal çıktılara otomatik yazdırılır.</li>
             </ul>
           </section>
 
           {/* ========================================================= */}
-          {/* 11. ÇOKLU DEPO & SEVK (DEPO) */}
+          {/* 11. E-İRSALİYE & DEPO MAL KABUL (EIRSALIYE) */}
+          {/* ========================================================= */}
+          <section className={`section-block transition-opacity duration-200 ${activeSection === 'eirsaliye' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
+            <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
+              <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
+                <Truck className="w-5 h-5" />
+              </span>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">11. E-İrsaliye Yönetimi (Giden/Gelen) ve Depo Mal Kabul Onayı</h2>
+            </div>
+
+            <p className="text-sm md:text-base text-gray-600 leading-relaxed">
+              Mal sevkiyatlarınızı GİB standartlarında UBL-TR <strong>DespatchAdvice</strong> formatında elektronik olarak düzenlemenizi, satış kayıtlarından doğrudan irsaliye kesmenizi ve tedarikçilerden gelen e-irsaliyeleri <strong>Depo Mal Kabul</strong> süreciyle onaylayarak stoğa almanızı sağlayan tam entegre sevkiyat modülüdür.
+            </p>
+
+            {/* Portal Visual Mockup: E-İrsaliye */}
+            <div className="my-6 border border-emerald-800/15 rounded-xl bg-slate-900 text-slate-100 p-4">
+              <div className="flex justify-between items-center border-b border-slate-800 pb-2 mb-3 text-[10px]">
+                <span className="font-bold text-emerald-400 uppercase tracking-wider">ESİLA E-İRSALİYE // SEVKİYAT &amp; MAL KABUL</span>
+                <span className="bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded font-bold">GİB UBL-TR 1.2 Aktif</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="bg-slate-850 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                  <span className="text-[9px] text-emerald-400 font-bold uppercase block">Giden E-İrsaliye (Satıştan / Manuel)</span>
+                  <p className="text-[11px] font-bold text-white m-0">İrsaliye No: IRS2026000000142</p>
+                  <p className="text-[10px] text-slate-300 m-0">Şoför, Araç Plakası, Taşıyıcı VKN ve Fiili Sevk Saati ile tek tıkla gönderim.</p>
+                </div>
+                <div className="bg-slate-850 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                  <span className="text-[9px] text-amber-400 font-bold uppercase block">Gelen E-İrsaliye → Depo Mal Kabul</span>
+                  <p className="text-[11px] font-bold text-white m-0">Hedef Depo: Merkez Ana Depo</p>
+                  <p className="text-[10px] text-slate-300 m-0">Kabul / Kısmi Kabul yanıtı (ReceiptAdvice) + seçili depoya otomatik stok girişi.</p>
+                </div>
+              </div>
+            </div>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">11.1 Satışlardan ve Manuel Olarak Giden E-İrsaliye Kesimi</h3>
+            <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
+              <li><strong>Satışlar Ekranından Doğrudan Kesim:</strong> <em>Satışlar</em> listesindeki her kaydın yanından veya çoklu seçimle seçili satışlar için doğrudan <strong>E-İrsaliye</strong> oluşturabilirsiniz.</li>
+              <li><strong>Otomatik Seri &amp; GB/PK Etiket Çekimi:</strong> Entegratör web servisinden firmanıza tanımlı Gönderici Birim (GB), Posta Kutusu (PK) etiketleri ve irsaliye seri ön ekleri tek tıkla senkronize edilir.</li>
+              <li><strong>Sevkiyat &amp; Taşıyıcı Bilgileri:</strong> Fiili sevk tarihi/saati, araç plakası, şoför ad-soyad/TCKN veya kargo/taşıyıcı firma bilgileriyle eksiksiz UBL-TR irsaliye çıktısı ve PDF/A4 yazdırma desteklenir.</li>
+            </ul>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">11.2 Gelen E-İrsaliyelerin Depo Mal Kabul Onayına Gönderilmesi</h3>
+            <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
+              <li><strong>Depo Seçimli Mal Kabul Onayı:</strong> Tedarikçilerden gelen e-irsaliyeler <em>Gelen E-İrsaliyeler</em> sekmesinde listelenir ve <strong>Depo Mal Kabul Onayı</strong> penceresi üzerinden teslim alınan hedef depo seçilir.</li>
+              <li><strong>Miktar Doğrulama &amp; İrsaliye Yanıtı:</strong> Gelen ürün kalemleri tek tek kontrol edilerek tam kabul, kısmi kabul veya eksik/red miktarları girilir; resmi <strong>İrsaliye Yanıtı (ReceiptAdvice)</strong> gönderilir.</li>
+              <li><strong>Otomatik Stok ve Cari Güncelleme:</strong> Mal kabul onaylandığı anda kabul edilen miktarlar seçtiğiniz deponun envanterine otomatik olarak giriş yapılır ve stok hareket geçmişine işlenir.</li>
+            </ul>
+          </section>
+
+          {/* ========================================================= */}
+          {/* 12. E-MÜSTAHSİL MAKBUZU (EMUSTAHSIL) */}
+          {/* ========================================================= */}
+          <section className={`section-block transition-opacity duration-200 ${activeSection === 'emustahsil' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
+            <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
+              <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
+                <Sprout className="w-5 h-5" />
+              </span>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">12. E-Müstahsil Makbuzu (E-MM), Alış İşlemi, Toplu Gönderim &amp; Excel Aktarım</h2>
+            </div>
+
+            <p className="text-sm md:text-base text-gray-600 leading-relaxed">
+              Deftere tabi olmayan çiftçi ve müstahsillerden yapılan tarımsal/hayvansal ürün alımlarında resmi <strong>E-Müstahsil Makbuzu (E-MM)</strong> düzenlemenizi, alış kaydı oluşturup tekli veya toplu makbuz kesmenizi ve Excel dosyasından toplu veri aktarmanızı sağlayan tam entegre modüldür.
+            </p>
+
+            {/* Portal Visual Mockup: E-Müstahsil */}
+            <div className="my-6 border border-emerald-800/15 rounded-xl bg-slate-900 text-slate-100 p-4">
+              <div className="flex justify-between items-center border-b border-slate-800 pb-2 mb-3 text-[10px]">
+                <span className="font-bold text-emerald-400 uppercase tracking-wider">ESİLA E-MÜSTAHSİL // ALIŞ &amp; TOPLU E-MM</span>
+                <span className="bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded font-bold">Web Servis Seri No + Excel Aktarım</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                <div className="bg-slate-850 border border-slate-800 rounded-lg p-2.5">
+                  <span className="text-[9px] text-emerald-400 font-bold uppercase block">1. Alış &amp; Direkt E-MM</span>
+                  <p className="text-[10px] text-slate-300 m-0 mt-1">Müstahsil alışı kaydedilir, stok ve cari işlenir, tek tıkla E-MM kesilir.</p>
+                </div>
+                <div className="bg-slate-850 border border-slate-800 rounded-lg p-2.5">
+                  <span className="text-[9px] text-amber-400 font-bold uppercase block">2. Toplu Seçim &amp; Gönderim</span>
+                  <p className="text-[10px] text-slate-300 m-0 mt-1">Seçili alış kayıtları sırayla resmi E-MM olarak entegratöre iletilir.</p>
+                </div>
+                <div className="bg-slate-850 border border-slate-800 rounded-lg p-2.5">
+                  <span className="text-[9px] text-blue-400 font-bold uppercase block">3. Excel İçeri Aktarım</span>
+                  <p className="text-[10px] text-slate-300 m-0 mt-1">Hazır Excel şablonu ile onlarca müstahsil alışı saniyeler içinde yüklenir.</p>
+                </div>
+              </div>
+            </div>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">12.1 Web Servisten Seri No Çekme &amp; Yasal Kesinti Hesaplama</h3>
+            <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
+              <li><strong>Web Servisten Otomatik Seri Çekme:</strong> Entegratör hesabınızda tanımlı <strong>E-MM seri ön ekleri</strong> ve güncel sıra numaraları web servisten otomatik çekilir; manuel seri hatası önlenir.</li>
+              <li><strong>Otomatik Kesinti Hesaplaması:</strong> Gelir Vergisi Stopajı (GV), SGK/Bağ-Kur kesintisi, Ticaret Borsası tescil ücreti ve Mera Fonu oranları brüt tutar üzerinden otomatik hesaplanarak net ödenecek tutar belirlenir.</li>
+            </ul>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">12.2 Müstahsil Alış İşlemi, Toplu E-MM Gönderimi ve Excel Aktarımı</h3>
+            <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
+              <li><strong>Alış Sonrası Direkt E-MM Kesimi:</strong> <em>Alış İşlemleri</em> sekmesinden yeni müstahsil alışı oluşturduğunuzda ürün stoğa, tutar cari hesaba işlenir ve tek tıkla anında <strong>E-MM Kes</strong> butonuyla resmi makbuza dönüştürülür.</li>
+              <li><strong>Çoklu Seçimle Toplu Gönderim:</strong> Henüz makbuzu kesilmemiş birden fazla alış kaydını onay kutularıyla seçip <strong>Seçilenleri Toplu E-MM Gönder</strong> butonuyla arka arkaya resmi makbuz olarak iletebilirsiniz.</li>
+              <li><strong>Excel ile Toplu İçeri Aktarım:</strong> <strong>Excel Şablonu İndir</strong> ile örnek dosyayı indirip çiftçi TCKN, ad-soyad, ürün, miktar, birim fiyat ve kesinti oranlarını doldurarak <strong>Excel'den Aktar</strong> butonuyla tüm kayıtları tek seferde sisteme yükleyebilirsiniz.</li>
+            </ul>
+          </section>
+
+          {/* ========================================================= */}
+          {/* 13. ÇOKLU DEPO & SEVK (DEPO) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'depo' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <Warehouse className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-855 my-0">11. Çoklu Depo Yönetimi & Depolar Arası Sevk (Transfer)</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-855 my-0">13. Çoklu Depo Yönetimi, Depolar Arası Sevk ve Mal Kabul</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
@@ -749,21 +873,21 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">11.1 Çoklu Depo Çalışma Akışı</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">13.1 Çoklu Depo Çalışma Akışı ve Gelen E-İrsaliye Mal Kabulü</h3>
             <p className="text-sm text-gray-700 leading-relaxed">
-              Her ürünün tanımlanan her deponun gözünde ayrı stok miktarları tutulur. Şubeler veya depolar arası ürün gönderirken <strong>Depolar Arası Sevk Fişi</strong> kullanılır. Fiş onaylandığında kaynak depodaki stok miktarı azalırken hedef depodaki stok miktarı otomatik olarak artar ve sevk irsaliyesi basılabilir.
+              Her ürünün tanımlanan her deponun gözünde ayrı stok miktarları tutulur. Şubeler veya depolar arası ürün gönderirken <strong>Depolar Arası Sevk Fişi</strong> kullanılır. Fiş onaylandığında kaynak depodaki stok miktarı azalırken hedef depodaki stok miktarı otomatik olarak artar ve sevk irsaliyesi basılabilir. Ayrıca <strong>Depo → Mal Kabul</strong> akışı üzerinden gelen E-İrsaliyeler ilgili depoya onaylanarak fiziki stok girişi doğrudan kayıt altına alınır.
             </p>
           </section>
 
           {/* ========================================================= */}
-          {/* 12. STOK SAYIM & DENETİM (SAYIM) */}
+          {/* 14. STOK SAYIM & DENETİM (SAYIM) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'sayim' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <ScanLine className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-855 my-0">12. Stok Sayımı ve Fiili Envanter Sapma Denetimi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-855 my-0">14. Sesli &amp; Barkodlu Stok Sayımı ve Fiili Envanter Sapma Denetimi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
@@ -808,21 +932,23 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">12.1 Sayım Onaylama ve Mobil Kamera ile Sayım</h3>
-            <p className="text-sm text-gray-700 leading-relaxed">
-              Mağaza personeli el terminali veya cep telefonu kamerası ile rafları taratıp sayılan adeti sisteme girdiğinde, sistem anlık olarak karşılaştırma raporu üretir. Yönetici <strong>Sayımı Onayla ve Stoğu Güncelle</strong> butonuna bastığı an bilgisayardaki stoklar otomatik olarak fiili sayılan gerçek sayılara eşitlenir.
-            </p>
+            <h3 className="text-base font-bold text-gray-800 mt-4">14.1 Sayım Onaylama, Mobil Kamera ve Sesli Stok Sayımı</h3>
+            <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
+              <li><strong>Barkod &amp; Kamera ile Hızlı Sayım:</strong> Mağaza personeli el terminali veya cep telefonu kamerası ile rafları taratıp sayılan adeti sisteme girdiğinde, sistem anlık olarak sapma raporu üretir. <strong>Sayımı Onayla ve Stoğu Güncelle</strong> butonuna basıldığında stoklar fiili sayılan adetlere eşitlenir.</li>
+              <li><strong>Sesli Stok Sayımı (Eller Serbest):</strong> Mikrofon butonunu aktif ederek <em>"Mouse 25 adet"</em> veya <em>"Kablo ekle 10"</em> gibi Türkçe sesli komutlarla barkod okutmadan hızlı stok sayımı yapabilirsiniz.</li>
+              <li><strong>Türkçe Büyük/Küçük Harf Duyarsız Akıllı Eşleştirme:</strong> Ürün kartlarınız tamamen BÜYÜK HARF, küçük harf veya karışık yazılmış olsa dahi Türkçe karakterler (<code>I/ı, İ/i, Ş/ş, Ğ/ğ, Ü/ü, Ö/ö, Ç/ç</code>) otomatik normalize edilerek sesli sayımda ürünler eksiksiz bulunur.</li>
+            </ul>
           </section>
 
           {/* ========================================================= */}
-          {/* 13. KASA & NAKİT AKIŞI (KASA) */}
+          {/* 15. KASA & NAKİT AKIŞI (KASA) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'kasa' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <Wallet className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">13. Finansal Kasa, Banka POS ve Genel Gider Yönetimi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">15. Finansal Kasa, Banka POS ve Genel Gider Yönetimi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
@@ -855,28 +981,28 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">13.1 Günlük Kasa Kapatma ve Gider Tasnifi</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">15.1 Günlük Kasa Kapatma ve Gider Tasnifi</h3>
             <p className="text-sm text-gray-700 leading-relaxed">
               Her akşam gün sonu alınırken fiziki çekmecedeki nakit para ile sistemdeki "Nakit Kasası" bakiyesi mutabık kılınır. Gider kaydederken kategori seçilmesi, Raporlar modülündeki <strong>Nakit Akışı</strong> ve <strong>Kar/Zarar</strong> analizlerine doğrudan yansır.
             </p>
           </section>
 
           {/* ========================================================= */}
-          {/* 14. ÇEK & SENET TAKİBİ */}
+          {/* 16. ÇEK & SENET TAKİBİ */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'ceksenet' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <DollarSign className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">14. Çek & Senet Portföy Takibi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">16. Çek &amp; Senet Portföy Takibi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
               Alınan ve verilen çeklerin/senetlerin vade, portföy durumu, ciro, banka tahsilat ve karşılıksız/protesto gibi aşamalarını dijital olarak yönetebileceğiniz finansal evrak takip merkezidir.
             </p>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">14.1 Portföy & Ciro İşlemleri</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">16.1 Portföy &amp; Ciro İşlemleri</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc mt-1.5">
               <li>Müşterilerden tahsilat olarak alınan çekler sistemde "Portföyde" durumunda saklanır ve cari bakiyeden düşülür.</li>
               <li>Portföydeki müşteri çeklerini ödeme olarak tedarikçinize ciro edebilir, tek tıkla "Ciro Edildi" konumuna güncelleyebilirsiniz.</li>
@@ -885,21 +1011,21 @@ export const UserManual: React.FC = () => {
           </section>
 
           {/* ========================================================= */}
-          {/* 15. DÖKÜMAN YÖNETİMİ */}
+          {/* 17. DÖKÜMAN YÖNETİMİ */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'dokumanlar' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <BookOpen className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">15. Kurumsal Döküman ve Dijital Arşiv Yönetimi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">17. Kurumsal Döküman ve Dijital Arşiv Yönetimi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
               Fatura, teklif, irsaliye, sözleşme, imza sirküleri ve vergi levhası gibi kurum içi veya carilerle ilgili resmi belgeleri bulut depolama mantığıyla saklayan, etiket ve kategori tabanlı akıllı dosya arşiv modülüdür.
             </p>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">15.1 Akıllı Kategorilendirme ve Hızlı Arama</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">17.1 Akıllı Kategorilendirme ve Hızlı Arama</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc mt-1.5">
               <li>Dosyaları türlerine göre (Fatura, Teklif, Sözleşme, Resmi Evrak vb.) otomatik simgelerle görüntüleyebilirsiniz.</li>
               <li>Eklediğiniz dosyalara özel etiketler ekleyerek binlerce belge arasından saniyeler içinde filtreleme yapabilirsiniz.</li>
@@ -914,7 +1040,7 @@ export const UserManual: React.FC = () => {
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <UserCheck className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-855 my-0">16. Personel, Puantaj, Maaş Bordrosu & Granüler İzin Yetkileri</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-855 my-0">18. Personel, Puantaj, Maaş Bordrosu &amp; Granüler İzin Yetkileri</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
@@ -924,7 +1050,7 @@ export const UserManual: React.FC = () => {
             {/* Portal Visual Mockup: Personel */}
             <div className="my-6 border border-gray-200 rounded-xl bg-slate-50 p-4">
               <div className="flex justify-between items-center text-[10px] text-gray-500 border-b pb-2 mb-3">
-                <span className="font-bold uppercase text-emerald-800">Sanal Ekran: Kısıtlı Kullanıcı İzin & Bordro Paneli</span>
+                <span className="font-bold uppercase text-emerald-800">Sanal Ekran: Kısıtlı Kullanıcı İzin &amp; Bordro Paneli</span>
                 <span className="text-xs bg-red-55 text-red-800 font-bold px-1.5 rounded">Granüler Yetki Aktif</span>
               </div>
 
@@ -937,30 +1063,30 @@ export const UserManual: React.FC = () => {
                 <p className="text-[10px] m-0 text-gray-400">Modül Yetkilendirme Matrisi:</p>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[10px] leading-relaxed">
                   <div className="p-1 px-2 rounded bg-emerald-50 text-emerald-800 font-bold border border-emerald-150">✓ Hızlı Satış POS (Aktif)</div>
-                  <div className="p-1 px-2 rounded bg-emerald-50 text-emerald-800 font-bold border border-emerald-150">✓ Cari Kart Ekleme</div>
+                  <div className="p-1 px-2 rounded bg-emerald-50 text-emerald-800 font-bold border border-emerald-150">✓ E-Fatura / E-İrsaliye</div>
                   <div className="p-1 px-2 rounded bg-rose-50 text-rose-800 font-bold border border-rose-150">✗ Personel İzin Yönetimi</div>
                   <div className="p-1 px-2 rounded bg-rose-50 text-rose-800 font-bold border border-rose-150">✗ Kasa Gelir/Gider Girişi</div>
                 </div>
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">16.1 Puantaj, Maaş Bordrosu ve Personel Self-Servis Portalı</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">18.1 Puantaj, Maaş Bordrosu ve Personel Self-Servis Portalı</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Puantaj ve Mesai Hesaplama:</strong> Çalışanların aylık çalışma günleri, fazla mesai saatleri, kesintiler, avanslar ve primler üzerinden net hak edişleri otomatik hesaplanır.</li>
               <li><strong>Resmi Maaş Bordrosu Çıktısı:</strong> Hesaplanan maaşlar için imzalı A4 Maaş Bordrosu ve Tediye Pusulası oluşturulur.</li>
-              <li><strong>Personel Portalı & Zimmet Takibi:</strong> Personeller kendi ekranlarından izin talebi oluşturabilir ve üzerlerine zimmetli şirket demirbaşlarını görüntüleyebilirler.</li>
+              <li><strong>Personel Portalı &amp; Zimmet Takibi:</strong> Personeller kendi ekranlarından izin talebi oluşturabilir ve üzerlerine zimmetli şirket demirbaşlarını görüntüleyebilirler.</li>
             </ul>
           </section>
 
           {/* ========================================================= */}
-          {/* 17. CARİ MUTABAKAT (MUTABAKAT) */}
+          {/* 19. CARİ MUTABAKAT (MUTABAKAT) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'mutabakat' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <Handshake className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">17. Dijital Cari Mutabakat (BA/BS & Bakiye) ve Bulut Onaylama</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">19. Dijital Cari Mutabakat (BA/BS &amp; Bakiye) ve Bulut Onaylama</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
@@ -986,7 +1112,7 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">17.1 Online Doğrulama Linki, WhatsApp ve E-Posta Gönderimi</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">19.1 Online Doğrulama Linki, WhatsApp ve E-Posta Gönderimi</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li>Her mutabakat kaydı için benzersiz güvenlik token'ı içeren <strong>Onay Paylaşım Linki</strong> üretilir.</li>
               <li>Müşteri linke tıklayıp "Bakiye Doğrudur" veya "İtiraz Et" butonuna bastığında, mutabakat durumu panelinizde anında güncellenir.</li>
@@ -994,18 +1120,18 @@ export const UserManual: React.FC = () => {
           </section>
 
           {/* ========================================================= */}
-          {/* 18. ARIZA & TEKNİK SERVİS (ARIZA) */}
+          {/* 20. ARIZA & TEKNİK SERVİS (ARIZA) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'ariza' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <Wrench className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">18. Arıza Kayıtları ve Teknik Servis Takip Modülü</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">20. Arıza Kayıtları, Teknik Servis ve Siparişe Dönüştürme</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
-              Tamir, garanti veya periyodik bakım amacıyla getirilen cihazların seri numaralarından takibini, yedek parça kullanımını ve servis durum sorgulamasını koordine eden teknik servis otomasyonudur.
+              Tamir, garanti veya periyodik bakım amacıyla getirilen cihazların seri numaralarından takibini, yedek parça kullanımını, servis durum sorgulamasını ve servis kayıtlarının tek tıkla satış siparişine dönüştürülmesini koordine eden teknik servis otomasyonudur.
             </p>
 
             {/* Portal Visual Mockup: Ariza */}
@@ -1017,7 +1143,7 @@ export const UserManual: React.FC = () => {
               <div className="bg-white border rounded p-3 space-y-2">
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-[10px] leading-relaxed">
                   <div>
-                    <span className="text-gray-450 block uppercase text-[8px]">Marka & Model</span>
+                    <span className="text-gray-450 block uppercase text-[8px]">Marka &amp; Model</span>
                     <strong className="text-slate-800">Esila Pro Soundbar V12</strong>
                   </div>
                   <div>
@@ -1032,29 +1158,30 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">18.1 Seri Numarası, Periyodik Bakım ve QR Kodlu Takip</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">20.1 Seri Numarası, Periyodik Bakım, QR Takip ve Siparişe Çevirme</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc leading-relaxed">
               <li><strong>Seri Numarası ve Periyodik Bakım:</strong> Cihaza bakım periyodu girildiğinde, sistem teslim tarihinden ilgili ay kadar sonrasına Ajanda'da otomatik <strong>Periyodik Bakım İş Emri</strong> oluşturur.</li>
-              <li><strong>QR Kodlu Servis Fişi (A4 & 80mm Termal):</strong> Kabul fişi üzerindeki QR kodu okutan müşteri, cihazının tamir durumunu online olarak sorgulayabilir.</li>
+              <li><strong>QR Kodlu Servis Fişi (A4 &amp; 80mm Termal):</strong> Kabul fişi üzerindeki QR kodu okutan müşteri, cihazının tamir durumunu online olarak sorgulayabilir.</li>
+              <li><strong>Tek Tıkla Satış Siparişine Çevirme:</strong> Tamamlanan arıza formunu <strong>Siparişe Çevir</strong> butonuyla doğrudan satış siparişine aktarabilirsiniz. Kullanılan tüm yedek parçalar ve teknik servis işçilik kalemleri kendi gerçek ürün adları, adetleri ve birim fiyatlarıyla eksiksiz olarak siparişe yansır.</li>
             </ul>
           </section>
 
           {/* ========================================================= */}
-          {/* 19. AJANDA & HATIRLATICI (AJANDA) */}
+          {/* 21. AJANDA & HATIRLATICI (AJANDA) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'ajanda' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <CalendarDays className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">19. Ajanda, Randevu Planlayıcı ve Konsolide Görev Takvimi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">21. Ajanda, Randevu Planlayıcı ve Konsolide Görev Takvimi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
               Şirketinizin tüm saha operasyonlarını, müşteri ziyaretlerini, gelen fatura son ödeme günlerini, çek/senet vadelerini ve periyodik servis bakımlarını tek bir akıllı takvimde birleştiren planlama modülüdür.
             </p>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">19.1 Otomatik Entegre Hatırlatıcılar</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">21.1 Otomatik Entegre Hatırlatıcılar</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Fatura ve Çek Vadeleri:</strong> Gelen faturaların ve çek/senetlerin vade günleri takvime otomatik işlenir.</li>
               <li><strong>Görev Atama (To-Do):</strong> Personellere gün ve saat bazlı görev atanabilir, tamamlanma durumları izlenebilir.</li>
@@ -1069,7 +1196,7 @@ export const UserManual: React.FC = () => {
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <TrendingUp className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">20. Gelişmiş Finansal Raporlar, Nakit Akışı & KDV Analizi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">22. Gelişmiş Finansal Raporlar, Nakit Akışı &amp; KDV Analizi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
@@ -1080,7 +1207,7 @@ export const UserManual: React.FC = () => {
             <div className="my-6 border border-gray-200 rounded-xl bg-slate-55 p-3">
               <div className="bg-white border rounded-lg p-3 text-xs shadow-xs space-y-2">
                 <div className="flex justify-between items-center border-b pb-1.5">
-                  <span className="font-bold text-slate-800 text-[10px] uppercase">Nakit Akışı (Cash Flow) & KDV Konsolidasyon Raporu</span>
+                  <span className="font-bold text-slate-800 text-[10px] uppercase">Nakit Akışı (Cash Flow) &amp; KDV Konsolidasyon Raporu</span>
                   <span className="text-[9px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">CSV / Excel İhracat Aktif</span>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-center text-[10px] py-1">
@@ -1100,13 +1227,13 @@ export const UserManual: React.FC = () => {
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">20.1 Nakit Akışı (Cash Flow) Sekmesi</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">22.1 Nakit Akışı (Cash Flow) Sekmesi</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Detaylı Nakit Akışı Analizi:</strong> Seçilen dönemdeki toplam nakit girişleri, nakit çıkışları, net nakit akışı, tahsilat oranı, ödeme yöntemi dağılımı (Nakit, Kredi Kartı, Havale/EFT) ve günlük nakit hareketleri grafiksel ve tablosal olarak sunulur.</li>
               <li><strong>Tek Tıkla CSV / Excel Aktarımı:</strong> Nakit akışı ve KDV raporlarını muhasebe süreçleriniz için tek tıkla indirebilirsiniz.</li>
             </ul>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">20.2 Ölü Stok, Cari Yaşlandırma ve Kar-Zarar Raporları</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">22.2 Ölü Stok, Cari Yaşlandırma ve Kar-Zarar Raporları</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>İşlem Görmeyen Ürünler (Ölü Stok):</strong> Belirli tarihler arasında hiç satılmamış ürünleri maliyet değerleriyle tespit eder.</li>
               <li><strong>Cari Yaşlandırma ve Ürün Karlılık Analizi:</strong> Alacakların gecikme sürelerini ve ürün bazlı net brüt kar marjlarını raporlar.</li>
@@ -1114,21 +1241,21 @@ export const UserManual: React.FC = () => {
           </section>
 
           {/* ========================================================= */}
-          {/* 21. TEKLİF YÖNETİMİ (TEKLİF) */}
+          {/* 23. TEKLİF YÖNETİMİ (TEKLİF) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'teklif' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <FileBadge className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">21. Teklif Hazırlama ve İnteraktif Müşteri Bulut Onay Linki</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">23. Teklif Hazırlama ve İnteraktif Müşteri Bulut Onay Linki</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
               Müşterilerinize kurumsal fiyat teklifleri hazırlayan, teklif durumlarını izleyen ve müşterinin online şifreli web linki üzerinden teklifi onaylamasını veya revize talep etmesini sağlayan modüldür.
             </p>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">21.1 Online Teklif Kabulü ve Tek Tıkla Satışa/Faturaya Dönüştürme</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">23.1 Online Teklif Kabulü ve Tek Tıkla Satışa/Faturaya Dönüştürme</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Bulut Paylaşım Linki:</strong> Müşteriye gönderilen güvenli link üzerinden müşteri teklifi inceleyip "Onaylıyorum" butonuna bastığında teklif statüsü anında "Onaylandı" olur.</li>
               <li><strong>Tek Tıkla Siparişe/Faturaya Dönüştürme:</strong> Onaylanan teklif yeniden veri girişine gerek kalmadan doğrudan satış faturasına veya siparişe dönüştürülür.</li>
@@ -1136,24 +1263,24 @@ export const UserManual: React.FC = () => {
           </section>
 
           {/* ========================================================= */}
-          {/* 22. AYARLAR & SİSTEM YEDEKLEME (AYARLAR) */}
+          {/* 24. AYARLAR & SİSTEM YEDEKLEME (AYARLAR) */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'ayarlar' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <SettingsIcon className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">22. Sistem Ayarları, Veritabanı Kesinti Alarmı, Şablonlar & Yedekleme</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">24. Sistem Ayarları, Veritabanı Kesinti Alarmı, Şablonlar &amp; Yedekleme</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
-              Şirket bilgilerinizi, fatura/fiş görsel tasarım şablonlarını, SMTP e-posta ayarlarını, veritabanı bağlantı kesintisi uyarı sistemini ve JSON tam sistem yedeklemesini yönettiğiniz merkezdir.
+              Şirket bilgilerinizi, fatura/fiş görsel tasarım şablonlarını, SMTP e-posta ayarlarını, kullanıcı modül izinlerini, veritabanı bağlantı kesintisi uyarı sistemini ve JSON tam sistem yedeklemesini yönettiğiniz merkezdir.
             </p>
 
             {/* Portal Visual Mockup: Ayarlar */}
             <div className="my-6 border border-gray-200 rounded-xl bg-slate-50 p-4">
               <div className="flex justify-between items-center text-[10px] text-gray-500 border-b pb-2 mb-3">
-                <span className="font-bold uppercase text-emerald-850">Veritabanı Kesinti Koruması & Yedekleme Merkezi</span>
+                <span className="font-bold uppercase text-emerald-850">Veritabanı Kesinti Koruması &amp; Yedekleme Merkezi</span>
                 <span className="text-emerald-700 bg-emerald-50 px-1.5 rounded font-bold inline-flex items-center gap-1"><ShieldCheck size={11} /> Otomatik Yönetici Mail Uyarısı Aktif</span>
               </div>
               
@@ -1166,97 +1293,126 @@ export const UserManual: React.FC = () => {
                 <div className="bg-white border rounded p-3 text-center">
                   <span className="font-bold text-rose-800 block uppercase text-[10px] mb-1">Kesinti Anında Yönetici E-Posta Alarmı</span>
                   <p className="text-[10px] text-gray-450 mb-2">Uzak MySQL bağlantısı kesildiğinde yöneticiye otomatik uyarı e-postası gönderilir ve yerel koruma devreye girer.</p>
-                  <button className="bg-slate-800 text-white rounded p-1.5 px-3 font-bold text-[10px]">Bağlantı Testi & Bildirim Gönder</button>
+                  <button className="bg-slate-800 text-white rounded p-1.5 px-3 font-bold text-[10px]">Bağlantı Testi &amp; Bildirim Gönder</button>
                 </div>
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">22.1 Veritabanı Bağlantı Kesintisinde Otomatik Yönetici E-Posta Bildirimi</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">24.1 Veritabanı Bağlantı Kesintisinde Otomatik Yönetici E-Posta Bildirimi</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Otomatik Kesinti Algılama ve E-Posta Uyarısı:</strong> Ana MySQL veritabanı ile bağlantı koptuğunda veya erişim hatası oluştuğunda sistem otomatik olarak sistem yöneticisine (admin e-posta adresine) hata kodu, zaman damgası ve çözüm adımlarını içeren acil durum e-postası gönderir.</li>
               <li><strong>Kesintisiz Yerel Yedek (Fallback) Modu:</strong> Uzak veritabanı bağlantısı kopsa dahi işlerinizin durmaması için sistem otomatik olarak yerel veritabanı moduna geçiş yapar ve veri kaybını önler.</li>
             </ul>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">22.2 Fatura & Fiş Tasarım Editörü, SMTP ve Yedekleme</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">24.2 Fatura &amp; Fiş Tasarım Editörü, Kullanıcı Yetkileri ve Yedekleme</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Görsel Fatura ve Fiş Şablon Editörü:</strong> E-Fatura ve 80mm termal satış fişlerinizin logosunu, kaşe/imza görselini, banka IBAN tablosunu ve alt bilgi notlarını canlı önizleme ile özelleştirebilirsiniz.</li>
+              <li><strong>Kullanıcı Yönetimi &amp; Modül Yetkileri:</strong> <em>Ayarlar → Kullanıcılar</em> sekmesinden her personel için E-Fatura, E-İrsaliye, E-Müstahsil Makbuzu, WhatsApp Business ve tüm diğer modüllerde ayrı ayrı <strong>Görüntüleme, Oluşturma, Düzenleme, Silme</strong> yetkileri tanımlanabilir.</li>
               <li><strong>Anlık Manuel ve Otomatik Yedekleme:</strong> Tüm veritabanını tek tıkla <code>.json</code> formatında indirebilir veya mevcut bir yedeği geri yükleyebilirsiniz.</li>
             </ul>
           </section>
 
           {/* ========================================================= */}
-          {/* 23. SESLİ ASİSTAN & TTS BİLDİRİM */}
+          {/* 25. WHATSAPP BUSINESS ENTEGRASYONU */}
+          {/* ========================================================= */}
+          <section className={`section-block transition-opacity duration-200 ${activeSection === 'whatsapp' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
+            <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
+              <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
+                <MessageCircle className="w-5 h-5" />
+              </span>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">25. WhatsApp Business Cloud API Entegrasyonu</h2>
+            </div>
+
+            <p className="text-sm md:text-base text-gray-600 leading-relaxed">
+              Resmi Meta WhatsApp Business Cloud API bağlantısı üzerinden müşterilerinize onaylı şablon mesajları, fatura/teklif/mutabakat bilgilendirmeleri ve toplu kampanya duyuruları göndermenizi sağlayan iletişim modülüdür.
+            </p>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">25.1 Temel Özellikler</h3>
+            <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
+              <li><strong>Meta Şablon Senkronizasyonu:</strong> WhatsApp Business hesabınızda onaylanmış mesaj şablonlarını çekip tekli veya toplu cari gönderimlerinde kullanabilirsiniz.</li>
+              <li><strong>Mesaj Geçmişi &amp; Teslimat Takibi:</strong> Gönderilen ve gelen WhatsApp mesajlarını webhook üzerinden canlı izleyebilirsiniz.</li>
+            </ul>
+          </section>
+
+          {/* ========================================================= */}
+          {/* 26. SESLİ ASİSTAN & TTS BİLDİRİM */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'sesliasistan' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <Mic className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">23. Sesli Asistan (TTS Bildirim), Sesli Navigasyon & Komut Paleti</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">26. Sesli Asistan (TTS Bildirim), Sesli Navigasyon &amp; Komut Paleti</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
-              Esila Ticari Pro, görsel uyarıların yanı sıra sistem bildirimlerini Türkçe seslendirir, sesli komutlarla menüler arası geçiş yapmanızı sağlar ve <strong>Ctrl+K</strong> Hızlı Komut Paleti ile tüm modüllere klavyeden erişim sunar.
+              Esila Ticari Pro, görsel uyarıların yanı sıra sistem bildirimlerini Türkçe seslendirir, sesli komutlarla menüler arası geçiş yapmanızı sağlar ve <strong>Ctrl+K</strong> Hızlı Komut Paleti ile lisanslı tüm modüllere klavyeden erişim sunar.
             </p>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">23.1 Çalışma Mantığı</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">26.1 Çalışma Mantığı</h3>
             <ul className="text-sm space-y-1.5 text-gray-650 pl-5 list-disc">
               <li><strong>Sesli Komut Paneli (Alt+V):</strong> Sağ alttaki mikrofon butonuna tıklayarak veya <code>Alt + V</code> kısayoluyla sesli komut panelini açabilir; sürekli dinleme veya tek komut modunu seçebilirsiniz.</li>
-              <li><strong>Tam Modül Navigasyonu:</strong> "Hızlı satışa git", "Carileri aç", "E-faturayı aç", "Raporları göster" gibi doğal Türkçe komutlarla tüm modüller arasında geçiş yapabilirsiniz.</li>
-              <li><strong>Canlı Veri Sorguları:</strong> "Bugünkü satışlar", "Kasa durumu", "Kritik stoklar", "Toplam alacak", "Bekleyen işler", "Stok ara [ürün]" ve "Cari ara [firma]" komutlarıyla anlık özetler alabilirsiniz.</li>
+              <li><strong>Tam Modül Navigasyonu:</strong> "Hızlı satışa git", "Carileri aç", "E-faturayı aç", "E-irsaliyeyi aç", "E-müstahsil aç", "Raporları göster" gibi doğal Türkçe komutlarla tüm modüller arasında geçiş yapabilirsiniz.</li>
+              <li><strong>Türkçe Harf Duyarsız Canlı Veri Sorguları:</strong> "Bugünkü satışlar", "Kasa durumu", "Kritik stoklar", "Toplam alacak", "Stok ara [ürün]" ve "Cari ara [firma]" komutları büyük/küçük harf farkı gözetmeksizin ürünleri ve carileri eksiksiz bulur.</li>
               <li><strong>Onaylı Hızlı İşlemler:</strong> "Not ekle yarın tedarikçiyi ara", "Gider ekle 750 kargo" veya "[ürün] pasif yap" komutlarıyla hızlı kayıt ve durum güncelleme başlatabilir; finansal kayıtları ekrandaki onay kartından güvenle kaydedebilirsiniz.</li>
               <li><strong>Sesli Bildirim (TTS) &amp; Hızlı Komut Paleti (Ctrl+K):</strong> Sistem yanıtları Türkçe seslendirilir (istenirse sessize alınabilir) ve <code>Ctrl + K</code> ile klavyeden hızlı sayfa geçişi sağlanır.</li>
             </ul>
           </section>
 
           {/* ========================================================= */}
-          {/* 24. LİSANS YENİLEME & HAVALE/EFT ÖDEME BİLDİRİMİ */}
+          {/* 27. LİSANS, SÜPER ADMİN YETKİLENDİRME & ÖDEME */}
           {/* ========================================================= */}
           <section className={`section-block transition-opacity duration-200 ${activeSection === 'lisansodeme' ? 'block' : 'hidden print:block print:mb-12 print:page-break-before'}`}>
             <div className="flex items-center gap-3 border-b-2 border-emerald-600 pb-3 mb-6">
               <span className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                 <Landmark className="w-5 h-5" />
               </span>
-              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">24. Kurumsal Kayıt, Lisans Aktivasyonu ve Banka Havale / EFT Ödeme Bildirimi</h2>
+              <h2 className="text-xl md:text-2xl font-bold text-gray-805 my-0">27. Lisans Paketleri, Süper Admin Modül Yetkilendirme &amp; Ödeme Bildirimi</h2>
             </div>
             
             <p className="text-sm md:text-base text-gray-600 leading-relaxed">
-              Kullanıcı giriş ekranında yer alan <strong>"Kayıt Ol"</strong> ve <strong>"Ödeme Yap"</strong> sekmeleri üzerinden yeni firma kaydı oluşturabilir veya mevcut lisans ödemelerinizi doğrudan <strong>Banka Havale / EFT Bildirimi</strong> ile gerçekleştirebilirsiniz.
+              Kullanıcı giriş ekranında yer alan <strong>"Kayıt Ol"</strong> ve <strong>"Ödeme Yap"</strong> sekmeleri üzerinden yeni firma kaydı oluşturabilir, lisans ödemelerinizi <strong>Banka Havale / EFT Bildirimi</strong> ile iletebilir ve Süper Admin panelinden firmaların tüm modül yetkilerini yönetebilirsiniz.
             </p>
 
             {/* Portal Visual Mockup: Lisans Odeme */}
             <div className="my-6 border border-emerald-600/25 rounded-xl bg-slate-900 text-slate-100 p-4">
               <div className="flex justify-between items-center border-b border-slate-800 pb-2 mb-3 text-[10px]">
-                <span className="font-bold text-emerald-400 uppercase tracking-wider">GİRİŞ EKRANI // BANKA HAVALE & EFT ÖDEME BİLDİRİMİ</span>
-                <span className="bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded font-bold">IBAN Kopyala & Bildir</span>
+                <span className="font-bold text-emerald-400 uppercase tracking-wider">SÜPER ADMİN &amp; LİSANS // MODÜL YETKİLENDİRME VE ÖDEME</span>
+                <span className="bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded font-bold">24 Lisanslanabilir Modül</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 <div className="bg-slate-850 border border-slate-800 rounded-lg p-3 space-y-1.5">
-                  <span className="text-[9px] text-emerald-400 font-bold uppercase block">1. Kurumsal Banka Hesapları (IBAN)</span>
-                  <p className="text-[11px] font-bold text-white m-0">QNB Finansbank / Garanti BBVA / Ziraat Bankası</p>
-                  <p className="text-[10px] font-mono text-slate-300 m-0">TR93 0011 1000 0000 0098 7654 32</p>
-                  <span className="text-[9px] text-slate-400 block">Tek tıkla IBAN kopyalama ve açıklama kısmına VKN/TCKN yazma</span>
+                  <span className="text-[9px] text-emerald-400 font-bold uppercase block">1. Firma &amp; Paket Modül Yetkilendirme</span>
+                  <p className="text-[11px] font-bold text-white m-0">E-Fatura · E-İrsaliye · E-Müstahsil · WhatsApp · Üretim</p>
+                  <p className="text-[10px] text-slate-300 m-0">Süper Admin panelinde her firma veya lisans paketi için modüller tek tıkla açılıp kapatılır.</p>
                 </div>
                 <div className="bg-slate-850 border border-slate-800 rounded-lg p-3 space-y-1.5">
-                  <span className="text-[9px] text-emerald-400 font-bold uppercase block">2. Havale / EFT Bildirim Formu</span>
-                  <p className="text-[10px] text-slate-300 m-0">Firma Adı, VKN/TCKN, Gönderen Ad Soyad, Gönderim Yapılan Banka ve Gönderilen Tutar (TL) girilerek onaylanır.</p>
-                  <span className="text-[9px] bg-emerald-600 text-white px-2 py-0.5 rounded inline-block font-bold">✓ Yöneticiye & Müşteriye Otomatik Mail</span>
+                  <span className="text-[9px] text-emerald-400 font-bold uppercase block">2. Havale / EFT Ödeme Bildirimi</span>
+                  <p className="text-[10px] text-slate-300 m-0">Firma Adı, VKN/TCKN, Gönderen Ad Soyad, Banka ve Gönderilen Tutar (TL) girilerek onaylanır.</p>
+                  <span className="text-[9px] bg-emerald-600 text-white px-2 py-0.5 rounded inline-block font-bold">✓ Yöneticiye &amp; Müşteriye Otomatik Mail</span>
                 </div>
               </div>
             </div>
 
-            <h3 className="text-base font-bold text-gray-800 mt-4">24.1 Banka Havale / EFT ile Ödeme ve Bildirim Akışı</h3>
+            <h3 className="text-base font-bold text-gray-800 mt-4">27.1 Banka Havale / EFT ile Ödeme ve Bildirim Akışı</h3>
             <ul className="text-sm space-y-2 text-gray-650 pl-5 list-disc">
               <li><strong>Kurumsal IBAN Hesapları:</strong> Giriş ekranındaki <strong>"Ödeme Yap"</strong> sekmesine tıkladığınızda anlaşmalı kurumsal banka hesaplarımız ve IBAN numaralarımız listelenir. Yanındaki kopyala butonu ile IBAN numarasını tek tıkla kopyalayabilirsiniz.</li>
               <li><strong>Havale / EFT Bildirim Formu:</strong> Banka üzerinden transferinizi gerçekleştirdikten sonra aynı ekrandaki bildirim formuna <strong>Firma Adı / Ad Soyad, Vergi No / TCKN, Telefon, E-Posta, Havale Gönderen Ad Soyad, Gönderim Yapılan Banka, Gönderilen Tutar (TL)</strong> ve dekont açıklamasını girerek <strong>"Havale / EFT Ödeme Bildirimini Gönder"</strong> butonuna basmanız yeterlidir.</li>
               <li><strong>Anlık Kayıt ve Otomatik E-Posta Onayı:</strong> Bildiriminiz veritabanına referans numarasıyla kaydedilir, sistem yöneticisine anında onay bildirimi düşer ve e-posta adresinize bilgilendirme mesajı iletilir.</li>
             </ul>
+
+            <h3 className="text-base font-bold text-gray-800 mt-4">27.2 Süper Admin Modül Yetkilendirme ve Paket Yönetimi</h3>
+            <ul className="text-sm space-y-2 text-gray-650 pl-5 list-disc">
+              <li><strong>Yeni Modüllerin Aktivasyonu:</strong> Süper Admin panelinde <em>Firmalar → Düzenle</em> veya <em>Lisans Paketleri → Düzenle</em> ekranlarından <strong>E-İrsaliye</strong>, <strong>E-Müstahsil Makbuzu</strong>, <strong>WhatsApp Business</strong> ve diğer tüm modüller firma/paket bazlı aktif veya pasif edilebilir.</li>
+              <li><strong>Hazır Modül Şablonları (Başlangıç / Standart / Tümü):</strong> Tek tıkla tüm modülleri seçebilir, paket değişiminde firmanın aktif modüllerini ve SMS/E-Posta kotalarını anında güncelleyebilirsiniz.</li>
+              <li><strong>Anında Menü Yansıması:</strong> Süper Admin tarafından aktif edilen modüller firmanın sol menüsünde ve <code>Ctrl+K</code> komut paletinde anında görünür hale gelir.</li>
+            </ul>
           </section>
 
           <div className="mt-12 pt-6 border-t border-gray-200 flex flex-col items-center text-center">
-            <span className="text-xs text-gray-400 font-semibold uppercase tracking-wider">Esila Ticari Pro Otomasyonu - Versiyon 4.5 (24 Modül Güncel Rehber)</span>
+            <span className="text-xs text-gray-400 font-semibold uppercase tracking-wider">Esila Ticari Pro Otomasyonu - Versiyon 5.0 ({sectionsList.length} Modül Güncel Rehber)</span>
             <p className="text-xs text-gray-500 m-1">Bulut veri tescili Esila Ticari kurumsal sözleşmesi kapsamında koruma altındadır.</p>
-            <p className="text-[9px] text-gray-405 mt-1">Esila E-Fatura entegrasyon lisans ortağı tarafından tescil edilmiştir.</p>
+            <p className="text-[9px] text-gray-405 mt-1">Esila E-Fatura, E-İrsaliye ve E-Müstahsil entegrasyon lisans ortağı tarafından tescil edilmiştir.</p>
           </div>
         </div>
       </div>

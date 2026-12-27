@@ -13,9 +13,9 @@ import {
 } from "../lib/gibTaxCodes";
 
 export const KOLAY_ENDPOINTS = {
-  invoice: "https://servis.kolayentegrasyon.net/InvoiceService/InvoiceWS",
-  earchive: "https://servis.kolayentegrasyon.net/EArchiveInvoiceService/EArchiveInvoiceWS",
-  query: "https://servis.kolayentegrasyon.net/QueryInvoiceService/QueryDocumentWS",
+  invoice: "https://service.smartdonusum.com/InvoiceService/InvoiceWS",
+  earchive: "https://service.smartdonusum.com/EArchiveInvoiceService/EArchiveInvoiceWS",
+  query: "https://service.smartdonusum.com/QueryInvoiceService/QueryDocumentWS",
 } as const;
 
 export const KOLAY_NAMESPACES = {

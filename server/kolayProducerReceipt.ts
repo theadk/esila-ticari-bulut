@@ -9,7 +9,7 @@ import {
 import { resolveGibUnitCode, getGibUnitDef } from "../lib/gibTaxCodes";
 
 export const KOLAY_VOUCHER_ENDPOINT =
-  "https://servis.kolayentegrasyon.net/EArchiveVoucherService/EArchiveVoucherWS";
+  "https://service.smartdonusum.com/EArchiveVoucherService/EArchiveVoucherWS";
 export const KOLAY_VOUCHER_NAMESPACE =
   "http://earchivevoucherservice.entegrator.com/";
 
