@@ -6,6 +6,7 @@ import jsPDF from "jspdf";
 import "jspdf-autotable";
 import { Check, Mail } from "lucide-react";
 import toast from "react-hot-toast";
+import { confirmAction } from "../lib/confirmDialog";
 
 export const PuantajMaasView: React.FC = () => {
   const store = useAppStore() as any;
@@ -111,15 +112,18 @@ export const PuantajMaasView: React.FC = () => {
 
   const pendingRequests = (salaryAdjustments || []).filter(a => a.status === 'Bekliyor');
 
-  const handleApproveRequest = (adj: SalaryAdjustment) => {
-    if (window.confirm('Bu avans talebini onaylamak istediğinize emin misiniz? (Onaylandığında tutar otomatik olarak personelin hesabına avans olarak işlenecektir)')) {
+  const handleApproveRequest = async (adj: SalaryAdjustment) => {
+    if (await confirmAction('Bu avans talebini onaylamak istediğinize emin misiniz? (Onaylandığında tutar otomatik olarak personelin hesabına avans olarak işlenecektir)', {
+      title: 'Avans Talebini Onayla',
+      variant: 'primary'
+    })) {
       const updated = salaryAdjustments.map(a => a.id === adj.id ? { ...a, status: 'Onaylandı' } : a);
       setSalaryAdjustments(updated);
     }
   };
 
-  const handleRejectRequest = (adj: SalaryAdjustment) => {
-    if (window.confirm('Bu avans talebini reddetmek istediğinize emin misiniz?')) {
+  const handleRejectRequest = async (adj: SalaryAdjustment) => {
+    if (await confirmAction('Bu avans talebini reddetmek istediğinize emin misiniz?')) {
       const updated = salaryAdjustments.map(a => a.id === adj.id ? { ...a, status: 'Reddedildi' } : a);
       setSalaryAdjustments(updated);
     }
@@ -241,7 +245,10 @@ export const PuantajMaasView: React.FC = () => {
   };
 
   const handleApprovePayroll = async () => {
-    if (!window.confirm(`${selectedMonth} dönemi maaş bordrolarını onaylayıp personellere e-posta ile göndermek istediğinize emin misiniz?`)) return;
+    if (!(await confirmAction(`${selectedMonth} dönemi maaş bordrolarını onaylayıp personellere e-posta ile göndermek istediğinize emin misiniz?`, {
+      title: 'Maaş Bordrolarını Onayla',
+      variant: 'amber'
+    }))) return;
     
     setIsApproving(true);
     const toastId = toast.loading('Bordrolar oluşturuluyor ve gönderiliyor...');
@@ -639,8 +646,10 @@ export const PuantajMaasView: React.FC = () => {
               className="p-4 space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!attendanceForm.personnelId)
-                  return alert("Personel seçiniz.");
+                if (!attendanceForm.personnelId) {
+                  toast.error("Personel seçiniz.");
+                  return;
+                }
                 const newRecord: AttendanceRecord = {
                   id: "ATT-" + Math.floor(Math.random() * 10000),
                   personnelId: attendanceForm.personnelId!,
@@ -776,8 +785,10 @@ export const PuantajMaasView: React.FC = () => {
               className="p-4 space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!adjustmentForm.personnelId)
-                  return alert("Personel seçiniz.");
+                if (!adjustmentForm.personnelId) {
+                  toast.error("Personel seçiniz.");
+                  return;
+                }
                 const newAdj: SalaryAdjustment = {
                   id: "ADJ-" + Math.floor(Math.random() * 10000),
                   personnelId: adjustmentForm.personnelId!,

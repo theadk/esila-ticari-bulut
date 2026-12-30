@@ -9,6 +9,7 @@ import html2canvas from 'html2canvas';
 import { hasPermission } from '../lib/permissions';
 import { EFaturaTaxReportView } from '../components/EFaturaTaxReportView';
 import { buildInvoiceTaxReport } from '../lib/invoiceTaxReport';
+import toast from 'react-hot-toast';
 
 export const Raporlar: React.FC = () => {
   const store = useAppStore();
@@ -250,7 +251,7 @@ export const Raporlar: React.FC = () => {
       pdf.save('Sistem_Raporu.pdf');
     } catch (error) {
       console.error('PDF oluşturulurken hata:', error);
-      alert('PDF oluşturulurken bir hata oluştu. Açılır pencerelerin engellenmediğinden emin olun veya daha sonra tekrar deneyin.');
+      toast.error('PDF oluşturulurken bir hata oluştu. Lütfen daha sonra tekrar deneyin.');
     } finally {
       setIsGeneratingPdf(false);
     }

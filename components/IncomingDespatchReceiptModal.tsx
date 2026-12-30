@@ -298,7 +298,7 @@ export const IncomingDespatchReceiptModal: React.FC<IncomingDespatchReceiptModal
     if (hasKolayCredentials && (despatch.uuid || despatch.id)) {
       let cancelled = false;
       setIsHydratingXml(true);
-      fetch('/api/kolayentegrasyon/despatch/download', {
+      fetch('/api/kolayentegrasyon/despatch/document', {
         method: 'POST',
         headers: getTenantHeaders(),
         body: JSON.stringify({
@@ -314,11 +314,21 @@ export const IncomingDespatchReceiptModal: React.FC<IncomingDespatchReceiptModal
         .then((r) => r.json())
         .then((data) => {
           if (cancelled) return;
-          if (data?.success && data.contentBase64) {
-            const binary = atob(data.contentBase64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            const xmlText = new TextDecoder('utf-8').decode(bytes);
+          let xmlText = '';
+          if (data?.success) {
+            if (typeof data.content?.xmlText === 'string' && data.content.xmlText.trim()) {
+              xmlText = data.content.xmlText;
+            } else {
+              const b64 = data.content?.base64 || data.contentBase64;
+              if (typeof b64 === 'string' && b64.trim()) {
+                const binary = atob(b64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                xmlText = new TextDecoder('utf-8').decode(bytes);
+              }
+            }
+          }
+          if (xmlText) {
             setHydratedXml(xmlText);
             const parsed = parseDespatchLinesFromXml(xmlText);
             if (parsed.length > 0) {
@@ -506,6 +516,18 @@ export const IncomingDespatchReceiptModal: React.FC<IncomingDespatchReceiptModal
         let createdNew = false;
 
         if (qty > 0 && line.matchedProductId !== '__SKIP__') {
+          const entryRecord = {
+            id: `ENT-IRS-${String(despatch.id)}-${line.lineId}`,
+            invoiceId: String(despatch.id),
+            documentType: 'Gelen E-İrsaliye' as const,
+            date: despatch.date ? String(despatch.date).slice(0, 10) : new Date().toISOString().slice(0, 10),
+            processedAt: new Date().toISOString(),
+            quantity: qty,
+            unit: line.unit || 'Adet',
+            unitPrice: line.unitPrice > 0 ? line.unitPrice : 0,
+            supplierName: despatch.customerName || '',
+            warehouseName: targetWarehouse,
+          };
           if (line.matchedProductId === '__NEW__') {
             const newId = `PRD-MK-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
             const generatedCode =
@@ -525,7 +547,7 @@ export const IncomingDespatchReceiptModal: React.FC<IncomingDespatchReceiptModal
               stock: qty,
               minStock: 0,
               warehouse: targetWarehouse,
-              warehouseStocks: [{ warehouseId: targetWarehouse, stock: qty }],
+              warehouseStocks: [{ warehouseId: targetWarehouse, stock: qty, stockEntries: [entryRecord] }],
               lotNumber: line.lotNumber || undefined,
               expiryDate: line.expiryDate || undefined,
               status: 'Aktif',
@@ -539,19 +561,25 @@ export const IncomingDespatchReceiptModal: React.FC<IncomingDespatchReceiptModal
             const existing = updatedProductsMap.get(String(line.matchedProductId));
             if (existing) {
               const wsList = Array.isArray(existing.warehouseStocks)
-                ? [...existing.warehouseStocks]
+                ? existing.warehouseStocks.map((w) => ({
+                    ...w,
+                    stockEntries: Array.isArray(w.stockEntries) ? [...w.stockEntries] : [],
+                  }))
                 : [];
               if (wsList.length === 0 && Number(existing.stock) > 0 && existing.warehouse) {
-                wsList.push({ warehouseId: existing.warehouse, stock: Number(existing.stock) });
+                wsList.push({ warehouseId: existing.warehouse, stock: Number(existing.stock), stockEntries: [] });
               }
               const whIdx = wsList.findIndex((w) => w.warehouseId === targetWarehouse);
               if (whIdx >= 0) {
+                const prevEntries = Array.isArray(wsList[whIdx].stockEntries) ? [...wsList[whIdx].stockEntries!] : [];
+                const alreadyLogged = prevEntries.some((e) => e.id === entryRecord.id);
                 wsList[whIdx] = {
                   ...wsList[whIdx],
                   stock: Number((Number(wsList[whIdx].stock || 0) + qty).toFixed(4)),
+                  stockEntries: alreadyLogged ? prevEntries : [entryRecord, ...prevEntries],
                 };
               } else {
-                wsList.push({ warehouseId: targetWarehouse, stock: qty });
+                wsList.push({ warehouseId: targetWarehouse, stock: qty, stockEntries: [entryRecord] });
               }
               const nextTotalStock = Number(
                 wsList.reduce((s, w) => s + (Number(w.stock) || 0), 0).toFixed(4)

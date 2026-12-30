@@ -43,7 +43,9 @@ import { VoiceNavigator } from './components/VoiceNavigator';
 import { CommandPalette } from './components/CommandPalette';
 import { useKeyboardShortcuts } from './lib/useKeyboardShortcuts';
 import { ToastSpeaker } from './components/ToastSpeaker';
+import { GlobalConfirmModal } from './components/GlobalConfirmModal';
 import { initClientSecurityGuard } from './lib/securityGuard';
+import { setTenantSessionToken, clearTenantSessionToken } from './lib/sessionToken';
 
 initClientSecurityGuard();
 
@@ -56,9 +58,8 @@ const ComingSoon: React.FC<{ title: string }> = ({ title }) => (
 );
 
 const App: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return !!(localStorage.getItem('esila_tenant_id') && localStorage.getItem('esila_user_id'));
-  });
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [activePage, setActivePage] = useState('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
@@ -79,7 +80,70 @@ const App: React.FC = () => {
     package?: string;
   } | null>(null);
 
+  // Verify server-side HttpOnly session cookie on initial load so localStorage alone cannot bypass auth
+  useEffect(() => {
+    const pathname = window.location.pathname;
+    const isPublicStandalone =
+      isSuperAdminRoute ||
+      Boolean(publicFormToken) ||
+      Boolean(publicFormId && publicFormType && publicTenantId) ||
+      pathname.startsWith('/musteri-ekrani') ||
+      pathname.startsWith('/mutabakat-onay/') ||
+      pathname.startsWith('/teklif-onay/') ||
+      pathname.startsWith('/odeme/') ||
+      pathname.startsWith('/tanitim') ||
+      searchParams.get('tanitim') === 'true';
+
+    if (isPublicStandalone) {
+      setIsCheckingSession(false);
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/session/me', { credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return await res.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.authenticated && data?.user) {
+          if (data.sessionToken) {
+            setTenantSessionToken(data.sessionToken);
+          }
+          localStorage.setItem('esila_tenant_id', String(data.user.vkn || data.session?.vkn || '1111111111'));
+          localStorage.setItem('esila_user_id', String(data.user.id));
+          setLoggedInUser(data.user);
+          if (data.tenant) {
+            setTenantInfo(data.tenant);
+          }
+          setIsAuthenticated(true);
+        } else {
+          clearTenantSessionToken();
+          localStorage.removeItem('esila_tenant_id');
+          localStorage.removeItem('esila_user_id');
+          clearSessionStore();
+          setIsAuthenticated(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          clearTenantSessionToken();
+          setIsAuthenticated(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsCheckingSession(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleReturnToSuperAdmin = () => {
+    fetch('/api/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    clearTenantSessionToken();
     setImpersonatedTenant(null);
     setIsAuthenticated(false);
     setTenantInfo(null);
@@ -90,9 +154,11 @@ const App: React.FC = () => {
 
   const handleImpersonateTenant = (payload: {
     user: any;
+    sessionToken?: string;
     tenant: { vkn: string; name: string; package?: string };
   }) => {
     clearSessionStore();
+    setTenantSessionToken(payload.sessionToken || null);
     localStorage.setItem('esila_tenant_id', payload.tenant.vkn);
     localStorage.setItem('esila_user_id', String(payload.user.id));
     localStorage.setItem('esila_saved_username', payload.user.username || payload.user.email || payload.tenant.vkn);
@@ -111,6 +177,7 @@ const App: React.FC = () => {
     try {
        await fetch('/api/logout', { 
          method: 'POST', 
+         credentials: 'include',
          headers: {'Content-Type': 'application/json'},
          body: JSON.stringify({
            vkn: localStorage.getItem('esila_tenant_id'),
@@ -118,11 +185,13 @@ const App: React.FC = () => {
          }) 
        }); 
     } catch(e) {}
-    setIsAuthenticated(false); 
+    clearTenantSessionToken();
+    setIsAuthenticated(false);
+    setTenantInfo(null);
+    setActivePage('dashboard');
     localStorage.removeItem('esila_tenant_id'); 
     localStorage.removeItem('esila_user_id'); 
     clearSessionStore();
-    window.location.reload(); 
   };
 
   useEffect(() => {
@@ -289,8 +358,21 @@ const App: React.FC = () => {
     );
   }
 
+  if (isCheckingSession) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 text-gray-500 text-sm">
+        Oturum doğrulanıyor...
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
-    return <Login onLogin={() => setIsAuthenticated(true)} />;
+    return (
+      <>
+        <Toaster position="top-right" />
+        <Login onLogin={() => setIsAuthenticated(true)} />
+      </>
+    );
   }
 
 
@@ -329,6 +411,7 @@ const App: React.FC = () => {
   return (
     <div className="flex h-screen supports-[height:100dvh]:h-[100dvh] bg-gray-50 overflow-hidden print:block">
       <Toaster position="top-right" />
+      <GlobalConfirmModal />
       <ToastSpeaker />
       {/* Sidebar - Hidden on print */}
       <div
@@ -390,7 +473,7 @@ const App: React.FC = () => {
         />
 
         {/* Dynamic Page Content */}
-        <main className="flex-1 min-h-0 flex flex-col p-3 sm:p-4 md:p-8 overflow-auto print:block print:p-0 print:m-0">
+        <main className="flex-1 min-h-0 flex flex-col p-3 sm:p-4 md:p-8 overflow-auto [-webkit-overflow-scrolling:touch] print:block print:p-0 print:m-0">
            {renderContent()}
         </main>
       </div>

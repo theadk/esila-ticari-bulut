@@ -32,9 +32,23 @@ export interface PurchaseRequest {
   expectedDeliveryDate?: string;
 }
 
+export interface WarehouseStockEntry {
+  id: string;
+  invoiceId: string;
+  documentType?: 'Gelen Fatura' | 'Gelen E-İrsaliye' | 'e-Müstahsil' | 'Satın Alma' | 'Diğer';
+  date: string;
+  processedAt?: string;
+  quantity: number;
+  unit?: string;
+  unitPrice?: number;
+  supplierName?: string;
+  warehouseName?: string;
+}
+
 export interface Product {
   id: string;
   code: string;
+  sku?: string;
   name: string;
   price: number;
   purchasePrice?: number;
@@ -47,7 +61,13 @@ export interface Product {
   warehouse?: string;
   aisle?: string;
   shelf?: string;
-  warehouseStocks?: { warehouseId: string; stock: number; aisle?: string; shelf?: string; }[];
+  warehouseStocks?: {
+    warehouseId: string;
+    stock: number;
+    aisle?: string;
+    shelf?: string;
+    stockEntries?: WarehouseStockEntry[];
+  }[];
   barcode?: string;
   description?: string;
   brand?: string;
@@ -59,6 +79,8 @@ export interface Product {
   hasSerialTracking?: boolean;
   hasLotTracking?: boolean;
   hasExpirationTracking?: boolean;
+  lotNumber?: string;
+  expiryDate?: string;
   currency?: string;
   status?: 'Aktif' | 'Pasif';
 }
@@ -98,9 +120,10 @@ export interface CustomerTransaction {
   id: string;
   customerId: string;
   date: string;
-  type: 'Satış' | 'Alış' | 'Tahsilat' | 'Ödeme';
+  type: 'Satış' | 'Alış' | 'Tahsilat' | 'Ödeme' | 'Borçlandırma' | 'Devir';
   amount: number;
   description: string;
+  paymentMethod?: string;
   status?: 'Bekliyor' | 'Onaylandı' | 'Reddedildi';
 }
 
@@ -126,6 +149,8 @@ export interface Customer {
   address: string;
   taxOffice?: string;
   taxNumber?: string;
+  tcNo?: string;
+  tcNumber?: string;
   iban?: string;
   type: 'Alıcı' | 'Satıcı';
   balance: number;
@@ -200,9 +225,14 @@ export interface Proposal {
   total: number;
   status: ProposalStatus;
   items: ProposalItem[];
+  currency?: 'TRY' | 'USD' | 'EUR' | 'GBP';
+  exchangeRate?: number;
+  paymentTerms?: string;
+  deliveryTerms?: string;
   notes?: string;
-  internalNotes?: { id: string; text: string; date: string; }[];
+  internalNotes?: { id: string; text: string; date: string; author?: string; }[];
   isConvertedToOrder?: boolean;
+  convertedOrderId?: string;
   updatedAt?: string;
 }
 
@@ -356,6 +386,7 @@ export interface UserPermissions {
   whatsapp?: PermissionSet;
   terminal: PermissionSet;
   dokumanlar?: PermissionSet;
+  ayarlar?: PermissionSet;
 }
 
 export interface User {
@@ -374,6 +405,8 @@ export interface User {
 export interface Settings {
   companyName: string;
   address: string;
+  city?: string;
+  district?: string;
   phone: string;
   email: string;
   authorized_person?: string;
@@ -525,8 +558,11 @@ export interface EDespatchCarrier {
 
 export interface EDespatchDeliveryAddress {
   street?: string;
+  streetName?: string;
   district?: string;
+  citySubdivisionName?: string;
   city?: string;
+  cityName?: string;
   postalZone?: string;
   country?: string;
 }
@@ -692,9 +728,12 @@ export interface ServiceTicket {
   personnelId?: string;
   personnelName?: string;
   deviceType: string;
+  deviceInfo?: string;
   serialNumber?: string;
   issueDescription: string;
   status: ServiceTicketStatus;
+  priority?: string;
+  date?: string;
   dateCreated: string;
   dateCompleted?: string;
   materialsUsed: ServiceMaterial[];
@@ -710,7 +749,7 @@ export interface ServiceTicket {
   convertedOrderId?: string;
 }
 
-export type ReminderNoteType = 'Teklif' | 'Ödeme' | 'Tahsilat' | 'Personel' | 'Sipariş' | 'Banka' | 'Genel';
+export type ReminderNoteType = 'Teklif' | 'Ödeme' | 'Tahsilat' | 'Personel' | 'Sipariş' | 'Satış' | 'Banka' | 'Genel';
 
 export interface BankAccount {
   id: string;
@@ -718,6 +757,7 @@ export interface BankAccount {
   accountName: string;
   iban: string;
   balance: number;
+  currency?: string;
 }
 
 export interface BOMItem {
@@ -749,7 +789,7 @@ export interface WorkOrder {
   endDate?: string;
   assignedTo?: string; // Personnel or Station
   lotNumber?: string;
-  priority: 'Düşük' | 'Normal' | 'Yüksek' | 'Kritik (Savunma/Havacılık)';
+  priority: 'Düşük' | 'Normal' | 'Yüksek' | 'Acil' | 'Kritik (Savunma/Havacılık)';
 }
 
 export interface AppNotification {
@@ -793,6 +833,7 @@ export interface SalaryAdjustment {
   type: 'Avans' | 'Kesinti' | 'Prim';
   amount: number;
   description: string;
+  status?: 'Bekliyor' | 'Onaylandı' | 'Reddedildi' | string;
 }
 
 export interface PersonnelTask {

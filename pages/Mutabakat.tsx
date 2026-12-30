@@ -138,9 +138,6 @@ export const Mutabakat: React.FC = () => {
         ? data.reconciliations
         : [];
       setReconciliations(list);
-      if (store.setReconciliations) {
-        store.setReconciliations(list);
-      }
       if (showToast) {
         toast.success('Mutabakat durumları güncellendi.');
       }
@@ -153,7 +150,7 @@ export const Mutabakat: React.FC = () => {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [store.setReconciliations]);
+  }, []);
 
   useEffect(() => {
     fetchReconciliations(false);

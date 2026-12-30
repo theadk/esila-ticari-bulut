@@ -1082,7 +1082,7 @@ export async function fetchDespatchPrefixesFromKolay(creds: KolayCredentials, vk
 
   const primaryDespatch = enrichedDespatch.find((p) => p.active) || enrichedDespatch[0];
   if (primaryDespatch && "nextSequence" in primaryDespatch && primaryDespatch.nextSequence) {
-    defaultDespatchNextSeq = primaryDespatch.nextSequence;
+    defaultDespatchNextSeq = Number(primaryDespatch.nextSequence);
   }
 
   const anyOk = despatchPrefixRes.ok || receiptPrefixRes.ok || allPrefixRes.ok;

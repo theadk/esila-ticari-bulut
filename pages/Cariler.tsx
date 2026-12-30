@@ -7,6 +7,7 @@ import { hasPermission } from '../lib/permissions';
 import { isCustomerActive, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import { parseEmailTemplate, defaultTemplates } from '../lib/emailUtils';
 import toast from 'react-hot-toast';
+import { confirmAction } from '../lib/confirmDialog';
 import { Pagination } from '../components/Pagination';
 import { sendSMS } from '../src/utils/smsRequest';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
@@ -173,7 +174,10 @@ export const Cariler: React.FC = () => {
       toast.error("Seçili carilerin geçerli telefon numarası bulunmuyor.");
       return;
     }
-    if (!window.confirm(`${selectedCustomers.length} cariye mutabakat formu (SMS) gönderilecek. Onaylıyor musunuz?`)) return;
+    if (!(await confirmAction(`${selectedCustomers.length} cariye mutabakat formu (SMS) gönderilecek. Onaylıyor musunuz?`, {
+      title: 'Toplu Mutabakat SMS',
+      variant: 'primary'
+    }))) return;
     
     toast.loading("Mutabakat SMS'leri gönderiliyor...", { id: 'bulkMutabakat' });
     let successCount = 0;
@@ -197,7 +201,10 @@ export const Cariler: React.FC = () => {
       toast.error("Seçili carilerin geçerli telefon numarası bulunmuyor.");
       return;
     }
-    if (!window.confirm(`${selectedCustomers.length} cariye ödeme hatırlatması (SMS) gönderilecek. Onaylıyor musunuz?`)) return;
+    if (!(await confirmAction(`${selectedCustomers.length} cariye ödeme hatırlatması (SMS) gönderilecek. Onaylıyor musunuz?`, {
+      title: 'Toplu Ödeme Hatırlatma SMS',
+      variant: 'primary'
+    }))) return;
     
     toast.loading("Ödeme Hatırlatma SMS'leri gönderiliyor...", { id: 'bulkReminder' });
     let successCount = 0;
@@ -687,8 +694,8 @@ export const Cariler: React.FC = () => {
     }
   };
 
-  const handleDeleteTransaction = (tx: CustomerTransaction) => {
-    if (!window.confirm("Bu işlemi silmek istediğinize emin misiniz? Bakiye otomatik güncellenecektir.")) return;
+  const handleDeleteTransaction = async (tx: CustomerTransaction) => {
+    if (!(await confirmAction("Bu işlemi silmek istediğinize emin misiniz? Bakiye otomatik güncellenecektir."))) return;
 
     if (customers && setCustomers) {
       const customer = customers.find(c => c.id === tx.customerId);
@@ -1102,7 +1109,7 @@ export const Cariler: React.FC = () => {
         }
 
         if (hasMaliciousContent) {
-           alert("Hata: Yüklemeye çalıştığınız Excel dosyasında güvenlik riski taşıyan kod parçacıkları veya linkler (http://, https://, www., vb.) tespit edildi. Lütfen dosyanızı temizleyip tekrar deneyin.");
+           toast.error("Hata: Yüklemeye çalıştığınız Excel dosyasında güvenlik riski taşıyan kod parçacıkları veya linkler tespit edildi. Lütfen dosyanızı temizleyip tekrar deneyin.");
            return;
         }
 
@@ -1335,7 +1342,7 @@ export const Cariler: React.FC = () => {
         // Güvenlik Kontrolü: Kod parçacığı veya Link içeriyorsa reddet
         const securityRegex = /(<script|javascript:|onload=|onerror=|<\?php|<iframe|<object|<embed|<applet|<html|<body|https?:\/\/[^\s]+|www\.[^\s]+|<a\s+href=)/i;
         let hasMaliciousContent = false;
-        const rowsToValidate = Array.isArray(data) ? data : [];
+        const rowsToValidate: Record<string, any>[] = Array.isArray(data) ? (data as Record<string, any>[]) : [];
         for (const row of rowsToValidate) {
            for (const key in row) {
               const val = String(row[key] || '');
@@ -1348,7 +1355,7 @@ export const Cariler: React.FC = () => {
         }
 
         if (hasMaliciousContent) {
-           alert("Hata: Yüklemeye çalıştığınız Excel dosyasında güvenlik riski taşıyan kod parçacıkları veya linkler (http://, https://, www., vb.) tespit edildi. Lütfen dosyanızı temizleyip tekrar deneyin.");
+           toast.error("Hata: Yüklemeye çalıştığınız Excel dosyasında güvenlik riski taşıyan kod parçacıkları veya linkler tespit edildi. Lütfen dosyanızı temizleyip tekrar deneyin.");
            return;
         }
 
@@ -1373,11 +1380,11 @@ export const Cariler: React.FC = () => {
         
         if (newCustomers.length > 0) {
           setCustomers((prev: any) => [...(prev || []), ...newCustomers]);
-          alert(`${newCustomers.length} cari başarıyla eklendi.`);
+          toast.success(`${newCustomers.length} cari başarıyla eklendi.`);
         }
       } catch (error) {
         console.error("Error importing excel:", error);
-        alert("Excel dosyası okunurken bir hata oluştu.");
+        toast.error("Excel dosyası okunurken bir hata oluştu.");
       }
     };
     reader.readAsBinaryString(file);
@@ -1485,8 +1492,8 @@ export const Cariler: React.FC = () => {
     );
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm('Bu cariyi silmek istediğinize emin misiniz? (Cariye ait tüm hesap hareketleri ve kasa kayıtları da silinecektir.)')) {
+  const handleDelete = async (id: string) => {
+    if (await confirmAction('Bu cariyi silmek istediğinize emin misiniz? (Cariye ait tüm hesap hareketleri ve kasa kayıtları da silinecektir.)')) {
       setCustomers((prev: any) => (prev || []).filter(c => String(c.id) !== String(id)));
       
       // Remove associated transactions

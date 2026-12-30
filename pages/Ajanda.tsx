@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppStore } from '../lib/store';
-import { ReminderNoteType } from '../types';
+import { OrderStatus, ReminderNoteType } from '../types';
 import { Calendar, Search, Filter, CheckCircle, Circle, Trash2, CalendarDays, TrendingUp, DollarSign, PlusCircle, X, Mic, MicOff, ShoppingCart } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
 import { hasPermission } from '../lib/permissions';
+import { confirmAction } from '../lib/confirmDialog';
 
 export const Ajanda: React.FC = () => {
   const store = useAppStore();
@@ -90,8 +91,8 @@ export const Ajanda: React.FC = () => {
   
   const handleImportOrders = () => {
     const pendingOrders = store.orders.filter(o => 
-      o.status !== 'Teslim Edildi' && 
-      o.status !== 'İptal'
+      o.status !== OrderStatus.COMPLETED && 
+      o.status !== OrderStatus.CANCELLED
     );
     
     let addedCount = 0;
@@ -181,13 +182,18 @@ Sipariş No: #${order.id.substring(0,8).toUpperCase()}`,
     });
   }, [reminderNotes, searchTerm, selectedType, selectedDate, statusFilter]);
 
-  const toggleComplete = (id: string, currentStatus: boolean) => {
+  const toggleComplete = async (id: string, currentStatus: boolean) => {
     const noteToUpdate = reminderNotes?.find(n => n.id === id);
     if (!noteToUpdate) return;
     
     // If we are marking as COMPLETE, and it's a financial transaction with an amount
     if (!currentStatus && (noteToUpdate.type === 'Ödeme' || noteToUpdate.type === 'Tahsilat' || noteToUpdate.type === 'Banka') && noteToUpdate.amount) {
-       const confirmPayment = window.confirm(`${noteToUpdate.title} notunu tamamlıyorsunuz. Kasa ve cariye işlensin mi?`);
+       const confirmPayment = await confirmAction(`${noteToUpdate.title} notunu tamamlıyorsunuz. Kasa ve cariye işlensin mi?`, {
+         title: 'Kasa ve Cari İşlemi',
+         confirmLabel: 'Evet, İşle',
+         cancelLabel: 'Sadece Tamamla',
+         variant: 'primary'
+       });
        if (confirmPayment) {
            const isIncome = noteToUpdate.type === 'Tahsilat';
            const categoryName = isIncome ? 'Cari Tahsilat' : 'Cari Ödeme';
@@ -252,8 +258,8 @@ Sipariş No: #${order.id.substring(0,8).toUpperCase()}`,
     }
   };
 
-  const deleteNote = (id: string) => {
-    if(confirm('Bu notu silmek istediğinize emin misiniz?')) {
+  const deleteNote = async (id: string) => {
+    if (await confirmAction('Bu notu silmek istediğinize emin misiniz?')) {
         setReminderNotes((reminderNotes || []).filter(n => n.id !== id));
         toast.success("Not silindi");
     }

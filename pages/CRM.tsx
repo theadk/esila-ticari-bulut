@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useAppStore } from "../lib/store";
 import { hasPermission } from "../lib/permissions";
+import { confirmAction } from "../lib/confirmDialog";
 import {
   Users,
   Filter,
@@ -388,8 +389,8 @@ export const CRM: React.FC = () => {
                             <div key={note.id} className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm relative group">
                                <div className="flex justify-between items-start mb-2">
                                  <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2 py-1 rounded">{new Date(note.date).toLocaleDateString('tr-TR')}</span>
-                                 <button onClick={() => {
-                                    if(confirm('Bu notu silmek istediğinize emin misiniz?')) {
+                                 <button onClick={async () => {
+                                    if (await confirmAction('Bu notu silmek istediğinize emin misiniz?')) {
                                        store.setMeetingNotes(meetingNotes.filter(n => n.id !== note.id));
                                     }
                                  }} className="text-gray-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -465,9 +466,9 @@ export const CRM: React.FC = () => {
                     <Edit2 size={14} />
                   </button>
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       if (
-                        window.confirm(
+                        await confirmAction(
                           "Bu kampanyayı silmek istediğinize emin misiniz?",
                         )
                       ) {

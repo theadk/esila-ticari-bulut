@@ -774,6 +774,21 @@ export const ReceiptTemplateEditor: React.FC<ReceiptTemplateEditorProps> = ({ st
                   transform: fitToScreen && scale < 1 ? `scale(${scale})` : 'none',
                 }}
               >
+                {templateType === 'earsiv' && (
+                  <div style={{ textAlign: 'center', marginBottom: '4px' }}>
+                    <img
+                      src="/assets/aistudio/gib-logo_050ad036.png"
+                      alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı"
+                      style={{
+                        width: '56px',
+                        height: '56px',
+                        display: 'inline-block',
+                        objectFit: 'contain',
+                      }}
+                    />
+                  </div>
+                )}
+
                 {companyLogo && (
                   <div style={{ textAlign: logoAlign as any, marginBottom: '6px' }}>
                     <img

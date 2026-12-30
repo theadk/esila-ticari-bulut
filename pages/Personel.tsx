@@ -7,6 +7,8 @@ import { useAppStore } from "../lib/store";
 import { hasPermission } from "../lib/permissions";
 import { parseEmailTemplate, defaultTemplates } from "../lib/emailUtils";
 import toast from "react-hot-toast";
+import { confirmAction } from "../lib/confirmDialog";
+import { PersonnelTask } from "../types";
 import { Pagination } from "../components/Pagination";
 import { useSpeechRecognition } from "../lib/useSpeechRecognition";
 import {
@@ -472,9 +474,9 @@ export const Personel: React.FC = () => {
     setIsModalOpen(false);
   };
 
-  const handleDelete = (id: string, e: React.MouseEvent) => {
+  const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm("Bu personeli silmek istediğinize emin misiniz?")) {
+    if (await confirmAction("Bu personeli silmek istediğinize emin misiniz?")) {
       setPersonnel(personnel.filter((p) => p.id !== id));
     }
   };
@@ -561,13 +563,13 @@ export const Personel: React.FC = () => {
     toast.success("Zimmet başarıyla eklendi ve stoktan düşüldü.");
   };
 
-  const handleReturnFixture = (
+  const handleReturnFixture = async (
     fixtureId: string,
     productId: string,
     quantity: number,
   ) => {
     if (!selectedPersonnel) return;
-    if (!window.confirm("Bu zimmeti iade almak istediğinize emin misiniz?"))
+    if (!(await confirmAction("Bu zimmeti iade almak istediğinize emin misiniz?", { title: "Zimmet İadesi", variant: "amber" })))
       return;
 
     const newPersonnelList = personnel.map((p) => {
@@ -619,15 +621,16 @@ export const Personel: React.FC = () => {
     }
   };
 
-  const handleSaveRecord = (e: React.FormEvent) => {
+  const handleSaveRecord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPersonnel) return;
 
     if (recordFormData.type === ("Avans Ödemesi" as any)) {
       if (
-        !window.confirm(
+        !(await confirmAction(
           `${recordAmount.toLocaleString("tr-TR", { style: "currency", currency: "TRY" })} tutarında avansı kasadan ödemek istediğinize emin misiniz?`,
-        )
+          { title: "Avans Ödemesi", variant: "amber" }
+        ))
       )
         return;
     }
@@ -690,9 +693,9 @@ export const Personel: React.FC = () => {
     setRecordAmount(0);
   };
 
-  const handleDeleteRecord = (recordId: string) => {
+  const handleDeleteRecord = async (recordId: string) => {
     if (!selectedPersonnel) return;
-    if (window.confirm("Bu kaydı silmek istediğinize emin misiniz?")) {
+    if (await confirmAction("Bu kaydı silmek istediğinize emin misiniz?")) {
       setPersonnel(
         personnel.map((p) => {
           if (p.id === selectedPersonnel.id) {
@@ -758,9 +761,9 @@ export const Personel: React.FC = () => {
     toast.success("İzin kaydı başarıyla kaydedildi.");
   };
 
-  const handleDeleteLeave = (leaveId: string) => {
+  const handleDeleteLeave = async (leaveId: string) => {
     if (!selectedPersonnel) return;
-    if (!window.confirm("Bu izin kaydını silmek istediğinize emin misiniz?"))
+    if (!(await confirmAction("Bu izin kaydını silmek istediğinize emin misiniz?")))
       return;
 
     const newPersonnelList = personnel.map((p) => {
@@ -823,12 +826,13 @@ export const Personel: React.FC = () => {
     setIsAddingPayroll(false);
   };
 
-  const handlePayPayroll = (payroll: Payroll) => {
+  const handlePayPayroll = async (payroll: Payroll) => {
     if (!selectedPersonnel) return;
     if (
-      !window.confirm(
+      !(await confirmAction(
         `${payroll.date} dönemi maaşını (${payroll.netSalary.toLocaleString("tr-TR", { style: "currency", currency: "TRY" })}) kasadan ödemek istediğinize emin misiniz?`,
-      )
+        { title: "Maaş Ödemesi", variant: "amber" }
+      ))
     )
       return;
 
@@ -3915,10 +3919,14 @@ const TaskTrackingView: React.FC = () => {
               className="p-6 space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!taskForm.personnelId)
-                  return alert("Lütfen personel seçin.");
-                if (!taskForm.title)
-                  return alert("Lütfen görev başlığı girin.");
+                if (!taskForm.personnelId) {
+                  toast.error("Lütfen personel seçin.");
+                  return;
+                }
+                if (!taskForm.title) {
+                  toast.error("Lütfen görev başlığı girin.");
+                  return;
+                }
 
                 const newTask: PersonnelTask = {
                   id: "TSK-" + Math.floor(Math.random() * 1000000),
@@ -4545,9 +4553,9 @@ const RecruitmentView: React.FC = () => {
     setIsModalOpen(false);
   };
 
-  const handleDelete = (id: string, e: React.MouseEvent) => {
+  const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm("Bu başvuruyu silmek istediğinize emin misiniz?")) {
+    if (await confirmAction("Bu başvuruyu silmek istediğinize emin misiniz?")) {
       setJobApplications((jobApplications || []).filter((a) => a.id !== id));
     }
   };

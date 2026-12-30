@@ -35,6 +35,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { QRCodeSVG } from 'qrcode.react';
 import { useAppStore } from '../lib/store';
 import { CashTransaction, Customer, EProducerReceipt, EProducerReceiptItem, Product } from '../types';
 import { GIB_UBL_UNIT_CODES, getGibUnitDef, resolveGibUnitCode } from '../lib/gibTaxCodes';
@@ -42,6 +43,12 @@ import {
   EMustahsilExcelImportModal,
   EMustahsilExcelImportOptions,
 } from '../components/EMustahsilExcelImportModal';
+import {
+  escapeHtml,
+  GIB_LOGO_PATH,
+  getGibLogoUrl,
+  printHtmlDocument,
+} from '../lib/printUtils';
 
 interface MmPrefixOption {
   prefix: string;
@@ -390,7 +397,244 @@ export const EMustahsil: React.FC = () => {
 
   // Preview / Print modal state
   const [previewReceipt, setPreviewReceipt] = useState<EProducerReceipt | null>(null);
+  const [previewFormat, setPreviewFormat] = useState<'A4' | '80mm'>('A4');
   const [hydratingPreview, setHydratingPreview] = useState(false);
+
+  const handlePrintPreviewReceipt = (receipt: EProducerReceipt, format: 'A4' | '80mm') => {
+    const gibLogoUrl = getGibLogoUrl();
+    const items = Array.isArray(receipt.items) ? receipt.items : [];
+    const currency = receipt.currency || 'TRY';
+
+    if (format === '80mm') {
+      const itemsHtml =
+        items.length === 0
+          ? `<div style="text-align:center;padding:6px 0;color:#555;">Ürün satırı detayı yok</div>`
+          : items
+              .map((item, idx) => {
+                const gross = item.grossAmount ?? round2(item.quantity * item.unitPrice);
+                const unitLabel = item.unit || getGibUnitDef(item.unitCode).name;
+                return `
+                  <div class="line-item">
+                    <div class="line-top">
+                      <span>${idx + 1}. ${escapeHtml(item.productName)}</span>
+                      <span>${escapeHtml(formatMoney(gross, currency))}</span>
+                    </div>
+                    <div class="line-sub">
+                      <span>${escapeHtml(item.quantity)} ${escapeHtml(unitLabel)} x ${escapeHtml(formatMoney(item.unitPrice, currency))}</span>
+                    </div>
+                  </div>`;
+              })
+              .join('');
+
+      const html80 = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>e-Müstahsil Makbuzu 80mm - ${escapeHtml(receipt.id)}</title>
+  <style>
+    @page { margin: 0; size: 80mm auto; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Courier New', Courier, monospace; color: #000; background: #fff; font-size: 11px; line-height: 1.32; margin: 0 auto; padding: 3mm 3.5mm 6mm 3.5mm; width: 80mm; }
+    .center { text-align: center; }
+    .gib-logo { width: 58px; height: 58px; object-fit: contain; display: block; margin: 0 auto 4px; }
+    .banner { border: 1.5px solid #000; padding: 4px 6px; margin-bottom: 6px; text-align: center; }
+    .banner-title { font-size: 12.5px; font-weight: 700; letter-spacing: 0.4px; }
+    .banner-sub { font-size: 8.5px; font-weight: 600; }
+    .sec { border-bottom: 1px dashed #000; padding-bottom: 6px; margin-bottom: 6px; }
+    .sec-title { font-size: 10px; font-weight: 700; text-transform: uppercase; border-bottom: 1px solid #000; padding-bottom: 1px; margin-bottom: 3px; }
+    .kv { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; margin-bottom: 1.5px; }
+    .kv span:last-child { text-align: right; font-weight: 600; word-break: break-word; }
+    .ettn { font-size: 8.5px; word-break: break-all; margin-top: 2px; }
+    .line-item { border-bottom: 1px dotted #888; padding-bottom: 3px; margin-bottom: 3px; }
+    .line-item:last-child { border-bottom: none; margin-bottom: 0; }
+    .line-top { display: flex; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 10.5px; }
+    .line-sub { font-size: 9px; color: #333; }
+    .grand { display: flex; justify-content: space-between; font-weight: 700; font-size: 12px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 4px 0; margin: 5px 0; }
+    .footer { text-align: center; font-size: 9px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <img class="gib-logo" src="${escapeHtml(gibLogoUrl)}" alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı" />
+  <div class="banner">
+    <div class="banner-title">e-MÜSTAHSİL MAKBUZU</div>
+    <div class="banner-sub">GİB ELEKTRONİK MÜSTAHSİL MAKBUZU BİLGİ FİŞİ</div>
+  </div>
+  <div class="sec center">
+    <div style="font-weight:700;font-size:12px;">${escapeHtml(settings.companyName || 'ALICI FİRMA')}</div>
+    ${settings.address ? `<div style="font-size:9.5px;">${escapeHtml(settings.address)}</div>` : ''}
+    <div style="font-size:9.5px;">V.D: ${escapeHtml(settings.taxOffice || '-')} · VKN: ${escapeHtml(settings.taxNumber || '-')}</div>
+    ${settings.phone ? `<div style="font-size:9.5px;">Tel: ${escapeHtml(settings.phone)}</div>` : ''}
+  </div>
+  <div class="sec">
+    <div class="sec-title">Makbuz Bilgileri</div>
+    <div class="kv"><span>Makbuz No:</span><span>${escapeHtml(receipt.id)}</span></div>
+    <div class="kv"><span>Düzenleme:</span><span>${escapeHtml(formatDateTR(receipt.date))}</span></div>
+    <div class="kv"><span>Mal Teslim:</span><span>${escapeHtml(formatDateTR(receipt.deliveryDate || receipt.date))}</span></div>
+    <div class="kv"><span>Gönderim:</span><span>${receipt.sendingType === 'KAGIT' ? 'KAĞIT' : 'ELEKTRONİK'}</span></div>
+    ${receipt.uuid ? `<div class="ettn"><strong>ETTN:</strong> ${escapeHtml(receipt.uuid)}</div>` : ''}
+  </div>
+  <div class="sec">
+    <div class="sec-title">Müstahsil (Üretici)</div>
+    <div class="kv"><span>Ad Soyad:</span><span>${escapeHtml(receipt.producerName)}</span></div>
+    <div class="kv"><span>TCKN / VKN:</span><span>${escapeHtml(receipt.producerTaxNumber || '-')}</span></div>
+    ${receipt.producerPhone ? `<div class="kv"><span>Tel:</span><span>${escapeHtml(receipt.producerPhone)}</span></div>` : ''}
+    ${receipt.producerAddress ? `<div class="ettn"><strong>Adres:</strong> ${escapeHtml(receipt.producerAddress)} ${escapeHtml([receipt.producerDistrict, receipt.producerCity].filter(Boolean).join(' / '))}</div>` : ''}
+  </div>
+  <div class="sec">
+    <div class="sec-title">Mal / Ürün Kalemleri</div>
+    ${itemsHtml}
+  </div>
+  <div class="sec">
+    <div class="kv"><span>Brüt Toplam:</span><span>${escapeHtml(formatMoney(receipt.grossTotal, currency))}</span></div>
+    <div class="kv"><span>GV Stopaj (0003):</span><span>-${escapeHtml(formatMoney(receipt.gvStopajTotal, currency))}</span></div>
+    ${receipt.sgkTotal > 0 ? `<div class="kv"><span>SGK Prim:</span><span>-${escapeHtml(formatMoney(receipt.sgkTotal, currency))}</span></div>` : ''}
+    ${receipt.borsaTotal > 0 ? `<div class="kv"><span>Borsa Tescil:</span><span>-${escapeHtml(formatMoney(receipt.borsaTotal, currency))}</span></div>` : ''}
+    ${receipt.meraTotal > 0 ? `<div class="kv"><span>Mera Fonu:</span><span>-${escapeHtml(formatMoney(receipt.meraTotal, currency))}</span></div>` : ''}
+    <div class="kv"><span>Toplam Kesinti:</span><span>-${escapeHtml(formatMoney(receipt.deductionTotal, currency))}</span></div>
+    <div class="grand"><span>NET ÖDENECEK:</span><span>${escapeHtml(formatMoney(receipt.netPayable, currency))}</span></div>
+    <div class="ettn"><strong>Yalnız:</strong> ${escapeHtml(numberToTurkishWords(receipt.netPayable, currency))}</div>
+  </div>
+  ${receipt.notes ? `<div class="sec"><div class="ettn"><strong>Not:</strong> ${escapeHtml(receipt.notes)}</div></div>` : ''}
+  <div class="footer">
+    <div>509 Sıra No'lu VUK Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.</div>
+  </div>
+</body>
+</html>`;
+      printHtmlDocument(html80);
+      return;
+    }
+
+    const rowsHtml =
+      items.length === 0
+        ? `<tr><td colspan="6" style="text-align:center;padding:12px;color:#64748b;">Ürün satırı detayı bulunamadı.</td></tr>`
+        : items
+            .map((item, idx) => {
+              const gross = item.grossAmount ?? round2(item.quantity * item.unitPrice);
+              const unitLabel = item.unit || getGibUnitDef(item.unitCode).name;
+              return `
+                <tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td style="font-weight:600;">${escapeHtml(item.productName)}</td>
+                  <td style="text-align:right;font-family:monospace;">${escapeHtml(item.quantity)}</td>
+                  <td>${escapeHtml(unitLabel)}</td>
+                  <td style="text-align:right;font-family:monospace;">${escapeHtml(formatMoney(item.unitPrice, currency))}</td>
+                  <td style="text-align:right;font-family:monospace;font-weight:600;">${escapeHtml(formatMoney(gross, currency))}</td>
+                </tr>`;
+            })
+            .join('');
+
+    const htmlA4 = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>e-Müstahsil Makbuzu - ${escapeHtml(receipt.id)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; background: #fff; font-size: 11px; margin: 0; padding: 0; }
+    .header { display: grid; grid-template-columns: 1.2fr 0.9fr 1.1fr; gap: 14px; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 14px; }
+    .gib-center { text-align: center; }
+    .gib-center img { width: 78px; height: 78px; object-fit: contain; display: block; margin: 0 auto 6px; }
+    .doc-badge { display: inline-block; background: #047857; color: #fff; font-weight: 800; font-size: 12px; letter-spacing: 0.6px; padding: 4px 10px; border-radius: 4px; }
+    .box-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #f8fafc; }
+    .box-title { font-size: 10px; font-weight: 800; text-transform: uppercase; color: #334155; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-bottom: 6px; }
+    table { width: 100%; border-collapse: collapse; }
+    table.items { margin-bottom: 14px; }
+    table.items th, table.items td, table.totals td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+    table.items th { background: #f1f5f9; font-size: 10.5px; font-weight: 700; text-align: left; }
+    .totals-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+    .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 22px; }
+    .sig-box { border: 1px dashed #94a3b8; border-radius: 6px; padding: 12px; text-align: center; min-height: 82px; }
+    .footer-note { text-align: center; font-size: 9.5px; color: #64748b; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div style="font-size:13px;font-weight:800;text-transform:uppercase;margin-bottom:4px;">${escapeHtml(settings.companyName || 'ALICI FİRMA')}</div>
+      <div style="color:#475569;margin-bottom:3px;">${escapeHtml(settings.address || '-')}</div>
+      <div style="color:#475569;">Vergi Dairesi: ${escapeHtml(settings.taxOffice || '-')} · VKN/TCKN: <span style="font-family:monospace;font-weight:700;">${escapeHtml(settings.taxNumber || '-')}</span></div>
+      ${settings.phone ? `<div style="color:#475569;">Tel: ${escapeHtml(settings.phone)}</div>` : ''}
+    </div>
+    <div class="gib-center">
+      <img src="${escapeHtml(gibLogoUrl)}" alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı" />
+      <div class="doc-badge">e-MÜSTAHSİL MAKBUZU</div>
+    </div>
+    <div style="text-align:right;line-height:1.6;">
+      <div style="font-family:monospace;font-weight:700;">Makbuz No: ${escapeHtml(receipt.id)}</div>
+      <div style="color:#475569;">Düzenleme Tarihi: ${escapeHtml(formatDateTR(receipt.date))}</div>
+      <div style="color:#475569;">Mal Teslim Tarihi: ${escapeHtml(formatDateTR(receipt.deliveryDate || receipt.date))}</div>
+      <div style="color:#475569;">Gönderim Şekli: ${receipt.sendingType === 'KAGIT' ? 'KAĞIT' : 'ELEKTRONİK'}</div>
+    </div>
+  </div>
+
+  <div class="box-grid">
+    <div class="box">
+      <div class="box-title">MÜSTAHSİL (SATICI / ÜRETİCİ)</div>
+      <div style="font-weight:700;font-size:12px;">${escapeHtml(receipt.producerName)}</div>
+      <div style="font-family:monospace;margin-top:2px;">TCKN / VKN: ${escapeHtml(receipt.producerTaxNumber || '-')}</div>
+      <div style="color:#475569;margin-top:2px;">${escapeHtml(receipt.producerAddress || '-')} ${escapeHtml([receipt.producerDistrict, receipt.producerCity].filter(Boolean).join(' / '))}</div>
+      ${receipt.producerPhone ? `<div style="color:#475569;">Tel: ${escapeHtml(receipt.producerPhone)}</div>` : ''}
+    </div>
+    <div class="box" style="text-align:right;">
+      <div class="box-title">BELGE BİLGİLERİ</div>
+      <div style="font-family:monospace;font-size:10px;word-break:break-all;">ETTN: ${escapeHtml(receipt.uuid || 'Henüz atanmadı')}</div>
+      <div style="margin-top:3px;">Durum: <strong>${escapeHtml(receipt.status)}</strong></div>
+      <div style="margin-top:2px;">Para Birimi: <strong>${escapeHtml(currency)}</strong>${currency !== 'TRY' && receipt.exchangeRate ? ` (Kur: ${Number(receipt.exchangeRate).toFixed(4)})` : ''}</div>
+    </div>
+  </div>
+
+  <table class="items">
+    <thead>
+      <tr>
+        <th style="width:36px;text-align:center;">#</th>
+        <th>Mal / Ürün Adı</th>
+        <th style="text-align:right;">Miktar</th>
+        <th>Birim</th>
+        <th style="text-align:right;">Birim Fiyat</th>
+        <th style="text-align:right;">Brüt Tutar</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+
+  <div class="totals-grid">
+    <div>
+      <div class="box" style="margin-bottom:8px;">
+        <div class="box-title">YAZIYLA NET TUTAR</div>
+        <div style="font-weight:700;">${escapeHtml(numberToTurkishWords(receipt.netPayable, currency))}</div>
+      </div>
+      ${receipt.notes ? `<div class="box"><div class="box-title">NOTLAR</div><div>${escapeHtml(receipt.notes)}</div></div>` : ''}
+    </div>
+    <table class="totals">
+      <tr><td>Mal / Hizmet Brüt Toplamı</td><td style="text-align:right;font-family:monospace;font-weight:700;">${escapeHtml(formatMoney(receipt.grossTotal, currency))}</td></tr>
+      <tr><td>Gelir Vergisi Stopajı (0003)</td><td style="text-align:right;font-family:monospace;color:#92400e;">-${escapeHtml(formatMoney(receipt.gvStopajTotal, currency))}</td></tr>
+      ${receipt.sgkTotal > 0 ? `<tr><td>SGK / Bağ-Kur Prim Kesintisi</td><td style="text-align:right;font-family:monospace;color:#92400e;">-${escapeHtml(formatMoney(receipt.sgkTotal, currency))}</td></tr>` : ''}
+      ${receipt.borsaTotal > 0 ? `<tr><td>Borsa Tescil Ücreti (8001)</td><td style="text-align:right;font-family:monospace;color:#92400e;">-${escapeHtml(formatMoney(receipt.borsaTotal, currency))}</td></tr>` : ''}
+      ${receipt.meraTotal > 0 ? `<tr><td>Mera Fonu Kesintisi (9040)</td><td style="text-align:right;font-family:monospace;color:#92400e;">-${escapeHtml(formatMoney(receipt.meraTotal, currency))}</td></tr>` : ''}
+      <tr style="background:#f8fafc;font-weight:700;"><td>Toplam Kesintiler</td><td style="text-align:right;font-family:monospace;color:#92400e;">-${escapeHtml(formatMoney(receipt.deductionTotal, currency))}</td></tr>
+      <tr style="background:#ecfdf5;font-weight:800;font-size:12.5px;"><td style="color:#065f46;">NET ÖDENECEK TUTAR</td><td style="text-align:right;font-family:monospace;color:#065f46;">${escapeHtml(formatMoney(receipt.netPayable, currency))}</td></tr>
+    </table>
+  </div>
+
+  <div class="sigs">
+    <div class="sig-box">
+      <div style="font-weight:700;margin-bottom:4px;">TESLİM ALAN / DÜZENLEYEN</div>
+      <div style="font-size:10px;color:#475569;">${escapeHtml(settings.companyName || '')}</div>
+      <div style="margin-top:34px;color:#94a3b8;font-size:10px;">Kaşe / İmza</div>
+    </div>
+    <div class="sig-box">
+      <div style="font-weight:700;margin-bottom:4px;">TESLİM EDEN MÜSTAHSİL (ÜRETİCİ)</div>
+      <div style="font-size:10px;color:#475569;">${escapeHtml(receipt.producerName)}</div>
+      <div style="margin-top:34px;color:#94a3b8;font-size:10px;">Ad Soyad / İmza</div>
+    </div>
+  </div>
+  <div class="footer-note">509 Sıra No'lu Vergi Usul Kanunu Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.</div>
+</body>
+</html>`;
+    printHtmlDocument(htmlA4);
+  };
 
   // Cancel modal state
   const [cancelTarget, setCancelTarget] = useState<EProducerReceipt | null>(null);
@@ -1288,9 +1532,27 @@ export const EMustahsil: React.FC = () => {
             );
           }
 
+          const mmEntryRecord = {
+            id: `ENT-MM-${String(nextReceipt.id)}-${iIdx}`,
+            invoiceId: String(nextReceipt.id),
+            documentType: 'e-Müstahsil' as const,
+            date: nextReceipt.date ? String(nextReceipt.date).slice(0, 10) : new Date().toISOString().slice(0, 10),
+            processedAt: new Date().toISOString(),
+            quantity: round2(qty),
+            unit: item.unit || 'Kilogram',
+            unitPrice: Number(item.unitPrice) || 0,
+            supplierName: nextReceipt.producerName || '',
+            warehouseName: whName,
+          };
+
           if (pIdx >= 0) {
             const prod = workingProducts[pIdx];
-            const wsList = Array.isArray(prod.warehouseStocks) ? [...prod.warehouseStocks] : [];
+            const wsList = Array.isArray(prod.warehouseStocks)
+              ? prod.warehouseStocks.map((ws: any) => ({
+                  ...ws,
+                  stockEntries: Array.isArray(ws.stockEntries) ? [...ws.stockEntries] : [],
+                }))
+              : [];
             const wsIdx = wsList.findIndex(
               (ws: any) =>
                 String(ws.warehouseId || '') === String(whId) ||
@@ -1299,13 +1561,16 @@ export const EMustahsil: React.FC = () => {
             if (wsIdx >= 0) {
               const curWs: any = wsList[wsIdx];
               const prevQty = Number(curWs.stock ?? curWs.quantity ?? 0);
+              const prevEntries = Array.isArray(curWs.stockEntries) ? [...curWs.stockEntries] : [];
+              const alreadyLogged = prevEntries.some((e: any) => e.id === mmEntryRecord.id);
               wsList[wsIdx] = {
                 ...curWs,
                 warehouseId: curWs.warehouseId || whId,
                 stock: round2(prevQty + qty),
+                stockEntries: alreadyLogged ? prevEntries : [mmEntryRecord, ...prevEntries],
               };
             } else {
-              wsList.push({ warehouseId: whId, stock: round2(qty) });
+              wsList.push({ warehouseId: whId, stock: round2(qty), stockEntries: [mmEntryRecord] });
             }
             workingProducts[pIdx] = {
               ...prod,
@@ -1330,7 +1595,7 @@ export const EMustahsil: React.FC = () => {
               unit: item.unit || 'Kilogram',
               category: 'Müstahsil / Zirai Alım',
               warehouse: whName,
-              warehouseStocks: [{ warehouseId: whId, stock: round2(qty) }],
+              warehouseStocks: [{ warehouseId: whId, stock: round2(qty), stockEntries: [mmEntryRecord] }],
               taxRate: 0,
               currency: nextReceipt.currency || 'TRY',
               status: 'Aktif',
@@ -3250,7 +3515,31 @@ export const EMustahsil: React.FC = () => {
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFormat('A4')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                      previewFormat === 'A4'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    A4 Belge
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFormat('80mm')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                      previewFormat === '80mm'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    80mm Fiş
+                  </button>
+                </div>
                 {previewReceipt.status !== 'Taslak' && (
                   <button
                     type="button"
@@ -3271,11 +3560,11 @@ export const EMustahsil: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => handlePrintPreviewReceipt(previewReceipt, previewFormat)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Yazdır
+                  Yazdır ({previewFormat})
                 </button>
                 <button
                   type="button"
@@ -3287,13 +3576,100 @@ export const EMustahsil: React.FC = () => {
               </div>
             </div>
 
-            {/* A4 Printable Document Body */}
+            {/* A4 or 80mm Printable Document Body */}
+            {previewFormat === '80mm' ? (
+              <div className="p-5 sm:p-8 overflow-y-auto flex-1 bg-slate-100/70">
+                <div className="bg-white p-4 mx-auto w-[300px] text-[11px] font-mono text-black shadow-md border border-slate-200">
+                  <div className="flex flex-col items-center text-center mb-2">
+                    <img
+                      src={GIB_LOGO_PATH}
+                      alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı"
+                      className="w-16 h-16 object-contain mb-1.5"
+                    />
+                    <div className="w-full border-[1.5px] border-black py-1 px-2">
+                      <div className="font-bold text-xs tracking-wide">e-MÜSTAHSİL MAKBUZU</div>
+                      <div className="text-[8.5px] font-semibold">GİB ELEKTRONİK MÜSTAHSİL MAKBUZU FİŞİ</div>
+                    </div>
+                  </div>
+                  <div className="text-center border-b border-dashed border-black pb-2 mb-2">
+                    <div className="font-bold text-xs uppercase">{settings.companyName || 'ALICI FİRMA'}</div>
+                    {settings.address && <div className="text-[10px]">{settings.address}</div>}
+                    <div className="text-[10px]">V.D: {settings.taxOffice || '-'} · VKN: {settings.taxNumber || '-'}</div>
+                    {settings.phone && <div className="text-[10px]">Tel: {settings.phone}</div>}
+                  </div>
+                  <div className="border-b border-dashed border-black pb-2 mb-2 space-y-0.5 text-[10px]">
+                    <div className="font-bold uppercase border-b border-black pb-0.5 mb-1">Makbuz Bilgileri</div>
+                    <div className="flex justify-between"><span>Makbuz No:</span><span className="font-bold">{previewReceipt.id}</span></div>
+                    <div className="flex justify-between"><span>Düzenleme:</span><span>{formatDateTR(previewReceipt.date)}</span></div>
+                    <div className="flex justify-between"><span>Mal Teslim:</span><span>{formatDateTR(previewReceipt.deliveryDate || previewReceipt.date)}</span></div>
+                    {previewReceipt.uuid && <div className="text-[9px] break-all pt-0.5"><strong>ETTN:</strong> {previewReceipt.uuid}</div>}
+                  </div>
+                  <div className="border-b border-dashed border-black pb-2 mb-2 space-y-0.5 text-[10px]">
+                    <div className="font-bold uppercase border-b border-black pb-0.5 mb-1">Müstahsil (Üretici)</div>
+                    <div className="flex justify-between gap-2"><span>Ad Soyad:</span><span className="font-bold text-right">{previewReceipt.producerName}</span></div>
+                    <div className="flex justify-between"><span>TCKN / VKN:</span><span>{previewReceipt.producerTaxNumber || '-'}</span></div>
+                    {previewReceipt.producerPhone && <div className="flex justify-between"><span>Tel:</span><span>{previewReceipt.producerPhone}</span></div>}
+                  </div>
+                  <div className="border-b border-dashed border-black pb-2 mb-2">
+                    <div className="font-bold uppercase border-b border-black pb-0.5 mb-1 text-[10px]">Mal / Ürün Kalemleri</div>
+                    {(previewReceipt.items || []).length === 0 ? (
+                      <div className="text-center text-slate-500 py-2">Kalem bulunamadı.</div>
+                    ) : (
+                      previewReceipt.items.map((item, idx) => (
+                        <div key={idx} className="border-b border-dotted border-slate-400 last:border-0 py-1">
+                          <div className="flex justify-between gap-1 font-bold text-[10.5px]">
+                            <span>{idx + 1}. {item.productName}</span>
+                            <span className="shrink-0">
+                              {formatMoney(item.grossAmount ?? round2(item.quantity * item.unitPrice), previewReceipt.currency)}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-slate-600">
+                            {item.quantity} {item.unit || getGibUnitDef(item.unitCode).name} x {formatMoney(item.unitPrice, previewReceipt.currency)}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="border-b border-dashed border-black pb-2 mb-2 space-y-0.5 text-[10px]">
+                    <div className="flex justify-between"><span>Brüt Toplam:</span><span className="font-semibold">{formatMoney(previewReceipt.grossTotal, previewReceipt.currency)}</span></div>
+                    <div className="flex justify-between"><span>GV Stopaj (0003):</span><span>-{formatMoney(previewReceipt.gvStopajTotal, previewReceipt.currency)}</span></div>
+                    {previewReceipt.sgkTotal > 0 && <div className="flex justify-between"><span>SGK Prim:</span><span>-{formatMoney(previewReceipt.sgkTotal, previewReceipt.currency)}</span></div>}
+                    {previewReceipt.borsaTotal > 0 && <div className="flex justify-between"><span>Borsa Tescil:</span><span>-{formatMoney(previewReceipt.borsaTotal, previewReceipt.currency)}</span></div>}
+                    {previewReceipt.meraTotal > 0 && <div className="flex justify-between"><span>Mera Fonu:</span><span>-{formatMoney(previewReceipt.meraTotal, previewReceipt.currency)}</span></div>}
+                    <div className="flex justify-between font-bold text-xs border-y-[1.5px] border-black py-1 my-1">
+                      <span>NET ÖDENECEK:</span>
+                      <span>{formatMoney(previewReceipt.netPayable, previewReceipt.currency)}</span>
+                    </div>
+                    <div className="text-[9px] leading-snug pt-0.5">
+                      <strong>Yalnız:</strong> {numberToTurkishWords(previewReceipt.netPayable, previewReceipt.currency)}
+                    </div>
+                  </div>
+                  <div className="flex justify-center py-2">
+                    <QRCodeSVG
+                      value={JSON.stringify({
+                        vkntckn: settings.taxNumber || '',
+                        avkntckn: previewReceipt.producerTaxNumber || '',
+                        tip: 'EMUSTAHSIL',
+                        tarih: previewReceipt.date,
+                        no: previewReceipt.id,
+                        ettn: previewReceipt.uuid || '',
+                        odenecek: Number(previewReceipt.netPayable || 0).toFixed(2),
+                      })}
+                      size={92}
+                    />
+                  </div>
+                  <div className="text-center text-[9px]">
+                    509 Sıra No&apos;lu VUK Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="p-6 sm:p-8 overflow-y-auto flex-1 bg-white text-slate-900 text-xs space-y-5">
-              {/* Top Title + Merchant Info */}
-              <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pb-4 border-b-2 border-slate-800">
-                <div className="space-y-1 max-w-md">
+              {/* Top Official 3-Column GİB Header + Merchant Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center pb-4 border-b-2 border-slate-800">
+                <div className="sm:col-span-5 space-y-1">
                   <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-emerald-700" />
+                    <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
                     <span className="font-bold text-sm uppercase">{settings.companyName || 'ALICI FİRMA'}</span>
                   </div>
                   <div className="text-slate-600">{settings.address || '-'}</div>
@@ -3303,10 +3679,18 @@ export const EMustahsil: React.FC = () => {
                   {settings.phone && <div className="text-slate-600">Tel: {settings.phone}</div>}
                 </div>
 
-                <div className="text-left sm:text-right space-y-1">
-                  <div className="inline-block px-3 py-1 bg-emerald-700 text-white font-bold text-sm tracking-wide rounded">
+                <div className="sm:col-span-3 flex flex-col items-center text-center">
+                  <img
+                    src={GIB_LOGO_PATH}
+                    alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı"
+                    className="w-20 h-20 object-contain mb-1.5"
+                  />
+                  <div className="inline-block px-2.5 py-1 bg-emerald-700 text-white font-bold text-[11px] tracking-wide rounded">
                     e-MÜSTAHSİL MAKBUZU
                   </div>
+                </div>
+
+                <div className="sm:col-span-4 text-left sm:text-right space-y-1">
                   <div className="font-mono font-bold text-slate-900">Makbuz No: {previewReceipt.id}</div>
                   <div className="text-slate-600">Düzenleme Tarihi: {formatDateTR(previewReceipt.date)}</div>
                   <div className="text-slate-600">
@@ -3473,6 +3857,7 @@ export const EMustahsil: React.FC = () => {
                 509 Sıra No&apos;lu Vergi Usul Kanunu Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.
               </div>
             </div>
+            )}
           </div>
         </div>
       )}

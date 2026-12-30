@@ -14,6 +14,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
 import { foldTurkishToAscii, compactTurkishAlnum, turkishIncludes } from '../lib/turkishText';
 import toast from 'react-hot-toast';
+import { confirmAction } from '../lib/confirmDialog';
 
 const INITIAL_FORM: Product = {
   id: '',
@@ -366,7 +367,7 @@ export const Urunler: React.FC = () => {
         // Güvenlik Kontrolü: Kod parçacığı veya Link içeriyorsa reddet
         const securityRegex = /(<script|javascript:|onload=|onerror=|<\?php|<iframe|<object|<embed|<applet|<html|<body|https?:\/\/[^\s]+|www\.[^\s]+|<a\s+href=)/i;
         let hasMaliciousContent = false;
-        const rowsToValidate = Array.isArray(data) ? data : [];
+        const rowsToValidate: Record<string, any>[] = Array.isArray(data) ? (data as Record<string, any>[]) : [];
         for (const row of rowsToValidate) {
            for (const key in row) {
               const val = String(row[key] || '');
@@ -379,7 +380,7 @@ export const Urunler: React.FC = () => {
         }
 
         if (hasMaliciousContent) {
-           alert("Hata: Yüklemeye çalıştığınız Excel dosyasında güvenlik riski taşıyan kod parçacıkları veya linkler (http://, https://, www., vb.) tespit edildi. Lütfen dosyanızı temizleyip tekrar deneyin.");
+           toast.error("Hata: Yüklemeye çalıştığınız Excel dosyasında güvenlik riski taşıyan kod parçacıkları veya linkler (http://, https://, www., vb.) tespit edildi. Lütfen dosyanızı temizleyip tekrar deneyin.");
            return;
         }
 
@@ -437,11 +438,11 @@ export const Urunler: React.FC = () => {
              }
           }
           setProducts(currentProducts);
-          alert(`${addedCount} ürün eklendi, ${updatedCount} ürün güncellendi.`);
+          toast.success(`${addedCount} ürün eklendi, ${updatedCount} ürün güncellendi.`);
         }
       } catch (error) {
         console.error("Error importing excel:", error);
-        alert("Excel dosyası okunurken bir hata oluştu.");
+        toast.error("Excel dosyası okunurken bir hata oluştu.");
       }
     };
     reader.readAsBinaryString(file);
@@ -452,13 +453,13 @@ export const Urunler: React.FC = () => {
 
   const handlePrintBarcode = (product: Product) => {
     if (!product.barcode) {
-      alert("Bu ürünün barkodu bulunmuyor. Öncelikle barkod ekleyin.");
+      toast.error("Bu ürünün barkodu bulunmuyor. Öncelikle barkod ekleyin.");
       return;
     }
     
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
-        alert("Pop-up engelleyiciyi kapatıp tekrar deneyin.");
+        toast.error("Pop-up engelleyiciyi kapatıp tekrar deneyin.");
         return;
     }
 
@@ -572,7 +573,7 @@ export const Urunler: React.FC = () => {
   const handleBulkPrintBarcode = () => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
-        alert("Pop-up engelleyiciyi kapatıp tekrar deneyin.");
+        toast.error("Pop-up engelleyiciyi kapatıp tekrar deneyin.");
         return;
     }
 
@@ -855,7 +856,7 @@ export const Urunler: React.FC = () => {
       // setIsQuickStockModalOpen(false); // keep open for rapid entry
     } catch (e) {
       console.error(e);
-      alert('Stok güncellenirken hata oluştu.');
+      toast.error('Stok güncellenirken hata oluştu.');
     }
   };
 
@@ -998,11 +999,11 @@ const handleSaveBrand = async (e: React.FormEvent) => {
   const handleApplyPriceRevision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revisionForm.value || Number(revisionForm.value) <= 0) {
-      alert("Geçerli bir değer giriniz.");
+      toast.error("Geçerli bir değer giriniz.");
       return;
     }
     
-    if (!window.confirm("Seçili kriterlere uyan ürünlerin fiyatları otomatik olarak güncellenecektir. Onaylıyor musunuz?")) {
+    if (!(await confirmAction("Seçili kriterlere uyan ürünlerin fiyatları otomatik olarak güncellenecektir. Onaylıyor musunuz?", { title: "Toplu Fiyat Revizyonu", variant: "amber" }))) {
       return;
     }
 
@@ -1021,7 +1022,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
       }
 
       if (targetProducts.length === 0) {
-         alert("Seçilen kriterlere uyan ürün bulunamadı.");
+         toast.error("Seçilen kriterlere uyan ürün bulunamadı.");
          setIsRevisionLoading(false);
          return;
       }
@@ -1046,10 +1047,10 @@ const handleSaveBrand = async (e: React.FormEvent) => {
       await Promise.all(promises);
       await loadData();
       setIsPriceRevisionModalOpen(false);
-      alert(`${targetProducts.length} adet ürünün fiyatı başarıyla güncellendi.`);
+      toast.success(`${targetProducts.length} adet ürünün fiyatı başarıyla güncellendi.`);
     } catch (err) {
       console.error(err);
-      alert("Fiyat revizyonu sırasında bir hata oluştu.");
+      toast.error("Fiyat revizyonu sırasında bir hata oluştu.");
     } finally {
       setIsRevisionLoading(false);
     }
@@ -1173,7 +1174,7 @@ const handleSaveBrand = async (e: React.FormEvent) => {
               {selectedProductIds.length > 0 && canDelete && (
                 <button 
                   onClick={async () => {
-                    if (!confirm(`Seçilen ${selectedProductIds.length} ürünü silmek istediğinize emin misiniz?`)) return;
+                    if (!(await confirmAction(`Seçilen ${selectedProductIds.length} ürünü silmek istediğinize emin misiniz?`))) return;
                     try {
                       const vkn = localStorage.getItem("esila_tenant_id") || "1111111111";
                       for (const id of selectedProductIds) {

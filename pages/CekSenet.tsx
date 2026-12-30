@@ -6,6 +6,7 @@ import { ChequeNote, ChequeNoteStatus, Customer } from '../types';
 import toast from 'react-hot-toast';
 
 import { hasPermission } from '../lib/permissions';
+import { confirmAction } from '../lib/confirmDialog';
 
 export const CekSenet: React.FC = () => {
   const store = useAppStore();
@@ -120,7 +121,7 @@ export const CekSenet: React.FC = () => {
   };
 
   const deleteNote = async (id: string) => {
-    if (!confirm('Bu kaydı silmek istediğinize emin misiniz?')) return;
+    if (!(await confirmAction('Bu kaydı silmek istediğinize emin misiniz?'))) return;
     try {
       const res = await fetch(`/api/cheque_notes/${id}`, {
         method: 'DELETE',

@@ -3,6 +3,7 @@ import { useAppStore } from '../lib/store';
 import { isProductActive, getActiveProducts, findPassiveProducts, PASSIVE_PRODUCT_MESSAGE } from '../lib/statusUtils';
 import toast from 'react-hot-toast';
 import { hasPermission } from '../lib/permissions';
+import { confirmAction } from '../lib/confirmDialog';
 import { Factory, Component, Wrench, Settings, Play, CheckCircle, ClipboardList, AlertTriangle, ShieldCheck, Hammer, BarChart as BarChartIcon } from 'lucide-react';
 import { BOM, WorkOrder, Product } from '../types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
@@ -87,7 +88,7 @@ export const Uretim: React.FC = () => {
     }
     
     // Create notifications for managers and relevant personnel
-    const managers = users.filter(u => u.permissions.uretim?.edit || u.role === 'admin' || u.role === 'manager' || u.id === currentUser.id);
+    const managers = users.filter(u => u.permissions?.uretim?.edit || String(u.role || '').toLowerCase() === 'admin' || String(u.role || '').toLowerCase() === 'manager' || u.id === currentUser?.id);
     const newNotifications = managers.map(mgr => ({
       id: 'NOTIF-' + Math.random().toString(36).substr(2, 9),
       userId: mgr.id,
@@ -221,8 +222,8 @@ export const Uretim: React.FC = () => {
                                 setBomForm(bom);
                                 setIsBomModalOpen(true);
                             }}>Düzenle</button>
-                            <button className="text-red-600 hover:text-red-800 text-sm font-medium" onClick={() => {
-                                if (confirm('Bu reçeteyi silmek istediğinize emin misiniz?')) {
+                            <button className="text-red-600 hover:text-red-800 text-sm font-medium" onClick={async () => {
+                                if (await confirmAction('Bu reçeteyi silmek istediğinize emin misiniz?')) {
                                     setBoms(boms.filter(b => b.id !== bom.id));
                                 }
                             }}>Sil</button>
@@ -307,8 +308,8 @@ export const Uretim: React.FC = () => {
                                 setWoForm(wo);
                                 setIsWoModalOpen(true);
                             }}>Düzenle</button>
-                            <button className="text-red-600 hover:text-red-800 text-sm font-medium" onClick={() => {
-                                if (confirm('Bu iş emrini silmek istediğinize emin misiniz?')) {
+                            <button className="text-red-600 hover:text-red-800 text-sm font-medium" onClick={async () => {
+                                if (await confirmAction('Bu iş emrini silmek istediğinize emin misiniz?')) {
                                     setWorkOrders(workOrders.filter(w => w.id !== wo.id));
                                 }
                             }}>Sil</button>
@@ -405,9 +406,9 @@ export const Uretim: React.FC = () => {
                      if(wo) {
                        handleCompleteWorkOrder(wo);
                        setWoForm({});
-                       alert("İş emri başarıyla tamamlandı ve bildirimler gönderildi.");
+                       toast.success("İş emri başarıyla tamamlandı ve bildirimler gönderildi.");
                      } else {
-                       alert("İş emri bulunamadı.");
+                       toast.error("İş emri bulunamadı.");
                      }
                    }}
                    className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-4 mt-4 rounded-xl shadow-xl transition-all"
@@ -421,14 +422,14 @@ export const Uretim: React.FC = () => {
                      const wo = workOrders.find(w => w.id === woForm.id);
                      if (wo && wo.status === 'Planlandı') {
                          setWorkOrders(workOrders.map(w => w.id === wo.id ? { ...w, status: 'Üretimde' as const } : w));
-                         alert("İş emri üretime alındı.");
+                         toast.success("İş emri üretime alındı.");
                      } else {
-                         alert("Lütfen önce planlanmış bir iş emri seçin.");
+                         toast.error("Lütfen önce planlanmış bir iş emri seçin.");
                      }
                  }} className="bg-emerald-900/50 hover:bg-emerald-800 text-emerald-400 border border-emerald-800 p-4 rounded-xl font-bold transition-colors">
                     Üretime Başla
                  </button>
-                 <button onClick={() => alert("Geliştirme aşamasında.")} className="bg-amber-900/50 hover:bg-amber-800 text-amber-400 border border-amber-800 p-4 rounded-xl font-bold transition-colors">
+                 <button onClick={() => toast("Fire / Hata bildirimi modülü geliştirme aşamasında.")} className="bg-amber-900/50 hover:bg-amber-800 text-amber-400 border border-amber-800 p-4 rounded-xl font-bold transition-colors">
                     Fire / Hata Bildir
                  </button>
                </div>

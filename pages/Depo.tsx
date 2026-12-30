@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter, ClipboardCheck, CheckCircle2, XCircle, Clock, RefreshCw } from 'lucide-react';
-import { Product, Warehouse, StockTransfer, OrderStatus, Order, EDespatch } from '../types';
+import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter, ClipboardCheck, CheckCircle2, XCircle, Clock, RefreshCw, History, Calendar, Receipt } from 'lucide-react';
+import { Product, Warehouse, StockTransfer, OrderStatus, Order, EDespatch, WarehouseStockEntry } from '../types';
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
 import { useAppStore } from '../lib/store';
@@ -74,6 +74,7 @@ export const Depo: React.FC = () => {
   const [selectedTransferIds, setSelectedTransferIds] = useState<string[]>([]);
   const [selectedShipmentOrderIds, setSelectedShipmentOrderIds] = useState<string[]>([]);
   const [selectedWarehouseProductIds, setSelectedWarehouseProductIds] = useState<string[]>([]);
+  const [stockEntryDetailProduct, setStockEntryDetailProduct] = useState<Product | null>(null);
   const [bulkDespatchState, setBulkDespatchState] = useState<{
     title: string;
     source: 'transfers' | 'shipments';
@@ -421,7 +422,7 @@ export const Depo: React.FC = () => {
             return newList;
         });
      } else {
-        alert(`${scannedCode} barkodu okundu!`);
+        toast.success(`${scannedCode} barkodu okundu!`);
      }
      setBarcodeInput('');
   };
@@ -526,7 +527,7 @@ export const Depo: React.FC = () => {
   const handleUpdateLocation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!locationForm.productId) {
-      alert('Lütfen bir ürün seçin.');
+      toast.error('Lütfen bir ürün seçin.');
       return;
     }
     const prd = products.find(p => p.id === locationForm.productId);
@@ -538,32 +539,32 @@ export const Depo: React.FC = () => {
       
       // Update local state directly for immediate feedback
       setProducts((prev: any) => (prev || []).map(p => p.id === prd.id ? updatedProduct : p));
-      alert('Ürün konumu başarıyla güncellendi.');
+      toast.success('Ürün konumu başarıyla güncellendi.');
     } catch (error) {
       console.error(error);
-      alert('Konum güncellenirken bir hata oluştu.');
+      toast.error('Konum güncellenirken bir hata oluştu.');
     }
   };
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!transferForm.productId || !transferForm.sourceWarehouse || !transferForm.targetWarehouse) {
-      alert('Lütfen tüm alanları doldurun.');
+      toast.error('Lütfen tüm alanları doldurun.');
       return;
     }
     if (transferForm.sourceWarehouse === transferForm.targetWarehouse) {
-      alert('Kaynak ve hedef depo aynı olamaz.');
+      toast.error('Kaynak ve hedef depo aynı olamaz.');
       return;
     }
     if (transferForm.quantity <= 0) {
-      alert('Geçerli bir miktar girin.');
+      toast.error('Geçerli bir miktar girin.');
       return;
     }
 
     const prd = products.find(p => p.id === transferForm.productId);
     if (!prd) return;
     if (!isProductActive(prd)) {
-      alert(PASSIVE_PRODUCT_MESSAGE);
+      toast.error(PASSIVE_PRODUCT_MESSAGE);
       return;
     }
 
@@ -575,7 +576,7 @@ export const Depo: React.FC = () => {
     }
 
     if (available < transferForm.quantity) {
-       alert(`Kaynak depoda yeterli stok yok. Mevcut: ${available}`);
+       toast.error(`Kaynak depoda yeterli stok yok. Mevcut: ${available}`);
        return;
     }
 
@@ -594,9 +595,9 @@ export const Depo: React.FC = () => {
       await loadData();
       setIsTransferModalOpen(false);
       setTransferForm({ productId: '', sourceWarehouse: '', targetWarehouse: '', quantity: 1 });
-      alert('Stok transferi başarıyla gerçekleşti.');
+      toast.success('Stok transferi başarıyla gerçekleşti.');
     } catch(err) {
-      alert('Stok transferi sırasında hata oluştu.');
+      toast.error('Stok transferi sırasında hata oluştu.');
     }
   };
 
@@ -608,7 +609,7 @@ export const Depo: React.FC = () => {
       setScannedProduct(found);
     } else {
       setScannedProduct(null);
-      alert('Bu barkoda ait ürün bulunamadı.');
+      toast.error('Bu barkoda ait ürün bulunamadı.');
     }
     setBarcodeScan('');
   };
@@ -717,16 +718,237 @@ export const Depo: React.FC = () => {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
   }, [warehouseBaseProducts]);
 
+  const formatEntryDateTR = (raw?: string): string => {
+    if (!raw) return '-';
+    const str = String(raw).trim();
+    const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) return `${isoMatch[3]}.${isoMatch[2]}.${isoMatch[1]}`;
+    const d = new Date(str);
+    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString('tr-TR');
+    return str;
+  };
+
+  const formatEntryDateTimeTR = (raw?: string): string => {
+    if (!raw) return '-';
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleString('tr-TR', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    return formatEntryDateTR(raw);
+  };
+
+  // Resolve incoming stock entries (invoice number + date + supplier + qty) per product for the active warehouse
+  // Combines persisted product.warehouseStocks[].stockEntries with already-processed incoming invoices, despatches, and e-MM
+  const productStockEntriesMap = useMemo(() => {
+    const map = new Map<string, WarehouseStockEntry[]>();
+    const allProds = products || [];
+    const whById = new Map<string, string>();
+    (allWarehouses || warehouses || []).forEach((w) => {
+      whById.set(String(w.id), w.name);
+      whById.set(w.name, w.name);
+    });
+
+    const resolveWhName = (val?: string): string => {
+      if (!val) return '';
+      return whById.get(String(val)) || String(val);
+    };
+
+    const matchesActiveWh = (whVal?: string): boolean => {
+      if (!activeWarehouse || activeWarehouse === 'ALL') return true;
+      if (!whVal) return false;
+      const resolved = resolveWhName(whVal);
+      return resolved === activeWarehouse || String(whVal) === activeWarehouse;
+    };
+
+    const pushUnique = (prodId: string, entry: WarehouseStockEntry) => {
+      const list = map.get(prodId) || [];
+      const normInv = String(entry.invoiceId || '').trim().toUpperCase();
+      const normDate = String(entry.date || '').slice(0, 10);
+      const normWh = resolveWhName(entry.warehouseName);
+      const isDup = list.some(
+        (existing) =>
+          existing.id === entry.id ||
+          (String(existing.invoiceId || '').trim().toUpperCase() === normInv &&
+            String(existing.date || '').slice(0, 10) === normDate &&
+            resolveWhName(existing.warehouseName) === normWh &&
+            Math.abs(Number(existing.quantity || 0) - Number(entry.quantity || 0)) < 0.0001)
+      );
+      if (!isDup) {
+        list.push({ ...entry, warehouseName: normWh || entry.warehouseName });
+        map.set(prodId, list);
+      }
+    };
+
+    // Quick lookup indexes for matching historical invoice/despatch items to products
+    const prodById = new Map<string, Product>();
+    const prodByCode = new Map<string, Product>();
+    const prodByName = new Map<string, Product>();
+    allProds.forEach((p) => {
+      prodById.set(String(p.id), p);
+      if (p.code) prodByCode.set(String(p.code).trim().toLowerCase(), p);
+      if (p.barcode) prodByCode.set(String(p.barcode).trim().toLowerCase(), p);
+      if (p.name) prodByName.set(String(p.name).trim().toLowerCase(), p);
+    });
+
+    const matchProduct = (item: { productId?: string; code?: string; barcode?: string; productName?: string; name?: string }): Product | undefined => {
+      if (item.productId && prodById.has(String(item.productId))) return prodById.get(String(item.productId));
+      const c = String(item.code || '').trim().toLowerCase();
+      if (c && prodByCode.has(c)) return prodByCode.get(c);
+      const b = String(item.barcode || '').trim().toLowerCase();
+      if (b && prodByCode.has(b)) return prodByCode.get(b);
+      const n = String(item.productName || item.name || '').trim().toLowerCase();
+      if (n && prodByName.has(n)) return prodByName.get(n);
+      return undefined;
+    };
+
+    // 1. Persisted stockEntries inside product.warehouseStocks
+    allProds.forEach((p) => {
+      if (Array.isArray(p.warehouseStocks)) {
+        p.warehouseStocks.forEach((ws) => {
+          const whName = resolveWhName(ws.warehouseId);
+          if (!matchesActiveWh(whName)) return;
+          if (Array.isArray(ws.stockEntries)) {
+            ws.stockEntries.forEach((entry) => {
+              pushUnique(String(p.id), {
+                ...entry,
+                warehouseName: entry.warehouseName || whName,
+              });
+            });
+          }
+        });
+      }
+    });
+
+    // 2. Historical & live processed incoming e-Invoices (Gelen Fatura)
+    (store.eInvoices || []).forEach((inv: any) => {
+      if (!inv || inv.type !== 'Gelen Fatura' || !inv.isProcessed) return;
+      const whName = resolveWhName(inv.warehouseName || 'Gelen Fatura');
+      if (!matchesActiveWh(whName)) return;
+      let items: any[] = [];
+      if (Array.isArray(inv.items)) {
+        items = inv.items;
+      } else if (typeof inv.items === 'string' && inv.items.trim()) {
+        try {
+          items = JSON.parse(inv.items);
+        } catch {
+          items = [];
+        }
+      }
+      const invDate = inv.date ? String(inv.date).slice(0, 10) : '';
+      items.forEach((item, idx) => {
+        const matched = matchProduct(item);
+        if (!matched) return;
+        const qty = Number(item.quantity) || 1;
+        pushUnique(String(matched.id), {
+          id: `ENT-INV-${String(inv.id)}-${idx}`,
+          invoiceId: String(inv.id),
+          documentType: 'Gelen Fatura',
+          date: invDate,
+          quantity: qty,
+          unit: item.unit || matched.unit || 'Adet',
+          unitPrice: Number(item.price || item.unitPrice || 0),
+          supplierName: inv.supplierName || inv.customerName || '',
+          warehouseName: whName,
+        });
+      });
+    });
+
+    // 3. Approved incoming e-Despatches (Mal Kabul)
+    (store.eDespatches || []).forEach((d: any) => {
+      if (!d || d.direction !== 'inbox') return;
+      const st = d.warehouseReceiptStatus;
+      if (st !== 'Onaylandı' && st !== 'Kısmi Onay' && st !== 'Kısmi Onaylandı') return;
+      const whName = resolveWhName(d.warehouseReceiptWarehouse || '');
+      if (whName && !matchesActiveWh(whName)) return;
+      const receiptLines = Array.isArray(d.warehouseReceiptLines) && d.warehouseReceiptLines.length > 0
+        ? d.warehouseReceiptLines
+        : Array.isArray(d.items)
+        ? d.items
+        : [];
+      const docDate = d.date ? String(d.date).slice(0, 10) : '';
+      receiptLines.forEach((line: any, idx: number) => {
+        const qty = Number(line.receivedQuantity ?? line.quantity ?? 0);
+        if (qty <= 0) return;
+        const matched = matchProduct(line);
+        if (!matched) return;
+        pushUnique(String(matched.id), {
+          id: `ENT-IRS-${String(d.id)}-${line.lineId ?? idx}`,
+          invoiceId: String(d.id),
+          documentType: 'Gelen E-İrsaliye',
+          date: docDate,
+          processedAt: d.warehouseReceiptDate || undefined,
+          quantity: qty,
+          unit: line.unit || matched.unit || 'Adet',
+          unitPrice: Number(line.unitPrice || 0),
+          supplierName: d.customerName || '',
+          warehouseName: whName || matched.warehouse || '',
+        });
+      });
+    });
+
+    // 4. Stock-processed e-Müstahsil Receipts (e-MM)
+    (store.eProducerReceipts || []).forEach((r: any) => {
+      if (!r || !r.isStockProcessed) return;
+      const whName = resolveWhName(r.warehouseName || '');
+      if (whName && !matchesActiveWh(whName)) return;
+      const docDate = r.date ? String(r.date).slice(0, 10) : '';
+      (r.items || []).forEach((item: any, idx: number) => {
+        const qty = Number(item.quantity) || 0;
+        if (qty <= 0) return;
+        const matched = matchProduct(item);
+        if (!matched) return;
+        pushUnique(String(matched.id), {
+          id: `ENT-MM-${String(r.id)}-${idx}`,
+          invoiceId: String(r.id),
+          documentType: 'e-Müstahsil',
+          date: docDate,
+          quantity: qty,
+          unit: item.unit || matched.unit || 'Kg',
+          unitPrice: Number(item.unitPrice || 0),
+          supplierName: r.producerName || '',
+          warehouseName: whName || matched.warehouse || '',
+        });
+      });
+    });
+
+    // Sort newest first
+    map.forEach((entries, key) => {
+      entries.sort((a, b) => {
+        const ta = new Date(a.date || a.processedAt || 0).getTime() || 0;
+        const tb = new Date(b.date || b.processedAt || 0).getTime() || 0;
+        if (tb !== ta) return tb - ta;
+        return String(b.processedAt || '').localeCompare(String(a.processedAt || ''));
+      });
+      map.set(key, entries);
+    });
+
+    return map;
+  }, [products, warehouses, allWarehouses, activeWarehouse, store.eInvoices, store.eDespatches, store.eProducerReceipts]);
+
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return warehouseBaseProducts.filter((p) => {
       if (q) {
+        const entries = productStockEntriesMap.get(String(p.id)) || [];
+        const entryMatch = entries.some(
+          (e) =>
+            String(e.invoiceId || '').toLowerCase().includes(q) ||
+            String(e.supplierName || '').toLowerCase().includes(q) ||
+            formatEntryDateTR(e.date).toLowerCase().includes(q)
+        );
         const searchMatch =
           p.name?.toLowerCase().includes(q) ||
           p.code?.toLowerCase().includes(q) ||
           (p.barcode && String(p.barcode).toLowerCase().includes(q)) ||
           (p.category && p.category.toLowerCase().includes(q)) ||
-          (p.brand && p.brand.toLowerCase().includes(q));
+          (p.brand && p.brand.toLowerCase().includes(q)) ||
+          entryMatch;
         if (!searchMatch) return false;
       }
 
@@ -745,7 +967,7 @@ export const Depo: React.FC = () => {
 
       return true;
     });
-  }, [warehouseBaseProducts, searchTerm, categoryFilter, statusFilter, stockLevelFilter, activeWarehouse]);
+  }, [warehouseBaseProducts, productStockEntriesMap, searchTerm, categoryFilter, statusFilter, stockLevelFilter, activeWarehouse]);
 
   const filteredSummary = useMemo(() => {
     let totalStock = 0;
@@ -834,6 +1056,13 @@ export const Depo: React.FC = () => {
         const stock = getProductStockInWarehouse(p, activeWarehouse);
         const unitPrice = Number(p.price) || 0;
         const lineValue = Number((stock * unitPrice).toFixed(2));
+        const entries = productStockEntriesMap.get(String(p.id)) || [];
+        const entriesSummary =
+          entries.length > 0
+            ? entries
+                .map((e) => `${e.invoiceId} (${formatEntryDateTR(e.date)} · +${e.quantity})`)
+                .join(' | ')
+            : '-';
         return {
           'Depo': activeWarehouseLabel,
           'Ürün Kodu': p.code || '-',
@@ -842,6 +1071,7 @@ export const Depo: React.FC = () => {
           'Kategori': p.category || '-',
           'Marka': p.brand || '-',
           'Raf / Konum': getProductLocationInWarehouse(p, activeWarehouse),
+          'Giriş Faturaları & Tarihler': entriesSummary,
           'Durum': isProductActive(p) ? 'Aktif' : 'Pasif',
           'Birim': p.unit || 'Adet',
           'Mevcut Stok': stock,
@@ -858,6 +1088,7 @@ export const Depo: React.FC = () => {
         'Kategori': '',
         'Marka': '',
         'Raf / Konum': '',
+        'Giriş Faturaları & Tarihler': '',
         'Durum': '',
         'Birim': '',
         'Mevcut Stok': filteredSummary.totalStock,
@@ -874,6 +1105,7 @@ export const Depo: React.FC = () => {
         { wch: 16 },
         { wch: 14 },
         { wch: 12 },
+        { wch: 38 },
         { wch: 10 },
         { wch: 10 },
         { wch: 14 },
@@ -968,15 +1200,24 @@ export const Depo: React.FC = () => {
               const lineVal = stock * price;
               const bg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
               const stockColor = stock === 0 ? '#dc2626' : stock < 10 ? '#d97706' : '#047857';
+              const entries = productStockEntriesMap.get(String(p.id)) || [];
+              const entriesText =
+                entries.length > 0
+                  ? entries
+                      .slice(0, 2)
+                      .map((e) => `${e.invoiceId} (${formatEntryDateTR(e.date)})`)
+                      .join(', ') + (entries.length > 2 ? ` +${entries.length - 2}` : '')
+                  : '-';
               return `
                 <tr style="background:${bg}; border-bottom:1px solid #e2e8f0;">
-                  <td style="padding:7px 8px; font-size:11px; color:#475569; font-family:monospace;">${escapeHtml(p.code || '-')}</td>
-                  <td style="padding:7px 8px; font-size:11px; color:#475569; font-family:monospace;">${escapeHtml(p.barcode || '-')}</td>
-                  <td style="padding:7px 8px; font-size:11px; font-weight:600; color:#0f172a;">${escapeHtml(p.name || '-')}</td>
-                  <td style="padding:7px 8px; font-size:11px; color:#475569;">${escapeHtml(p.category || '-')}</td>
-                  <td style="padding:7px 8px; font-size:11px; color:#475569; text-align:center;">${escapeHtml(getProductLocationInWarehouse(p, activeWarehouse))}</td>
-                  <td style="padding:7px 8px; font-size:11px; font-weight:700; color:${stockColor}; text-align:right;">${stock.toLocaleString('tr-TR')} ${escapeHtml(unit)}</td>
-                  <td style="padding:7px 8px; font-size:11px; color:#334155; text-align:right;">${lineVal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</td>
+                  <td style="padding:7px 8px; font-size:10px; color:#475569; font-family:monospace;">${escapeHtml(p.code || '-')}</td>
+                  <td style="padding:7px 8px; font-size:10px; color:#475569; font-family:monospace;">${escapeHtml(p.barcode || '-')}</td>
+                  <td style="padding:7px 8px; font-size:10.5px; font-weight:600; color:#0f172a;">${escapeHtml(p.name || '-')}</td>
+                  <td style="padding:7px 8px; font-size:10px; color:#475569;">${escapeHtml(p.category || '-')}</td>
+                  <td style="padding:7px 8px; font-size:9.5px; color:#334155; font-family:monospace;">${escapeHtml(entriesText)}</td>
+                  <td style="padding:7px 8px; font-size:10px; color:#475569; text-align:center;">${escapeHtml(getProductLocationInWarehouse(p, activeWarehouse))}</td>
+                  <td style="padding:7px 8px; font-size:10.5px; font-weight:700; color:${stockColor}; text-align:right;">${stock.toLocaleString('tr-TR')} ${escapeHtml(unit)}</td>
+                  <td style="padding:7px 8px; font-size:10px; color:#334155; text-align:right;">${lineVal.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</td>
                 </tr>
               `;
             })
@@ -1022,13 +1263,14 @@ export const Depo: React.FC = () => {
                 <table style="width:100%; border-collapse:collapse;">
                   <thead>
                     <tr style="background:#0f172a; color:#ffffff;">
-                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Kod</th>
-                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Barkod</th>
-                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Ürün Adı</th>
-                      <th style="padding:8px; font-size:10px; text-align:left; text-transform:uppercase;">Kategori</th>
-                      <th style="padding:8px; font-size:10px; text-align:center; text-transform:uppercase;">Raf</th>
-                      <th style="padding:8px; font-size:10px; text-align:right; text-transform:uppercase;">Mevcut Stok</th>
-                      <th style="padding:8px; font-size:10px; text-align:right; text-transform:uppercase;">Stok Değeri</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:left; text-transform:uppercase;">Kod</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:left; text-transform:uppercase;">Barkod</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:left; text-transform:uppercase;">Ürün Adı</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:left; text-transform:uppercase;">Kategori</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:left; text-transform:uppercase;">Giriş Faturaları</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:center; text-transform:uppercase;">Raf</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:right; text-transform:uppercase;">Mevcut Stok</th>
+                      <th style="padding:8px; font-size:9.5px; text-align:right; text-transform:uppercase;">Stok Değeri</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1426,7 +1668,7 @@ export const Depo: React.FC = () => {
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={16} />
               <input 
                 type="text" 
-                placeholder="Depoda ara (isim, kod, barkod, marka)..." 
+                placeholder="Depoda ara (isim, kod, barkod, fatura no, tedarikçi)..." 
                 className="w-full pl-9 pr-8 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -1534,13 +1776,14 @@ export const Depo: React.FC = () => {
                 <th className="px-6 py-3.5">Ürün Adı</th>
                 <th className="px-6 py-3.5">Kategori</th>
                 <th className="px-6 py-3.5">Raf</th>
+                <th className="px-6 py-3.5">Giriş Faturaları &amp; Tarihler</th>
                 <th className="px-6 py-3.5 text-right">Mevcut Stok</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {paginatedProducts.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-6 py-8 text-center text-gray-500">
+                    <td colSpan={8} className="px-6 py-8 text-center text-gray-500">
                       Seçili filtrelere uygun ürün bulunamadı.
                     </td>
                   </tr>
@@ -1549,6 +1792,7 @@ export const Depo: React.FC = () => {
                   const stock = getProductStockInWarehouse(product, activeWarehouse);
                   const unit = product.unit || 'adet';
                   const isProdSelected = selectedWarehouseProductIds.includes(String(product.id));
+                  const stockEntries = productStockEntriesMap.get(String(product.id)) || [];
                   return (
                     <tr key={product.id} className={`transition-colors ${isProdSelected ? 'bg-indigo-50/40' : 'hover:bg-gray-50'}`}>
                       <td className="px-4 py-3.5 text-center">
@@ -1588,6 +1832,38 @@ export const Depo: React.FC = () => {
                       <td className="px-6 py-3.5 text-xs text-gray-500 font-mono">
                         {getProductLocationInWarehouse(product, activeWarehouse)}
                       </td>
+                      <td className="px-6 py-3.5 text-xs">
+                        {stockEntries.length === 0 ? (
+                          <span className="text-gray-400">—</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setStockEntryDetailProduct(product)}
+                            className="text-left group inline-flex flex-col gap-1 hover:opacity-90 transition-opacity"
+                            title="Tüm fatura giriş geçmişini görüntüle"
+                          >
+                            {stockEntries.slice(0, 2).map((entry) => (
+                              <div
+                                key={entry.id}
+                                className="inline-flex items-center flex-wrap gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 group-hover:bg-emerald-100 transition-colors"
+                              >
+                                <Receipt size={11} className="text-emerald-600 shrink-0" />
+                                <span className="font-mono font-semibold text-[11px]">{entry.invoiceId}</span>
+                                <span className="text-emerald-700/80 text-[10px]">· {formatEntryDateTR(entry.date)}</span>
+                                <span className="font-semibold text-[10px] text-emerald-700">
+                                  (+{Number(entry.quantity || 0).toLocaleString('tr-TR')})
+                                </span>
+                              </div>
+                            ))}
+                            {stockEntries.length > 2 && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 group-hover:underline">
+                                <History size={11} />
+                                +{stockEntries.length - 2} fatura girişi daha (Detay)
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </td>
                       <td className="px-6 py-3.5 text-right tabular-nums">
                         <div className="inline-flex items-center gap-1.5">
                           {stock === 0 ? (
@@ -1608,7 +1884,7 @@ export const Depo: React.FC = () => {
             {filteredProducts.length > 0 && (
               <tfoot>
                 <tr className="bg-slate-50 border-t-2 border-slate-200 text-sm font-semibold text-slate-800">
-                  <td colSpan={5} className="px-6 py-3">
+                  <td colSpan={6} className="px-6 py-3">
                     <span>
                       {hasActiveProductFilters ? 'Filtrelenen Toplam' : `${activeWarehouseLabel} Toplamı`} ({filteredSummary.uniqueCount.toLocaleString('tr-TR')} ürün çeşidi)
                     </span>
@@ -2944,6 +3220,169 @@ export const Depo: React.FC = () => {
           loadData();
         }}
       />
+
+      {/* Ürün Depo Fatura / Stok Giriş Detayı Modalı */}
+      {stockEntryDetailProduct && (() => {
+        const entries = productStockEntriesMap.get(String(stockEntryDetailProduct.id)) || [];
+        const currentStock = getProductStockInWarehouse(stockEntryDetailProduct, activeWarehouse);
+        const totalEnteredQty = entries.reduce((sum, e) => sum + (Number(e.quantity) || 0), 0);
+        const unitLabel = stockEntryDetailProduct.unit || 'Adet';
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+            onClick={() => setStockEntryDetailProduct(null)}
+          >
+            <div
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
+                      <History size={18} />
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 truncate">
+                      Depo Stok Giriş Geçmişi — {stockEntryDetailProduct.name}
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-xs text-slate-600">
+                    <span className="font-mono">Kod: <strong>{stockEntryDetailProduct.code || '-'}</strong></span>
+                    {stockEntryDetailProduct.barcode && (
+                      <span className="font-mono">Barkod: <strong>{stockEntryDetailProduct.barcode}</strong></span>
+                    )}
+                    <span>Depo: <strong className="text-emerald-700">{activeWarehouseLabel}</strong></span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStockEntryDetailProduct(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Summary Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 px-5 py-3.5 bg-white border-b border-slate-200">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Mevcut Depo Stoğu
+                  </div>
+                  <div className="text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                    {currentStock.toLocaleString('tr-TR')} <span className="text-xs font-medium text-slate-500">{unitLabel}</span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                    Belgelerle Giren Toplam
+                  </div>
+                  <div className="text-lg font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                    +{totalEnteredQty.toLocaleString('tr-TR')} <span className="text-xs font-medium text-emerald-600">{unitLabel}</span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-3.5 py-2.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-indigo-700">
+                    Toplam Giriş Belgesi
+                  </div>
+                  <div className="text-lg font-extrabold text-indigo-700 tabular-nums mt-0.5">
+                    {entries.length} <span className="text-xs font-medium text-indigo-600">Fatura / Belge</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Table */}
+              <div className="flex-1 overflow-auto p-5">
+                {entries.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-500">
+                    Bu ürün için seçili depoda kayıtlı fatura veya belge girişi bulunamadı.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                        <tr>
+                          <th className="px-4 py-3">Fatura / Belge No</th>
+                          <th className="px-4 py-3">Belge Türü</th>
+                          <th className="px-4 py-3">Fatura Tarihi</th>
+                          <th className="px-4 py-3">Stoğa İşlenme</th>
+                          <th className="px-4 py-3">Tedarikçi / Cari</th>
+                          <th className="px-4 py-3">Depo</th>
+                          <th className="px-4 py-3 text-right">Birim Maliyet</th>
+                          <th className="px-4 py-3 text-right">Giren Miktar</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {entries.map((entry) => (
+                          <tr key={entry.id} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {entry.invoiceId}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                                  entry.documentType === 'Gelen E-İrsaliye'
+                                    ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                    : entry.documentType === 'e-Müstahsil'
+                                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                }`}
+                              >
+                                {entry.documentType || 'Gelen Fatura'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar size={12} className="text-slate-400" />
+                                {formatEntryDateTR(entry.date)}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-slate-500 whitespace-nowrap tabular-nums">
+                              {entry.processedAt ? formatEntryDateTimeTR(entry.processedAt) : formatEntryDateTR(entry.date)}
+                            </td>
+                            <td className="px-4 py-3 text-slate-800 font-medium max-w-[200px] truncate" title={entry.supplierName || '-'}>
+                              {entry.supplierName || '-'}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                              {entry.warehouseName || activeWarehouseLabel}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono text-slate-700 whitespace-nowrap">
+                              {Number(entry.unitPrice || 0) > 0
+                                ? Number(entry.unitPrice).toLocaleString('tr-TR', {
+                                    style: 'currency',
+                                    currency: 'TRY',
+                                  })
+                                : '-'}
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold font-mono tabular-nums">
+                                +{Number(entry.quantity || 0).toLocaleString('tr-TR')} {entry.unit || unitLabel}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setStockEntryDetailProduct(null)}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors"
+                >
+                  Kapat
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

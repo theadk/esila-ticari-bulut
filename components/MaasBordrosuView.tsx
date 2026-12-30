@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import { useAppStore } from "../lib/store";
 import { Calculator, Download, CheckCircle, Clock, AlertTriangle , ShieldCheck } from "lucide-react";
 import { Personnel } from "../types";
+import { confirmAction } from "../lib/confirmDialog";
 
 export const MaasBordrosuView: React.FC = () => {
   const {
@@ -18,8 +19,12 @@ export const MaasBordrosuView: React.FC = () => {
 
   const isMonthApproved = payrollApprovals?.some((a) => a.month === selectedMonth && a.status === 'Onaylandı');
   
-  const handleApprove = () => {
-    if (window.confirm('Bu döneme ait maaş bordrosunu onaylamak istediğinize emin misiniz?\n\nBordro onaylandıktan sonra bu aya ait yeni puantaj veya ek kesinti/prim girişi yapılamayacaktır.')) {
+  const handleApprove = async () => {
+    if (await confirmAction('Bu döneme ait maaş bordrosunu onaylamak istediğinize emin misiniz?\n\nBordro onaylandıktan sonra bu aya ait yeni puantaj veya ek kesinti/prim girişi yapılamayacaktır.', {
+      title: 'Maaş Bordrosunu Onayla',
+      confirmLabel: 'Evet, Onayla',
+      variant: 'amber'
+    })) {
       const newApproval = {
         id: String(Date.now()),
         month: selectedMonth,

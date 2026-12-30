@@ -24,8 +24,11 @@ import {
   UserCheck,
   MapPin,
   ClipboardCheck,
+  Eye,
+  Printer,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { QRCodeSVG } from 'qrcode.react';
 import { useAppStore } from '../lib/store';
 import {
   EDespatch,
@@ -33,6 +36,12 @@ import {
   EDespatchItem,
 } from '../types';
 import { IncomingDespatchReceiptModal } from '../components/IncomingDespatchReceiptModal';
+import {
+  escapeHtml,
+  GIB_LOGO_PATH,
+  getGibLogoUrl,
+  printHtmlDocument,
+} from '../lib/printUtils';
 
 const GIB_VIRTUAL_DESPATCH_PK = 'urn:mail:irsaliyepk@gib.gov.tr';
 
@@ -276,6 +285,9 @@ export const EIrsaliye: React.FC = () => {
   >([]);
   const [isSendingResponse, setIsSendingResponse] = useState(false);
   const [warehouseReceiptTarget, setWarehouseReceiptTarget] = useState<EDespatch | null>(null);
+  const [previewDespatch, setPreviewDespatch] = useState<EDespatch | null>(null);
+  const [previewFormat, setPreviewFormat] = useState<'A4' | '80mm'>('A4');
+  const [hydratingPreview, setHydratingPreview] = useState(false);
 
   useEffect(() => {
     if (settings?.prefix_eirsaliye) {
@@ -685,6 +697,309 @@ export const EIrsaliye: React.FC = () => {
     } finally {
       setDownloadingId(null);
     }
+  };
+
+  // 4b. Open Official Preview & Print Modal (A4 / 80mm) with GİB Logo
+  const openPreviewModal = async (despatch: EDespatch) => {
+    setPreviewFormat('A4');
+    const existingItems =
+      Array.isArray(despatch.items) && despatch.items.length > 0
+        ? despatch.items
+        : parseLinesFromDespatchXml(despatch.xmlContent);
+    const initial: EDespatch = { ...despatch, items: existingItems };
+    setPreviewDespatch(initial);
+
+    if (existingItems.length === 0 && hasCredentials && (despatch.uuid || despatch.id) && despatch.status !== 'Taslak') {
+      setHydratingPreview(true);
+      try {
+        const res = await fetch('/api/kolayentegrasyon/despatch/document', {
+          method: 'POST',
+          headers: getTenantHeaders(),
+          body: JSON.stringify({
+            ...credsPayload(),
+            direction: despatch.direction,
+            uuid: despatch.uuid,
+            documentId: despatch.id,
+            format: 'XML',
+          }),
+        });
+        const data = await res.json();
+        const xmlText = data?.content?.xmlText || '';
+        if (xmlText) {
+          const parsedLines = parseLinesFromDespatchXml(xmlText);
+          if (parsedLines.length > 0) {
+            setPreviewDespatch((prev) =>
+              prev && prev.id === despatch.id ? { ...prev, xmlContent: xmlText, items: parsedLines } : prev
+            );
+          }
+        }
+      } catch {
+        // Ignore hydration errors; preview remains usable
+      } finally {
+        setHydratingPreview(false);
+      }
+    }
+  };
+
+  const handlePrintPreviewDespatch = (despatch: EDespatch, format: 'A4' | '80mm') => {
+    const gibLogoUrl = getGibLogoUrl();
+    const isIncoming = despatch.direction === 'inbox';
+    const senderName = isIncoming ? despatch.customerName : settings.companyName || 'GÖNDERİCİ FİRMA';
+    const senderVkn = isIncoming ? despatch.customerTaxNumber || '-' : settings.taxNumber || '-';
+    const senderTaxOffice = isIncoming ? despatch.customerTaxOffice || '-' : settings.taxOffice || '-';
+    const senderAddress = isIncoming
+      ? [despatch.customerAddress, despatch.customerDistrict, despatch.customerCity].filter(Boolean).join(' ') || '-'
+      : settings.address || '-';
+
+    const receiverName = isIncoming ? settings.companyName || 'ALICI FİRMA' : despatch.customerName;
+    const receiverVkn = isIncoming ? settings.taxNumber || '-' : despatch.customerTaxNumber || '-';
+    const receiverTaxOffice = isIncoming ? settings.taxOffice || '-' : despatch.customerTaxOffice || '-';
+    const receiverAddress = isIncoming
+      ? settings.address || '-'
+      : [
+          despatch.deliveryAddress?.streetName || despatch.customerAddress,
+          despatch.deliveryAddress?.citySubdivisionName || despatch.customerDistrict,
+          despatch.deliveryAddress?.cityName || despatch.customerCity,
+        ]
+          .filter(Boolean)
+          .join(' ') || '-';
+
+    const items = Array.isArray(despatch.items) ? despatch.items : [];
+    const totalQty = items.reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
+    const driverText =
+      despatch.drivers && despatch.drivers.length > 0
+        ? despatch.drivers
+            .filter((dr) => dr.firstName || dr.familyName)
+            .map((dr) => `${dr.firstName} ${dr.familyName}${dr.nationalityId ? ` (${dr.nationalityId})` : ''}`)
+            .join(', ')
+        : '';
+
+    if (format === '80mm') {
+      const itemsHtml =
+        items.length === 0
+          ? `<div style="text-align:center;padding:6px 0;color:#555;">Kalem detayı yok</div>`
+          : items
+              .map(
+                (it, i) => `
+              <div class="line-item">
+                <div class="line-top">
+                  <span>${i + 1}. ${escapeHtml(it.productName || 'Ürün / Malzeme')}</span>
+                  <span>${escapeHtml(it.quantity)} ${escapeHtml(it.unit || 'Adet')}</span>
+                </div>
+                ${it.code ? `<div class="line-sub">Kod: ${escapeHtml(it.code)}</div>` : ''}
+                ${it.note ? `<div class="line-sub">Not: ${escapeHtml(it.note)}</div>` : ''}
+              </div>`
+              )
+              .join('');
+
+      const html80 = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>e-İrsaliye 80mm - ${escapeHtml(despatch.id)}</title>
+  <style>
+    @page { margin: 0; size: 80mm auto; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Courier New', Courier, monospace; color: #000; background: #fff; font-size: 11px; line-height: 1.32; margin: 0 auto; padding: 3mm 3.5mm 6mm 3.5mm; width: 80mm; }
+    .center { text-align: center; }
+    .gib-logo { width: 58px; height: 58px; object-fit: contain; display: block; margin: 0 auto 4px; }
+    .banner { border: 1.5px solid #000; padding: 4px 6px; margin-bottom: 6px; text-align: center; }
+    .banner-title { font-size: 13px; font-weight: 700; letter-spacing: 0.6px; }
+    .banner-sub { font-size: 9px; font-weight: 600; }
+    .sec { border-bottom: 1px dashed #000; padding-bottom: 6px; margin-bottom: 6px; }
+    .sec-title { font-size: 10px; font-weight: 700; text-transform: uppercase; border-bottom: 1px solid #000; padding-bottom: 1px; margin-bottom: 3px; }
+    .kv { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; margin-bottom: 1.5px; }
+    .kv span:last-child { text-align: right; font-weight: 600; word-break: break-word; }
+    .ettn { font-size: 8.5px; word-break: break-all; margin-top: 2px; }
+    .line-item { border-bottom: 1px dotted #888; padding-bottom: 3px; margin-bottom: 3px; }
+    .line-item:last-child { border-bottom: none; margin-bottom: 0; }
+    .line-top { display: flex; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 10.5px; }
+    .line-sub { font-size: 9px; color: #333; }
+    .total-bar { display: flex; justify-content: space-between; font-weight: 700; font-size: 12px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 4px 0; margin: 5px 0; }
+    .footer { text-align: center; font-size: 9px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <img class="gib-logo" src="${escapeHtml(gibLogoUrl)}" alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı" />
+  <div class="banner">
+    <div class="banner-title">e-İRSALİYE</div>
+    <div class="banner-sub">GİB ELEKTRONİK SEVK İRSALİYESİ BİLGİ FİŞİ</div>
+  </div>
+  <div class="sec center">
+    <div style="font-weight:700;font-size:12px;">${escapeHtml(senderName)}</div>
+    <div style="font-size:9.5px;">${escapeHtml(senderAddress)}</div>
+    <div style="font-size:9.5px;">V.D: ${escapeHtml(senderTaxOffice)} · VKN: ${escapeHtml(senderVkn)}</div>
+  </div>
+  <div class="sec">
+    <div class="sec-title">İrsaliye Bilgileri</div>
+    <div class="kv"><span>İrsaliye No:</span><span>${escapeHtml(despatch.id)}</span></div>
+    <div class="kv"><span>Düzenleme:</span><span>${escapeHtml(formatDateTR(despatch.date))} ${escapeHtml((despatch.issueTime || '').slice(0, 5))}</span></div>
+    <div class="kv"><span>Fiili Sevk:</span><span>${escapeHtml(formatDateTR(despatch.actualDespatchDate || despatch.date))} ${escapeHtml((despatch.actualDespatchTime || '').slice(0, 5))}</span></div>
+    <div class="kv"><span>Tip:</span><span>${escapeHtml(despatch.despatchType || 'SEVK')}</span></div>
+    ${despatch.uuid ? `<div class="ettn"><strong>ETTN:</strong> ${escapeHtml(despatch.uuid)}</div>` : ''}
+  </div>
+  <div class="sec">
+    <div class="sec-title">Alıcı Bilgileri</div>
+    <div class="kv"><span>Sayın:</span><span>${escapeHtml(receiverName)}</span></div>
+    <div class="kv"><span>VKN / TCKN:</span><span>${escapeHtml(receiverVkn)}</span></div>
+    <div class="ettn"><strong>Teslim Adresi:</strong> ${escapeHtml(receiverAddress)}</div>
+  </div>
+  <div class="sec">
+    <div class="sec-title">Taşıma / Sevkiyat</div>
+    ${
+      despatch.transportMode === 'carrier' && despatch.carrier?.name
+        ? `<div class="kv"><span>Taşıyıcı:</span><span>${escapeHtml(despatch.carrier.name)}</span></div>
+           <div class="kv"><span>Taşıyıcı VKN:</span><span>${escapeHtml(despatch.carrier.taxNumber || '-')}</span></div>`
+        : `<div class="kv"><span>Araç Plakası:</span><span>${escapeHtml(despatch.licensePlate || '-')}${despatch.trailerPlate ? ` / ${escapeHtml(despatch.trailerPlate)}` : ''}</span></div>
+           ${driverText ? `<div class="ettn"><strong>Şoför:</strong> ${escapeHtml(driverText)}</div>` : ''}`
+    }
+  </div>
+  <div class="sec">
+    <div class="sec-title">Sevk Edilen Kalemler</div>
+    ${itemsHtml}
+    <div class="total-bar"><span>TOPLAM MİKTAR (${items.length} Kalem):</span><span>${escapeHtml(totalQty)}</span></div>
+  </div>
+  ${despatch.notes ? `<div class="sec"><div class="ettn"><strong>Not:</strong> ${escapeHtml(despatch.notes)}</div></div>` : ''}
+  <div class="footer">
+    <div>509 Sıra No'lu VUK Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.</div>
+  </div>
+</body>
+</html>`;
+      printHtmlDocument(html80);
+      return;
+    }
+
+    const rowsHtml =
+      items.length === 0
+        ? `<tr><td colspan="5" style="text-align:center;padding:12px;color:#64748b;">Kalem detayı bulunamadı.</td></tr>`
+        : items
+            .map(
+              (it, idx) => `
+            <tr>
+              <td style="text-align:center;">${idx + 1}</td>
+              <td style="font-family:monospace;">${escapeHtml(it.code || '-')}</td>
+              <td style="font-weight:600;">${escapeHtml(it.productName || 'Mal / Ürün')}</td>
+              <td style="text-align:right;font-family:monospace;font-weight:600;">${escapeHtml(it.quantity)} ${escapeHtml(it.unit || 'Adet')}</td>
+              <td>${escapeHtml(it.note || '-')}</td>
+            </tr>`
+            )
+            .join('');
+
+    const htmlA4 = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>e-İrsaliye - ${escapeHtml(despatch.id)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; background: #fff; font-size: 11px; margin: 0; padding: 0; }
+    .header { display: grid; grid-template-columns: 1.2fr 0.9fr 1.1fr; gap: 14px; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 14px; }
+    .gib-center { text-align: center; }
+    .gib-center img { width: 78px; height: 78px; object-fit: contain; display: block; margin: 0 auto 6px; }
+    .doc-badge { display: inline-block; background: #047857; color: #fff; font-weight: 800; font-size: 13px; letter-spacing: 0.8px; padding: 4px 12px; border-radius: 4px; }
+    .box-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #f8fafc; }
+    .box-title { font-size: 10px; font-weight: 800; text-transform: uppercase; color: #334155; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-bottom: 6px; }
+    table.meta { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    table.meta td { border: 1px solid #cbd5e1; padding: 4px 7px; }
+    table.meta td:first-child { font-weight: 700; background: #f1f5f9; width: 44%; }
+    table.items { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    table.items th, table.items td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+    table.items th { background: #f1f5f9; font-size: 10.5px; font-weight: 700; text-align: left; }
+    .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 22px; }
+    .sig-box { border: 1px dashed #94a3b8; border-radius: 6px; padding: 12px; text-align: center; min-height: 82px; }
+    .footer-note { text-align: center; font-size: 9.5px; color: #64748b; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div style="font-size:13px;font-weight:800;text-transform:uppercase;margin-bottom:4px;">${escapeHtml(senderName)}</div>
+      <div style="color:#475569;margin-bottom:3px;">${escapeHtml(senderAddress)}</div>
+      <div style="color:#475569;"><strong>Vergi Dairesi:</strong> ${escapeHtml(senderTaxOffice)}</div>
+      <div style="color:#475569;"><strong>VKN / TCKN:</strong> <span style="font-family:monospace;font-weight:700;">${escapeHtml(senderVkn)}</span></div>
+    </div>
+    <div class="gib-center">
+      <img src="${escapeHtml(gibLogoUrl)}" alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı" />
+      <div class="doc-badge">e-İRSALİYE</div>
+      <div style="font-size:9.5px;color:#475569;margin-top:3px;font-family:monospace;">TEMELIRSALIYE · ${escapeHtml(despatch.despatchType || 'SEVK')}</div>
+    </div>
+    <div>
+      <table class="meta">
+        <tr><td>Özelleştirme No</td><td style="font-family:monospace;">TR1.2.1</td></tr>
+        <tr><td>İrsaliye No</td><td style="font-family:monospace;font-weight:700;">${escapeHtml(despatch.id)}</td></tr>
+        <tr><td>Düzenleme Tarihi</td><td style="font-family:monospace;">${escapeHtml(formatDateTR(despatch.date))} ${escapeHtml((despatch.issueTime || '').slice(0, 5))}</td></tr>
+        <tr><td>Fiili Sevk Tarihi</td><td style="font-family:monospace;">${escapeHtml(formatDateTR(despatch.actualDespatchDate || despatch.date))} ${escapeHtml((despatch.actualDespatchTime || '').slice(0, 5))}</td></tr>
+        <tr><td>Durum</td><td>${escapeHtml(despatch.status)}</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="box-grid">
+    <div class="box">
+      <div class="box-title">SAYIN / ALICI BİLGİLERİ</div>
+      <div style="font-weight:700;font-size:12px;margin-bottom:3px;">${escapeHtml(receiverName)}</div>
+      <div style="color:#475569;margin-bottom:3px;">${escapeHtml(receiverAddress)}</div>
+      <div style="color:#475569;"><strong>Vergi Dairesi:</strong> ${escapeHtml(receiverTaxOffice)}</div>
+      <div style="color:#475569;"><strong>VKN / TCKN:</strong> <span style="font-family:monospace;font-weight:700;">${escapeHtml(receiverVkn)}</span></div>
+    </div>
+    <div class="box">
+      <div class="box-title">SEVKİYAT &amp; TAŞIMA BİLGİLERİ</div>
+      <div style="font-family:monospace;font-size:10px;word-break:break-all;margin-bottom:4px;"><strong>ETTN:</strong> ${escapeHtml(despatch.uuid || 'Henüz atanmadı')}</div>
+      ${
+        despatch.transportMode === 'carrier' && despatch.carrier?.name
+          ? `<div><strong>Taşıyıcı Firma:</strong> ${escapeHtml(despatch.carrier.name)}</div>
+             <div><strong>Taşıyıcı VKN:</strong> <span style="font-family:monospace;">${escapeHtml(despatch.carrier.taxNumber || '-')}</span></div>`
+          : `<div><strong>Araç Plakası:</strong> <span style="font-family:monospace;font-weight:700;">${escapeHtml(despatch.licensePlate || '-')}${despatch.trailerPlate ? ` / Dorse: ${escapeHtml(despatch.trailerPlate)}` : ''}</span></div>
+             ${driverText ? `<div><strong>Şoför:</strong> ${escapeHtml(driverText)}</div>` : ''}`
+      }
+      ${despatch.orderId ? `<div><strong>Sipariş No:</strong> <span style="font-family:monospace;">${escapeHtml(despatch.orderId)}</span></div>` : ''}
+    </div>
+  </div>
+
+  <table class="items">
+    <thead>
+      <tr>
+        <th style="width:36px;text-align:center;">#</th>
+        <th style="width:110px;">Malzeme Kodu</th>
+        <th>Mal / Hizmet Açıklaması</th>
+        <th style="width:130px;text-align:right;">Sevk Miktarı</th>
+        <th style="width:160px;">Satır Notu</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+      <tr style="background:#f8fafc;font-weight:700;">
+        <td colspan="3" style="text-align:right;">TOPLAM (${items.length} Kalem)</td>
+        <td style="text-align:right;font-family:monospace;">${escapeHtml(totalQty)}</td>
+        <td></td>
+      </tr>
+    </tbody>
+  </table>
+
+  ${
+    despatch.notes
+      ? `<div class="box" style="margin-bottom:12px;"><div class="box-title">AÇIKLAMA / NOTLAR</div><div>${escapeHtml(despatch.notes)}</div></div>`
+      : ''
+  }
+
+  <div class="sigs">
+    <div class="sig-box">
+      <div style="font-weight:700;margin-bottom:4px;">TESLİM EDEN (GÖNDERİCİ)</div>
+      <div style="font-size:10px;color:#475569;">${escapeHtml(senderName)}</div>
+      <div style="margin-top:34px;color:#94a3b8;font-size:10px;">Kaşe / İmza</div>
+    </div>
+    <div class="sig-box">
+      <div style="font-weight:700;margin-bottom:4px;">TESLİM ALAN (ALICI)</div>
+      <div style="font-size:10px;color:#475569;">${escapeHtml(receiverName)}</div>
+      <div style="margin-top:34px;color:#94a3b8;font-size:10px;">Ad Soyad / İmza</div>
+    </div>
+  </div>
+  <div class="footer-note">509 Sıra No'lu Vergi Usul Kanunu Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.</div>
+</body>
+</html>`;
+    printHtmlDocument(htmlA4);
   };
 
   // 5. Check Recipient GİB E-İrsaliye Taxpayer status
@@ -1737,6 +2052,14 @@ export const EIrsaliye: React.FC = () => {
                             <>
                               <button
                                 type="button"
+                                onClick={() => openPreviewModal(d)}
+                                title="Önizle & Yazdır (A4 / 80mm)"
+                                className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg"
+                              >
+                                <Eye size={14} />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openEditModal(d)}
                                 title="Düzenle"
                                 className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
@@ -1777,6 +2100,14 @@ export const EIrsaliye: React.FC = () => {
                             <>
                               <button
                                 type="button"
+                                onClick={() => openPreviewModal(d)}
+                                title="Önizle & Yazdır (A4 / 80mm)"
+                                className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg"
+                              >
+                                <Eye size={14} />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleQueryStatus([d])}
                                 title="Durum Sorgula"
                                 className="p-1.5 text-sky-600 hover:bg-sky-50 rounded-lg"
@@ -1814,6 +2145,14 @@ export const EIrsaliye: React.FC = () => {
 
                           {activeTab === 'inbox' && (
                             <>
+                              <button
+                                type="button"
+                                onClick={() => openPreviewModal(d)}
+                                title="Önizle & Yazdır (A4 / 80mm)"
+                                className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg"
+                              >
+                                <Eye size={14} />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleDownloadDocument(d, 'PDF')}
@@ -2856,6 +3195,335 @@ export const EIrsaliye: React.FC = () => {
         despatch={warehouseReceiptTarget}
         onClose={() => setWarehouseReceiptTarget(null)}
       />
+
+      {/* Official E-İrsaliye Preview & Print Modal (A4 / 80mm with GİB Logo) */}
+      {previewDespatch && (() => {
+        const isIncoming = previewDespatch.direction === 'incoming';
+        const senderName = isIncoming ? previewDespatch.customerName : settings.companyName || 'GÖNDERİCİ FİRMA';
+        const senderVkn = isIncoming ? previewDespatch.customerTaxNumber || '-' : settings.taxNumber || '-';
+        const senderTaxOffice = isIncoming ? previewDespatch.customerTaxOffice || '-' : settings.taxOffice || '-';
+        const senderAddress = isIncoming
+          ? [previewDespatch.customerAddress, previewDespatch.customerDistrict, previewDespatch.customerCity]
+              .filter(Boolean)
+              .join(' ') || '-'
+          : settings.address || '-';
+
+        const receiverName = isIncoming ? settings.companyName || 'ALICI FİRMA' : previewDespatch.customerName;
+        const receiverVkn = isIncoming ? settings.taxNumber || '-' : previewDespatch.customerTaxNumber || '-';
+        const receiverTaxOffice = isIncoming ? settings.taxOffice || '-' : previewDespatch.customerTaxOffice || '-';
+        const receiverAddress = isIncoming
+          ? settings.address || '-'
+          : [
+              previewDespatch.deliveryAddress?.streetName || previewDespatch.customerAddress,
+              previewDespatch.deliveryAddress?.citySubdivisionName || previewDespatch.customerDistrict,
+              previewDespatch.deliveryAddress?.cityName || previewDespatch.customerCity,
+            ]
+              .filter(Boolean)
+              .join(' ') || '-';
+
+        const items = Array.isArray(previewDespatch.items) ? previewDespatch.items : [];
+        const totalQty = items.reduce((acc, it) => acc + (Number(it.quantity) || 0), 0);
+        const qrData = JSON.stringify({
+          vkntckn: senderVkn,
+          avkntckn: receiverVkn,
+          senaryo: 'TEMELIRSALIYE',
+          tip: previewDespatch.despatchType || 'SEVK',
+          tarih: previewDespatch.date,
+          no: previewDespatch.id,
+          ettn: previewDespatch.uuid || '',
+        });
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden">
+              {/* Toolbar */}
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Truck className="w-4 h-4 text-emerald-600" />
+                  <span className="text-sm font-bold text-slate-900">
+                    e-İrsaliye Önizleme — {previewDespatch.id}
+                  </span>
+                  {hydratingPreview && (
+                    <span className="text-xs text-slate-500 inline-flex items-center gap-1">
+                      <RefreshCw className="w-3 h-3 animate-spin" /> Kalemler çekiliyor...
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFormat('A4')}
+                      className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                        previewFormat === 'A4'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      A4 Belge
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFormat('80mm')}
+                      className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                        previewFormat === '80mm'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      80mm Fiş
+                    </button>
+                  </div>
+                  {previewDespatch.status !== 'Taslak' && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadDocument(previewDespatch, 'PDF')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      Resmi PDF
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handlePrintPreviewDespatch(previewDespatch, previewFormat)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Yazdır ({previewFormat})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDespatch(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Document Body */}
+              <div className="p-5 sm:p-8 overflow-y-auto flex-1 bg-slate-100/70">
+                {previewFormat === '80mm' ? (
+                  <div className="bg-white p-4 mx-auto w-[300px] text-[11px] font-mono text-black shadow-md border border-slate-200">
+                    <div className="flex flex-col items-center text-center mb-2">
+                      <img
+                        src={GIB_LOGO_PATH}
+                        alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı"
+                        className="w-16 h-16 object-contain mb-1.5"
+                      />
+                      <div className="w-full border-[1.5px] border-black py-1 px-2">
+                        <div className="font-bold text-xs tracking-wider">e-İRSALİYE</div>
+                        <div className="text-[9px] font-semibold">GİB ELEKTRONİK SEVK İRSALİYESİ FİŞİ</div>
+                      </div>
+                    </div>
+                    <div className="text-center border-b border-dashed border-black pb-2 mb-2">
+                      <div className="font-bold text-xs uppercase">{senderName}</div>
+                      <div className="text-[10px]">{senderAddress}</div>
+                      <div className="text-[10px]">V.D: {senderTaxOffice} · VKN: {senderVkn}</div>
+                    </div>
+                    <div className="border-b border-dashed border-black pb-2 mb-2 space-y-0.5 text-[10px]">
+                      <div className="font-bold uppercase border-b border-black pb-0.5 mb-1">İrsaliye Bilgileri</div>
+                      <div className="flex justify-between"><span>İrsaliye No:</span><span className="font-bold">{previewDespatch.id}</span></div>
+                      <div className="flex justify-between"><span>Düzenleme:</span><span>{formatDateTR(previewDespatch.date)} {(previewDespatch.issueTime || '').slice(0, 5)}</span></div>
+                      <div className="flex justify-between"><span>Fiili Sevk:</span><span>{formatDateTR(previewDespatch.actualDespatchDate || previewDespatch.date)} {(previewDespatch.actualDespatchTime || '').slice(0, 5)}</span></div>
+                      {previewDespatch.uuid && <div className="text-[9px] break-all pt-0.5"><strong>ETTN:</strong> {previewDespatch.uuid}</div>}
+                    </div>
+                    <div className="border-b border-dashed border-black pb-2 mb-2 space-y-0.5 text-[10px]">
+                      <div className="font-bold uppercase border-b border-black pb-0.5 mb-1">Alıcı &amp; Sevkiyat</div>
+                      <div className="flex justify-between gap-2"><span>Sayın:</span><span className="font-bold text-right">{receiverName}</span></div>
+                      <div className="flex justify-between"><span>VKN / TCKN:</span><span>{receiverVkn}</span></div>
+                      <div className="text-[9.5px]"><strong>Adres:</strong> {receiverAddress}</div>
+                      {previewDespatch.transportMode === 'carrier' && previewDespatch.carrier?.name ? (
+                        <div className="text-[9.5px]"><strong>Taşıyıcı:</strong> {previewDespatch.carrier.name}</div>
+                      ) : previewDespatch.licensePlate ? (
+                        <div className="text-[9.5px]"><strong>Plaka:</strong> {previewDespatch.licensePlate}{previewDespatch.trailerPlate ? ` / ${previewDespatch.trailerPlate}` : ''}</div>
+                      ) : null}
+                    </div>
+                    <div className="border-b border-dashed border-black pb-2 mb-2">
+                      <div className="font-bold uppercase border-b border-black pb-0.5 mb-1 text-[10px]">Sevk Edilen Kalemler</div>
+                      {items.length === 0 ? (
+                        <div className="text-center text-slate-500 py-2">Kalem bulunamadı.</div>
+                      ) : (
+                        items.map((it, idx) => (
+                          <div key={idx} className="border-b border-dotted border-slate-400 last:border-0 py-1">
+                            <div className="flex justify-between gap-1 font-bold text-[10.5px]">
+                              <span>{idx + 1}. {it.productName}</span>
+                              <span className="shrink-0">{it.quantity} {it.unit || 'Adet'}</span>
+                            </div>
+                            {it.code && <div className="text-[9px] text-slate-600">Kod: {it.code}</div>}
+                          </div>
+                        ))
+                      )}
+                      <div className="flex justify-between font-bold text-xs border-y-[1.5px] border-black py-1 mt-2">
+                        <span>TOPLAM ({items.length} Kalem):</span>
+                        <span>{totalQty}</span>
+                      </div>
+                    </div>
+                    <div className="flex justify-center py-2">
+                      <QRCodeSVG value={qrData} size={96} />
+                    </div>
+                    <div className="text-center text-[9px] pt-1">
+                      509 Sıra No&apos;lu VUK Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-white p-6 sm:p-8 mx-auto max-w-3xl text-slate-900 text-xs space-y-5 shadow-md border border-slate-200">
+                    {/* Official 3-Column GİB Header */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center pb-4 border-b-2 border-slate-800">
+                      <div className="sm:col-span-5 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span className="font-bold text-sm uppercase">{senderName}</span>
+                        </div>
+                        <div className="text-slate-600">{senderAddress}</div>
+                        <div className="text-slate-600">
+                          Vergi Dairesi: {senderTaxOffice} · VKN/TCKN: <span className="font-mono font-semibold text-slate-900">{senderVkn}</span>
+                        </div>
+                      </div>
+
+                      <div className="sm:col-span-3 flex flex-col items-center text-center">
+                        <img
+                          src={GIB_LOGO_PATH}
+                          alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı"
+                          className="w-20 h-20 object-contain mb-1.5"
+                        />
+                        <div className="inline-block px-3 py-1 bg-emerald-700 text-white font-extrabold text-xs tracking-wider rounded">
+                          e-İRSALİYE
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                          TEMELIRSALIYE · {previewDespatch.despatchType || 'SEVK'}
+                        </div>
+                      </div>
+
+                      <div className="sm:col-span-4 flex flex-col items-start sm:items-end gap-2">
+                        <div className="p-1.5 bg-white border border-slate-200 rounded">
+                          <QRCodeSVG value={qrData} size={68} />
+                        </div>
+                        <div className="text-left sm:text-right space-y-0.5">
+                          <div className="font-mono font-bold text-slate-900">İrsaliye No: {previewDespatch.id}</div>
+                          <div className="text-slate-600">Düzenleme: {formatDateTR(previewDespatch.date)} {(previewDespatch.issueTime || '').slice(0, 5)}</div>
+                          <div className="text-slate-600">Fiili Sevk: {formatDateTR(previewDespatch.actualDespatchDate || previewDespatch.date)} {(previewDespatch.actualDespatchTime || '').slice(0, 5)}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Buyer & Transport Cards */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+                      <div className="space-y-1">
+                        <div className="font-bold text-slate-700 uppercase text-[11px]">SAYIN / ALICI BİLGİLERİ</div>
+                        <div className="font-bold text-sm text-slate-900">{receiverName}</div>
+                        <div className="font-mono text-slate-700">VKN / TCKN: {receiverVkn}</div>
+                        <div className="text-slate-600">Vergi Dairesi: {receiverTaxOffice}</div>
+                        <div className="text-slate-600">Teslim Adresi: {receiverAddress}</div>
+                      </div>
+                      <div className="space-y-1 sm:text-right">
+                        <div className="font-bold text-slate-700 uppercase text-[11px]">SEVKİYAT &amp; TAŞIMA BİLGİLERİ</div>
+                        <div className="font-mono text-[11px] break-all">ETTN: {previewDespatch.uuid || 'Henüz atanmadı'}</div>
+                        <div>Durum: <span className="font-semibold">{previewDespatch.status}</span></div>
+                        {previewDespatch.transportMode === 'carrier' && previewDespatch.carrier?.name ? (
+                          <>
+                            <div>Taşıyıcı: <span className="font-semibold">{previewDespatch.carrier.name}</span></div>
+                            <div className="font-mono text-[11px]">Taşıyıcı VKN: {previewDespatch.carrier.taxNumber || '-'}</div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              Araç Plakası:{' '}
+                              <span className="font-mono font-semibold">
+                                {previewDespatch.licensePlate || '-'}
+                                {previewDespatch.trailerPlate ? ` / Dorse: ${previewDespatch.trailerPlate}` : ''}
+                              </span>
+                            </div>
+                            {previewDespatch.drivers && previewDespatch.drivers.some((dr) => dr.firstName || dr.familyName) && (
+                              <div>
+                                Şoför:{' '}
+                                {previewDespatch.drivers
+                                  .filter((dr) => dr.firstName || dr.familyName)
+                                  .map((dr) => `${dr.firstName} ${dr.familyName}${dr.nationalityId ? ` (${dr.nationalityId})` : ''}`)
+                                  .join(', ')}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Items Table */}
+                    <table className="w-full border border-slate-300 border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 text-[11px] font-bold text-slate-700">
+                          <th className="border border-slate-300 py-2 px-2 text-center w-10">#</th>
+                          <th className="border border-slate-300 py-2 px-2 text-left w-28">Malzeme Kodu</th>
+                          <th className="border border-slate-300 py-2 px-2 text-left">Mal / Hizmet Açıklaması</th>
+                          <th className="border border-slate-300 py-2 px-2 text-right w-28">Sevk Miktarı</th>
+                          <th className="border border-slate-300 py-2 px-2 text-left w-36">Satır Notu</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {items.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="border border-slate-300 py-4 text-center text-slate-500">
+                              İrsaliye satır detayı bulunamadı.
+                            </td>
+                          </tr>
+                        ) : (
+                          items.map((it, idx) => (
+                            <tr key={idx}>
+                              <td className="border border-slate-300 py-1.5 px-2 text-center">{idx + 1}</td>
+                              <td className="border border-slate-300 py-1.5 px-2 font-mono text-[11px]">{it.code || '-'}</td>
+                              <td className="border border-slate-300 py-1.5 px-2 font-medium">{it.productName}</td>
+                              <td className="border border-slate-300 py-1.5 px-2 text-right font-mono font-semibold">
+                                {it.quantity} {it.unit || 'Adet'}
+                              </td>
+                              <td className="border border-slate-300 py-1.5 px-2 text-slate-600">{it.note || '-'}</td>
+                            </tr>
+                          ))
+                        )}
+                        <tr className="bg-slate-50 font-bold">
+                          <td colSpan={3} className="border border-slate-300 py-1.5 px-2 text-right">
+                            TOPLAM ({items.length} Kalem)
+                          </td>
+                          <td className="border border-slate-300 py-1.5 px-2 text-right font-mono">
+                            {totalQty}
+                          </td>
+                          <td className="border border-slate-300 py-1.5 px-2" />
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    {previewDespatch.notes && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                        <div className="text-[11px] font-bold text-slate-600 uppercase">Açıklama / Notlar</div>
+                        <div className="text-slate-700 mt-0.5">{previewDespatch.notes}</div>
+                      </div>
+                    )}
+
+                    {/* Signatures */}
+                    <div className="pt-4 mt-2 border-t border-slate-200 grid grid-cols-2 gap-6 text-center text-[11px] text-slate-600">
+                      <div className="border border-dashed border-slate-300 rounded-lg p-4">
+                        <div className="font-bold text-slate-800">TESLİM EDEN (GÖNDERİCİ)</div>
+                        <div className="mt-1">{senderName}</div>
+                        <div className="h-10" />
+                        <div className="text-slate-400">Kaşe / İmza</div>
+                      </div>
+                      <div className="border border-dashed border-slate-300 rounded-lg p-4">
+                        <div className="font-bold text-slate-800">TESLİM ALAN (ALICI)</div>
+                        <div className="mt-1">{receiverName}</div>
+                        <div className="h-10" />
+                        <div className="text-slate-400">Ad Soyad / İmza</div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-slate-400 text-center">
+                      509 Sıra No&apos;lu Vergi Usul Kanunu Genel Tebliği uyarınca elektronik ortamda düzenlenmiştir.
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

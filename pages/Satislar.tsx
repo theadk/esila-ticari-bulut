@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useAppStore } from '../lib/store';
 import { apiFetch, invalidateApiCache } from '../lib/api';
+import { confirmAction } from '../lib/confirmDialog';
 import { 
   FileText, Search, Filter, ShoppingCart, ShoppingBag, ArrowUpRight, 
   Eye, Calendar, Box, Package, User, Hash, FileCheck, CircleDollarSign, X, RotateCcw,
@@ -394,9 +395,9 @@ export const Satislar: React.FC = () => {
     toast.success(`${selectedOrders.length} satış fişi yazıcıya gönderiliyor...`);
   };
 
-  const handleCancelOrder = (order: Order) => {
+  const handleCancelOrder = async (order: Order) => {
     if (order.status === OrderStatus.CANCELLED) return;
-    if (!window.confirm(`${order.id} numaralı satışı iptal etmek ve ürünleri stoğa geri eklemek istediğinize emin misiniz?`)) return;
+    if (!(await confirmAction(`${order.id} numaralı satışı iptal etmek ve ürünleri stoğa geri eklemek istediğinize emin misiniz?`))) return;
 
     // Restore stock
     const products = [...store.products];
@@ -442,9 +443,9 @@ export const Satislar: React.FC = () => {
     store.setOrders(orders);
   };
 
-  const handleBulkDelete = () => {
+  const handleBulkDelete = async () => {
     if (selectedOrderIds.length === 0) return;
-    if (!window.confirm(`Seçili ${selectedOrderIds.length} satışı kalıcı olarak silmek istediğinize emin misiniz?`)) return;
+    if (!(await confirmAction(`Seçili ${selectedOrderIds.length} satışı kalıcı olarak silmek istediğinize emin misiniz?`))) return;
     
     const remainingOrders = store.orders.filter(o => !selectedOrderIds.includes(o.id));
     store.setOrders(remainingOrders);

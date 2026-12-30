@@ -1,6 +1,19 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
+export const GIB_LOGO_PATH = '/assets/aistudio/gib-logo_050ad036.png';
+
+/**
+ * Returns an absolute URL to the official GİB logo asset so it loads reliably
+ * inside srcDoc / about:blank print iframes as well as standard DOM views.
+ */
+export function getGibLogoUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+    return `${window.location.origin}${GIB_LOGO_PATH}`;
+  }
+  return GIB_LOGO_PATH;
+}
+
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -601,6 +614,7 @@ export function generate80mmEArsivHtml(options: ThermalEArsivOptions): string {
       options.companyLogo.startsWith('/'))
       ? options.companyLogo
       : '';
+  const gibLogoUrl = getGibLogoUrl();
 
   // Compute KDV breakdown per rate and totals
   const vatMap = new Map<number, { matrah: number; kdv: number }>();
@@ -730,6 +744,16 @@ export function generate80mmEArsivHtml(options: ThermalEArsivOptions): string {
       max-width: ${logoSize}px;
       max-height: ${logoSize}px;
       object-fit: contain;
+    }
+    .gib-logo-wrap {
+      text-align: center;
+      margin-bottom: 4px;
+    }
+    .gib-logo-wrap img {
+      width: 56px;
+      height: 56px;
+      object-fit: contain;
+      display: inline-block;
     }
     .doc-banner {
       border: 1.5px solid #000000;
@@ -868,6 +892,7 @@ export function generate80mmEArsivHtml(options: ThermalEArsivOptions): string {
   </style>
 </head>
 <body>
+  <div class="gib-logo-wrap"><img src="${escapeHtml(gibLogoUrl)}" alt="T.C. Hazine ve Maliye Bakanlığı - Gelir İdaresi Başkanlığı" /></div>
   ${safeLogo ? `<div class="logo-wrap"><img src="${escapeHtml(safeLogo)}" alt="Logo" /></div>` : ''}
 
   <div class="doc-banner">

@@ -876,7 +876,8 @@ export const BankMT940Panel: React.FC<BankMT940PanelProps> = ({ bank, onNavigate
       setRowEdits((prev) => {
         const next = { ...prev };
         for (const fp of committedSet) {
-          if (next[fp]) next[fp] = { ...next[fp], selected: false };
+          const key = String(fp);
+          if (next[key]) next[key] = { ...next[key], selected: false };
         }
         return next;
       });

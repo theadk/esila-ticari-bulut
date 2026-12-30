@@ -1,5 +1,6 @@
 // Client-side Anti-Reverse Engineering, XSS Sanitizer & SQLi Input Validation Guard
 import toast from 'react-hot-toast';
+import { installAuthFetchInterceptor } from './sessionToken';
 
 let initialized = false;
 
@@ -140,6 +141,9 @@ export function sanitizeClientPayload<T>(value: T, keyName = ''): T {
 export function initClientSecurityGuard() {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
+
+  // 0. Install same-origin /api/ auth fetch interceptor (HttpOnly cookie + in-memory Bearer token)
+  installAuthFetchInterceptor();
 
   // 1. Disable React DevTools global hook properties to prevent component state reverse engineering
   try {

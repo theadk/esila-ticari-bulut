@@ -1,5 +1,6 @@
 import { Product, Warehouse, Category, Brand } from '../types';
 import { sanitizeClientPayload } from './securityGuard';
+import { getTenantSessionToken } from './sessionToken';
 
 interface CacheEntry<T = any> {
   data: T;
@@ -48,6 +49,10 @@ export async function apiFetch(input: RequestInfo, init?: RequestInit) {
   if (userId) {
     headers.set('x-user-id', userId);
   }
+  const sessionToken = getTenantSessionToken();
+  if (sessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${sessionToken}`);
+  }
   let sanitizedInit = init;
   if (init?.body && typeof init.body === 'string') {
     try {
@@ -55,7 +60,7 @@ export async function apiFetch(input: RequestInfo, init?: RequestInit) {
       sanitizedInit = { ...init, body: JSON.stringify(sanitizeClientPayload(parsed)) };
     } catch (_e) {}
   }
-  return fetch(input, { ...sanitizedInit, headers });
+  return fetch(input, { ...sanitizedInit, headers, credentials: 'include' });
 }
 
 async function cachedGetArray<T>(endpoint: string): Promise<T[]> {

@@ -1,17 +1,12 @@
 import mysql from 'mysql2/promise';
 import fs from 'fs';
 import { notifyAdminDbDisconnect } from './mailer.js';
-
-const DEFAULT_MYSQL_URI = 'mysql://esilayaz_esilaticari:Korkmaz66**@185.81.155.36:3306/esilayaz_esilaticari';
-
-if (!process.env.DATABASE_URL || process.env.DATABASE_URL.includes('esilayazilim.com')) {
-  process.env.DATABASE_URL = DEFAULT_MYSQL_URI;
-}
+import { ALLOWED_TABLES, isValidSqlIdentifier } from './security.js';
 
 let pool: mysql.Pool | null = null;
 let isDummyPool = false;
 let mysqlInitialized = false;
-let configuredDatabaseUrl: string = process.env.DATABASE_URL || DEFAULT_MYSQL_URI;
+let configuredDatabaseUrl: string = (process.env.DATABASE_URL || '').trim();
 let lastDbError: { code?: string; message: string; timestamp: string; hint?: string } | null = null;
 let reconnectTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -22,19 +17,19 @@ export function parseMysqlConnectionOptions(rawUri?: string): {
   password: string;
   database: string;
 } {
-  const fallback = {
-    host: '185.81.155.36',
+  const empty = {
+    host: '',
     port: 3306,
-    user: 'esilayaz_esilaticari',
-    password: 'Korkmaz66**',
-    database: 'esilayaz_esilaticari',
+    user: '',
+    password: '',
+    database: '',
   };
-  const target = (rawUri || configuredDatabaseUrl || DEFAULT_MYSQL_URI).trim();
-  if (!target || !target.startsWith('mysql')) return fallback;
+  const target = (rawUri || configuredDatabaseUrl || process.env.DATABASE_URL || '').trim();
+  if (!target || !target.startsWith('mysql')) return empty;
   try {
     const withoutProto = target.replace(/^mysql2?:\/\//i, '');
     const atIndex = withoutProto.lastIndexOf('@');
-    if (atIndex === -1) return fallback;
+    if (atIndex === -1) return empty;
     const authPart = withoutProto.slice(0, atIndex);
     const hostAndDb = withoutProto.slice(atIndex + 1);
 
@@ -45,29 +40,29 @@ export function parseMysqlConnectionOptions(rawUri?: string): {
     const slashIndex = hostAndDb.indexOf('/');
     const hostPortPart = slashIndex !== -1 ? hostAndDb.slice(0, slashIndex) : hostAndDb;
     const dbAndQuery = slashIndex !== -1 ? hostAndDb.slice(slashIndex + 1) : '';
-    const database = dbAndQuery.split('?')[0] || fallback.database;
+    const database = dbAndQuery.split('?')[0] || '';
 
     const hostColonIndex = hostPortPart.indexOf(':');
-    const host = (hostColonIndex !== -1 ? hostPortPart.slice(0, hostColonIndex) : hostPortPart) || fallback.host;
+    const host = (hostColonIndex !== -1 ? hostPortPart.slice(0, hostColonIndex) : hostPortPart) || '';
     const port = hostColonIndex !== -1 ? parseInt(hostPortPart.slice(hostColonIndex + 1), 10) || 3306 : 3306;
 
     return {
-      host: host === 'esilayazilim.com' || host === 'www.esilayazilim.com' ? '185.81.155.36' : host,
+      host,
       port,
-      user: user || fallback.user,
-      password: password || fallback.password,
-      database: database || fallback.database,
+      user,
+      password,
+      database,
     };
   } catch {
-    return fallback;
+    return empty;
   }
 }
 
 export function getConfiguredDatabaseUrl(): string {
   if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql')) {
-    configuredDatabaseUrl = process.env.DATABASE_URL;
+    configuredDatabaseUrl = process.env.DATABASE_URL.trim();
   }
-  return configuredDatabaseUrl || DEFAULT_MYSQL_URI;
+  return configuredDatabaseUrl;
 }
 
 export function getLastDbError() {
@@ -127,7 +122,7 @@ export async function resetPool(newDatabaseUrl?: string) {
     configuredDatabaseUrl = newDatabaseUrl.trim();
     process.env.DATABASE_URL = configuredDatabaseUrl;
   } else {
-    configuredDatabaseUrl = configuredDatabaseUrl || DEFAULT_MYSQL_URI;
+    configuredDatabaseUrl = configuredDatabaseUrl || (process.env.DATABASE_URL || '').trim();
     process.env.DATABASE_URL = configuredDatabaseUrl;
   }
 
@@ -153,7 +148,17 @@ export async function testMysqlConnection(targetUrl?: string): Promise<{
 }> {
   const start = Date.now();
   let tempConn: mysql.Connection | null = null;
-  const opts = parseMysqlConnectionOptions(targetUrl || configuredDatabaseUrl || DEFAULT_MYSQL_URI);
+  const resolvedUrl = (targetUrl || configuredDatabaseUrl || process.env.DATABASE_URL || '').trim();
+  if (!resolvedUrl || !resolvedUrl.startsWith('mysql')) {
+    return {
+      success: false,
+      latencyMs: 0,
+      errorCode: 'NO_DATABASE_URL',
+      message: 'MySQL bağlantı adresi (DATABASE_URL) yapılandırılmamış.',
+      hint: 'Ortam değişkenlerinde veya Veritabanı Ayarlarında geçerli bir MySQL bağlantı adresi tanımlayın.',
+    };
+  }
+  const opts = parseMysqlConnectionOptions(resolvedUrl);
   try {
     tempConn = await mysql.createConnection({
       host: opts.host,
@@ -195,8 +200,9 @@ let isReconnecting = false;
 
 export function ensureAutoReconnect() {
   if (reconnectTimer) return;
-  const targetUrl = configuredDatabaseUrl || DEFAULT_MYSQL_URI;
   reconnectTimer = setInterval(async () => {
+    const targetUrl = (configuredDatabaseUrl || process.env.DATABASE_URL || '').trim();
+    if (!targetUrl || !targetUrl.startsWith('mysql')) return;
     if (isReconnecting) return;
     if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql') && !isDummyPool && !lastDbError) {
       return;
@@ -213,7 +219,7 @@ export function ensureAutoReconnect() {
         }
         mysqlInitialized = true;
         lastDbError = null;
-        console.log('Connected to live MySQL (185.81.155.36:3306 / esilayaz_esilaticari) successfully.');
+        console.log('Connected to live MySQL successfully.');
       }
     } finally {
       isReconnecting = false;
@@ -593,6 +599,50 @@ export async function initDb() {
             } catch (e: any) {
               if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
                 console.warn('028_add_efatura_currency_conversion_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '029_add_proposal_currency_and_terms_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE proposals ADD COLUMN currency VARCHAR(10) DEFAULT 'TRY';",
+            "ALTER TABLE proposals ADD COLUMN exchangeRate DECIMAL(15,4) DEFAULT 1;",
+            "ALTER TABLE proposals ADD COLUMN paymentTerms VARCHAR(500);",
+            "ALTER TABLE proposals ADD COLUMN deliveryTerms VARCHAR(500);",
+            "ALTER TABLE proposals ADD COLUMN internalNotes JSON;",
+            "ALTER TABLE proposals ADD COLUMN convertedOrderId VARCHAR(255);",
+            "ALTER TABLE proposals ADD COLUMN updatedAt VARCHAR(64);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('029_add_proposal_currency_and_terms_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
+      {
+        name: '030_add_tenant_contact_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE tenants ADD COLUMN phone VARCHAR(50);",
+            "ALTER TABLE tenants ADD COLUMN city VARCHAR(100);",
+            "ALTER TABLE tenants ADD COLUMN district VARCHAR(100);",
+            "ALTER TABLE tenants ADD COLUMN address TEXT;",
+            "ALTER TABLE tenants ADD COLUMN taxOffice VARCHAR(150);"
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('030_add_tenant_contact_columns skipped:', e?.message);
               }
             }
           }
@@ -1453,17 +1503,116 @@ export async function initDb() {
           const stmt = 'ALTER TABLE products ADD COLUMN image LONGTEXT;';
           try {
             await client.query(stmt);
-          } catch (e) {
+          } catch (e: any) {
             if (e.code !== 'ER_DUP_FIELDNAME') {
               console.error('Error in 007_add_product_image_column:', e.message, '->', stmt);
+            }
+          }
+        }
+      },
+      {
+        name: '031_add_missing_tables_and_product_columns',
+        up: async () => {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS payroll_approvals (
+              vkn VARCHAR(50),
+              id VARCHAR(255) PRIMARY KEY,
+              month VARCHAR(20),
+              status VARCHAR(50) DEFAULT 'Taslak',
+              approvedAt VARCHAR(50),
+              approvedBy VARCHAR(255),
+              INDEX idx_payroll_approvals_vkn (vkn)
+            )
+          `);
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS e_producer_receipts (
+              vkn VARCHAR(50),
+              id VARCHAR(255) PRIMARY KEY,
+              uuid VARCHAR(100),
+              customerId VARCHAR(255),
+              producerName VARCHAR(255),
+              producerTaxNumber VARCHAR(50),
+              producerTaxOffice VARCHAR(150),
+              producerAddress TEXT,
+              producerCity VARCHAR(100),
+              producerDistrict VARCHAR(100),
+              producerPostalZone VARCHAR(20),
+              producerPhone VARCHAR(50),
+              producerEmail VARCHAR(150),
+              date VARCHAR(50),
+              issueTime VARCHAR(20),
+              deliveryDate VARCHAR(50),
+              sendingType VARCHAR(20) DEFAULT 'ELEKTRONIK',
+              currency VARCHAR(10) DEFAULT 'TRY',
+              exchangeRate DECIMAL(15,6) DEFAULT 1,
+              items JSON,
+              grossTotal DECIMAL(15,2) DEFAULT 0,
+              gvStopajTotal DECIMAL(15,2) DEFAULT 0,
+              sgkTotal DECIMAL(15,2) DEFAULT 0,
+              borsaTotal DECIMAL(15,2) DEFAULT 0,
+              meraTotal DECIMAL(15,2) DEFAULT 0,
+              deductionTotal DECIMAL(15,2) DEFAULT 0,
+              netPayable DECIMAL(15,2) DEFAULT 0,
+              status VARCHAR(50) DEFAULT 'Taslak',
+              gibStatusCode VARCHAR(50),
+              gibStatusDescription TEXT,
+              cancelReason TEXT,
+              warehouseName VARCHAR(150),
+              isStockProcessed BOOLEAN DEFAULT FALSE,
+              purchaseRefNo VARCHAR(100),
+              paymentMethod VARCHAR(50),
+              paymentAccountId VARCHAR(100),
+              isPurchaseRecorded BOOLEAN DEFAULT FALSE,
+              isCariProcessed BOOLEAN DEFAULT FALSE,
+              isPaymentProcessed BOOLEAN DEFAULT FALSE,
+              importBatchId VARCHAR(100),
+              notes TEXT,
+              xmlContent LONGTEXT,
+              createdAt VARCHAR(50),
+              updatedAt VARCHAR(50),
+              INDEX idx_e_producer_receipts_vkn (vkn)
+            )
+          `);
+
+          const statements = [
+            "ALTER TABLE products ADD COLUMN subCategory VARCHAR(255);",
+            "ALTER TABLE products ADD COLUMN aisle VARCHAR(100);",
+            "ALTER TABLE products ADD COLUMN shelf VARCHAR(100);",
+            "ALTER TABLE products ADD COLUMN variants JSON;",
+            "ALTER TABLE products ADD COLUMN serials JSON;",
+            "ALTER TABLE products ADD COLUMN minStock DECIMAL(15,2) DEFAULT 0;",
+            "ALTER TABLE products ADD COLUMN currency VARCHAR(15) DEFAULT 'TRY';",
+            "ALTER TABLE products ADD COLUMN hasSerialTracking BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE products ADD COLUMN hasLotTracking BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE products ADD COLUMN hasExpirationTracking BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE e_despatches ADD COLUMN warehouseReceiptLines JSON;",
+            "ALTER TABLE e_despatches ADD COLUMN isStockProcessed BOOLEAN DEFAULT FALSE;",
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('031_add_missing_tables_and_product_columns skipped:', e?.message);
+              }
             }
           }
         }
       }
     ];
 
-    // 4. Execute pending migrations
-    for (const migration of migrations) {
+    // Sort migrations chronologically (001_initial_schema MUST run before all 002+ ALTER TABLE migrations)
+    const orderedMigrations = [...migrations].sort((a, b) => {
+      const numA = parseInt(a.name.split('_')[0], 10);
+      const numB = parseInt(b.name.split('_')[0], 10);
+      const safeA = Number.isFinite(numA) ? numA : 9999;
+      const safeB = Number.isFinite(numB) ? numB : 9999;
+      if (safeA !== safeB) return safeA - safeB;
+      return a.name.localeCompare(b.name);
+    });
+
+    // 4. Execute pending migrations in chronological order
+    for (const migration of orderedMigrations) {
       if (!executedMigrations.has(migration.name)) {
         console.log(`Running migration: ${migration.name}`);
         try {
@@ -1922,90 +2071,68 @@ async function syncMissingDataToMysql(client: mysql.Pool) {
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object') return;
 
-    // 1. Ensure all tenants exist in MySQL
-    const tenants = Array.isArray(data.tenants) ? data.tenants : [];
-    for (const t of tenants) {
-      if (!t.vkn) continue;
-      try {
-        await client.query(
-          `INSERT IGNORE INTO tenants (vkn, name, email, modules, status, package, expirationDate, sector, isEsilaCustomer, smsLimit, emailLimit, smsCount, emailCount)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            String(t.vkn),
-            t.name || `Firma ${t.vkn}`,
-            t.email || '',
-            typeof t.modules === 'string' ? t.modules : JSON.stringify(t.modules || ['all']),
-            t.status || 'Aktif',
-            t.package || 'Yıllık',
-            t.expirationDate ? new Date(t.expirationDate) : null,
-            t.sector || 'Genel',
-            t.isEsilaCustomer ? 1 : 0,
-            t.smsLimit || 1000,
-            t.emailLimit || 5000,
-            t.smsCount || 0,
-            t.emailCount || 0,
-          ]
-        );
-      } catch {
-        // ignore individual row errors
-      }
-    }
+    // Priority order: tenants and users first, then all remaining allowed tables in local_db.json
+    const allKeys = Object.keys(data);
+    const orderedTables = [
+      'tenants',
+      'users',
+      'settings',
+      'categories',
+      'brands',
+      'warehouses',
+      'customers',
+      'products',
+      ...allKeys.filter(
+        (k) =>
+          !['tenants', 'users', 'settings', 'categories', 'brands', 'warehouses', 'customers', 'products'].includes(k)
+      ),
+    ];
 
-    // 2. Ensure all users exist in MySQL
-    const users = Array.isArray(data.users) ? data.users : [];
-    for (const u of users) {
-      if (!u.id || !u.vkn) continue;
-      try {
-        await client.query(
-          `INSERT IGNORE INTO users (id, vkn, name, username, email, passwordHash, role, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            String(u.id),
-            String(u.vkn),
-            u.name || u.username || 'Admin',
-            u.username || String(u.vkn),
-            u.email || '',
-            u.passwordHash || '',
-            u.role || 'Admin',
-            u.status || 'Aktif',
-          ]
-        );
-      } catch {
-        // ignore individual row errors
-      }
-    }
+    for (const table of orderedTables) {
+      if (!ALLOWED_TABLES.has(table) || !isValidSqlIdentifier(table)) continue;
+      const rows = Array.isArray(data[table]) ? data[table] : [];
+      if (rows.length === 0) continue;
 
-    // 3. Ensure customers saved in local fallbackDb are synced to MySQL on reconnect
-    const customers = Array.isArray(data.customers) ? data.customers : [];
-    for (const c of customers) {
-      if (!c.id || !c.vkn) continue;
+      let validCols: Set<string>;
       try {
-        await client.query(
-          `INSERT IGNORE INTO customers (id, vkn, customerType, type, name, companyName, email, phone, address, city, district, taxOffice, taxNumber, iban, balance, status, assignedUser, installments)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            String(c.id),
-            String(c.vkn),
-            c.customerType || 'Şahıs',
-            c.type === 'Satıcı' ? 'Satıcı' : 'Alıcı',
-            c.name || '',
-            c.companyName || '',
-            c.email || '',
-            c.phone || '',
-            c.address || '',
-            c.city || '',
-            c.district || '',
-            c.taxOffice || '',
-            c.taxNumber ? String(c.taxNumber) : '',
-            c.iban || '',
-            Number(c.balance) || 0,
-            c.status || 'Aktif',
-            c.assignedUser || null,
-            c.installments ? (typeof c.installments === 'string' ? c.installments : JSON.stringify(c.installments)) : '[]',
-          ]
-        );
+        const [colRows]: any = await client.query(`SHOW COLUMNS FROM \`${table}\``);
+        validCols = new Set((colRows || []).map((c: any) => String(c.Field)));
       } catch {
-        // ignore individual row errors
+        // Table does not exist in MySQL yet; skip safely
+        continue;
+      }
+      if (validCols.size === 0) continue;
+
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        if (table === 'tenants' && !row.vkn) continue;
+        if (table !== 'tenants' && !row.id && table !== 'settings') continue;
+
+        const cols: string[] = [];
+        const vals: any[] = [];
+        for (const [k, rawVal] of Object.entries(row)) {
+          if (!validCols.has(k) || !isValidSqlIdentifier(k)) continue;
+          if (rawVal === undefined) continue;
+          cols.push(`\`${k}\``);
+          if (rawVal !== null && typeof rawVal === 'object') {
+            vals.push(JSON.stringify(rawVal));
+          } else if (typeof rawVal === 'boolean') {
+            vals.push(rawVal ? 1 : 0);
+          } else {
+            vals.push(rawVal);
+          }
+        }
+        if (cols.length === 0) continue;
+
+        const placeholders = cols.map(() => '?').join(', ');
+        try {
+          await client.query(
+            `INSERT IGNORE INTO \`${table}\` (${cols.join(', ')}) VALUES (${placeholders})`,
+            vals
+          );
+        } catch {
+          // ignore individual row errors during failover catch-up
+        }
       }
     }
   } catch (err) {

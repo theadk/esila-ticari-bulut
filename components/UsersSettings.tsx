@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2, CheckCircle, XCircle } from 'lucide-react';
 import { User, UserPermissions, PermissionSet } from '../types';
 import { useAppStore } from '../lib/store';
+import { confirmAction } from '../lib/confirmDialog';
 
 const DEFAULT_PERMISSIONS: UserPermissions = {
   uretim: { view: true, create: false, edit: false, delete: false },
@@ -84,8 +85,8 @@ export const UsersSettings: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm('Bu kullanıcıyı silmek istediğinizden emin misiniz?')) {
+  const handleDelete = async (id: string) => {
+    if (await confirmAction('Bu kullanıcıyı silmek istediğinizden emin misiniz?')) {
       setUsers(users.filter(u => u.id !== id));
     }
   };

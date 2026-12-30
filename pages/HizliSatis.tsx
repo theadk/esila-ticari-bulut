@@ -1,7 +1,33 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
-import { ShoppingCart, Search, Plus, Minus, Trash2, CreditCard, Banknote, CheckCircle, UserPlus, User, Camera, X, PauseCircle, Clock, FileText, Receipt, Loader2, Printer, ShieldCheck, Link2 } from 'lucide-react';
-import { Html5QrcodeScanner } from 'html5-qrcode';
+import {
+  ShoppingCart,
+  Search,
+  Plus,
+  Minus,
+  Trash2,
+  CreditCard,
+  Banknote,
+  CheckCircle,
+  UserPlus,
+  User,
+  Camera,
+  X,
+  PauseCircle,
+  Clock,
+  FileText,
+  Receipt,
+  Loader2,
+  Printer,
+  ShieldCheck,
+  Link2,
+  Barcode,
+  ScanLine,
+  Volume2,
+  VolumeX,
+  PlusCircle,
+  AlertCircle,
+} from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { hasPermission } from '../lib/permissions';
 import {
@@ -22,6 +48,7 @@ import {
   reprintThermalHtml,
 } from '../lib/autoEArsiv';
 import { PaytrPaymentModal } from '../components/PaytrPaymentModal';
+import { PosCameraScannerModal, PosScanResult } from '../components/PosCameraScannerModal';
 
 export const HizliSatis: React.FC = () => {
   const store = useAppStore();
@@ -52,6 +79,108 @@ export const HizliSatis: React.FC = () => {
     documentNo: string;
     isEArsiv: boolean;
   } | null>(null);
+
+  // Barcode scanner (USB HID + Mobile Camera) state
+  const [usbScannerEnabled, setUsbScannerEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('esila_hizlisatis_usb_scanner');
+      if (saved !== null) return saved !== 'false';
+    } catch {}
+    return true;
+  });
+  const [scanSoundEnabled, setScanSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('esila_hizlisatis_scan_sound');
+      if (saved !== null) return saved !== 'false';
+    } catch {}
+    return true;
+  });
+  const [lastScannedProductId, setLastScannedProductId] = useState<string | null>(null);
+  const [lastScanEvent, setLastScanEvent] = useState<
+    (PosScanResult & { source: 'usb' | 'camera' | 'manual'; timestamp: number }) | null
+  >(null);
+  const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
+  const [quickCreateForm, setQuickCreateForm] = useState({
+    name: '',
+    price: '',
+    stock: '10',
+    unit: 'Adet',
+    taxRate: '20',
+  });
+
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const cartItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scanSoundRef = useRef(scanSoundEnabled);
+
+  useEffect(() => {
+    scanSoundRef.current = scanSoundEnabled;
+  }, [scanSoundEnabled]);
+
+  const toggleUsbScanner = () => {
+    const next = !usbScannerEnabled;
+    setUsbScannerEnabled(next);
+    try {
+      localStorage.setItem('esila_hizlisatis_usb_scanner', String(next));
+    } catch {}
+    toast.success(next ? 'USB barkod okuyucu dinleme açıldı.' : 'USB barkod okuyucu dinleme duraklatıldı.');
+  };
+
+  const toggleScanSound = () => {
+    const next = !scanSoundEnabled;
+    setScanSoundEnabled(next);
+    try {
+      localStorage.setItem('esila_hizlisatis_scan_sound', String(next));
+    } catch {}
+  };
+
+  const playScanBeep = useCallback((type: 'success' | 'error') => {
+    if (!scanSoundRef.current) return;
+    try {
+      const AudioContextCtor =
+        window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextCtor) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioContextCtor();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const now = ctx.currentTime;
+      if (type === 'success') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(1320, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.1);
+      } else {
+        // Short double low buzz for error / not found
+        [0, 0.13].forEach((offset) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(300, now + offset);
+          gain.gain.setValueAtTime(0.001, now + offset);
+          gain.gain.exponentialRampToValueAtTime(0.2, now + offset + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.095);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.1);
+        });
+      }
+    } catch {
+      // Ignore audio errors when blocked by browser autoplay policy
+    }
+  }, []);
 
   useEffect(() => {
     if (typeof store.settings?.printer_auto_print_pos === 'boolean') {
@@ -135,87 +264,335 @@ export const HizliSatis: React.FC = () => {
     store.setSuspendedCarts(suspendedCarts.filter((c: any) => c.id !== id));
   };
 
-  const getAvailableStock = (product: Product) => {
-    if (assigned) {
-      const wStock = product.warehouseStocks?.find(w => w.warehouseId === assigned);
+  const getAvailableStock = useCallback((product: Product, assignedWarehouseName?: string) => {
+    const activeAssigned = assignedWarehouseName !== undefined ? assignedWarehouseName : assigned;
+    if (activeAssigned) {
+      const wStock = product.warehouseStocks?.find(w => w.warehouseId === activeAssigned);
       if (wStock) return wStock.stock;
-      if (product.warehouse === assigned) return product.stock;
+      if (product.warehouse === activeAssigned) return product.stock;
       return 0; // If assigned to another warehouse, no stock available here unless explicitly in warehouseStocks
     }
     if (product.warehouseStocks && product.warehouseStocks.length > 0) {
       return product.warehouseStocks.reduce((sum, w) => sum + (Number(w.stock) || 0), 0);
     }
     return product.stock || 0; // Global fallback
-  };
+  }, [assigned]);
+
+  // Keep refs synchronized for rapid USB / continuous camera scans (avoids stale closures)
+  const cartRef = useRef(cart);
+  const warehouseProductsRef = useRef(warehouseProducts);
+  const rawProductsRef = useRef(rawProducts);
+  const assignedRef = useRef(assigned);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+  useEffect(() => {
+    warehouseProductsRef.current = warehouseProducts;
+  }, [warehouseProducts]);
+  useEffect(() => {
+    rawProductsRef.current = rawProducts;
+  }, [rawProducts]);
+  useEffect(() => {
+    assignedRef.current = assigned;
+  }, [assigned]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  const isSupplier = customers.find(c => String(c.id) === String(selectedCustomerId))?.type === 'Satıcı';
+  const isSupplierRef = useRef(isSupplier);
+  useEffect(() => {
+    isSupplierRef.current = isSupplier;
+  }, [isSupplier]);
+
+  const getProductPrice = useCallback((p: Product) => (isSupplierRef.current && p.supplierPrice) ? p.supplierPrice : p.price, []);
+
+  const highlightCartProduct = useCallback((productId: string) => {
+    setLastScannedProductId(productId);
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setLastScannedProductId(null);
+    }, 2000);
+    window.requestAnimationFrame(() => {
+      cartItemRefs.current[productId]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, []);
+
+  const addProductToCartWithQty = useCallback(
+    (product: Product, addQty = 1, options?: { focusSearch?: boolean; silentToast?: boolean }) => {
+      if (!isProductActive(product)) {
+        const msg = `"${product.name}" pasif durumda. ${PASSIVE_PRODUCT_MESSAGE}`;
+        if (!options?.silentToast) toast.error(msg);
+        return { ok: false, message: msg, newQty: 0 };
+      }
+
+      const availableStock = getAvailableStock(product, assignedRef.current);
+      if (availableStock <= 0) {
+        const msg = `${product.name} stokta yok!`;
+        if (!options?.silentToast) toast.error(msg);
+        return { ok: false, message: msg, newQty: 0 };
+      }
+
+      const currentCart = cartRef.current;
+      const existingInCart = currentCart.find(item => item.product.id === product.id);
+      const currentQty = existingInCart ? existingInCart.quantity : 0;
+
+      if (currentQty + addQty > availableStock) {
+        const msg = `Stok yetersiz! Mevcut stok: ${availableStock} ${product.unit || 'Adet'}`;
+        if (!options?.silentToast) toast.error(msg);
+        return { ok: false, message: msg, newQty: currentQty };
+      }
+
+      const nextQty = currentQty + addQty;
+      const nextCart = existingInCart
+        ? currentCart.map(item =>
+            item.product.id === product.id ? { ...item, quantity: item.quantity + addQty } : item
+          )
+        : [...currentCart, { product, quantity: addQty, discount: 0 }];
+
+      // Synchronously update ref before React commit so rapid consecutive scans see exact stock/qty
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      highlightCartProduct(product.id);
+
+      if (options?.focusSearch !== false) {
+        setSearchTerm('');
+        if (searchInputRef.current) searchInputRef.current.focus();
+      }
+
+      return { ok: true, message: `${product.name} sepete eklendi`, newQty: nextQty };
+    },
+    [getAvailableStock, highlightCartProduct]
+  );
 
   const handleAddToCart = (product: Product) => {
-    if (!isProductActive(product)) {
-      toast.error(`"${product.name}" pasif durumda. ${PASSIVE_PRODUCT_MESSAGE}`);
-      return;
-    }
-    const availableStock = getAvailableStock(product);
-    
-    if (availableStock <= 0) {
-      toast.error(`${product.name} stokta yok!`);
-      return;
-    }
+    addProductToCartWithQty(product, 1, { focusSearch: true });
+  };
 
-    const existingInCart = cart.find(item => item.product.id === product.id);
-    if (existingInCart && existingInCart.quantity >= availableStock) {
-      toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
-      return;
-    }
-
-    setCart(prev => {
-      const existing = prev.find(item => item.product.id === product.id);
-      if (existing) {
-        if (existing.quantity >= availableStock) {
-          return prev;
-        }
-        return prev.map(item => item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item);
+  const processScannedBarcode = useCallback(
+    (rawInput: string, source: 'usb' | 'camera' | 'manual'): PosScanResult => {
+      const sanitized = String(rawInput || '')
+        .replace(/[\r\n\t]/g, '')
+        .trim();
+      if (!sanitized) {
+        return { success: false, code: '', message: 'Geçersiz barkod' };
       }
-      return [...prev, { product, quantity: 1, discount: 0 }];
+
+      // Support optional POS quantity multiplier prefix: e.g. "3*8690504..." or "3x8690504..."
+      let requestedQty = 1;
+      let cleanCode = sanitized;
+      const multMatch = sanitized.match(/^(\d+(?:[.,]\d+)?)[*xX](.+)$/);
+      if (multMatch) {
+        const parsedQty = parseFloat(multMatch[1].replace(',', '.'));
+        const restCode = multMatch[2].trim();
+        if (!isNaN(parsedQty) && parsedQty > 0 && restCode.length >= 2) {
+          requestedQty = parsedQty;
+          cleanCode = restCode;
+        }
+      }
+
+      const normalized = cleanCode.toLowerCase();
+      const matchProduct = (list: Product[]) =>
+        list.find((p) => {
+          const b = String(p.barcode || '').trim().toLowerCase();
+          const c = String(p.code || '').trim().toLowerCase();
+          if (b && b === normalized) return true;
+          if (c && c === normalized) return true;
+          if (Array.isArray(p.serials) && p.serials.some((s) => String(s).trim().toLowerCase() === normalized)) {
+            return true;
+          }
+          return false;
+        });
+
+      const foundInWarehouse = matchProduct(warehouseProductsRef.current);
+
+      if (!foundInWarehouse) {
+        const foundGlobally = matchProduct(rawProductsRef.current);
+        playScanBeep('error');
+
+        if (foundGlobally && assignedRef.current) {
+          const msg = `"${foundGlobally.name}" atanmış deponuzda (${assignedRef.current}) bulunmuyor.`;
+          toast.error(msg);
+          const result: PosScanResult = {
+            success: false,
+            code: cleanCode,
+            productId: foundGlobally.id,
+            productName: foundGlobally.name,
+            message: msg,
+          };
+          setLastScanEvent({ ...result, source, timestamp: Date.now() });
+          return result;
+        }
+
+        const msg = `Barkod bulunamadı: ${cleanCode}`;
+        toast.error(msg, { id: 'pos-scan-not-found' });
+        const result: PosScanResult = {
+          success: false,
+          code: cleanCode,
+          message: msg,
+          notFound: true,
+        };
+        setLastScanEvent({ ...result, source, timestamp: Date.now() });
+        return result;
+      }
+
+      const addRes = addProductToCartWithQty(foundInWarehouse, requestedQty, {
+        focusSearch: source !== 'camera',
+        silentToast: true,
+      });
+
+      if (!addRes.ok) {
+        playScanBeep('error');
+        toast.error(addRes.message, { id: 'pos-scan-err' });
+        const result: PosScanResult = {
+          success: false,
+          code: cleanCode,
+          productId: foundInWarehouse.id,
+          productName: foundInWarehouse.name,
+          price: getProductPrice(foundInWarehouse),
+          unit: foundInWarehouse.unit || 'Adet',
+          qtyInCart: addRes.newQty,
+          message: addRes.message,
+        };
+        setLastScanEvent({ ...result, source, timestamp: Date.now() });
+        return result;
+      }
+
+      playScanBeep('success');
+      const unitLabel = foundInWarehouse.unit || 'Adet';
+      const sourceLabel = source === 'usb' ? 'USB' : source === 'camera' ? 'Kamera' : 'Barkod';
+      toast.success(
+        `${foundInWarehouse.name} (+${requestedQty}) • Sepet: ${addRes.newQty} ${unitLabel}`,
+        { id: `pos-scan-ok-${foundInWarehouse.id}`, duration: 1800 }
+      );
+
+      const result: PosScanResult = {
+        success: true,
+        code: cleanCode,
+        productId: foundInWarehouse.id,
+        productName: foundInWarehouse.name,
+        price: getProductPrice(foundInWarehouse),
+        unit: unitLabel,
+        qtyInCart: addRes.newQty,
+        addedQty: requestedQty,
+        message: `${sourceLabel} ile eklendi (${addRes.newQty} ${unitLabel})`,
+      };
+      setLastScanEvent({ ...result, source, timestamp: Date.now() });
+      return result;
+    },
+    [addProductToCartWithQty, getProductPrice, playScanBeep]
+  );
+
+  const openQuickCreateModal = useCallback((barcode: string) => {
+    setQuickCreateBarcode(barcode);
+    setQuickCreateForm({
+      name: '',
+      price: '',
+      stock: '10',
+      unit: 'Adet',
+      taxRate: '20',
     });
-    setSearchTerm('');
-    if (searchInputRef.current) searchInputRef.current.focus();
+  }, []);
+
+  const handleSaveQuickProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickCreateBarcode) return;
+    const trimmedName = quickCreateForm.name.trim();
+    const parsedPrice = parseFloat(quickCreateForm.price.replace(',', '.'));
+    const parsedStock = parseFloat(quickCreateForm.stock.replace(',', '.'));
+    const parsedTax = parseFloat(quickCreateForm.taxRate);
+
+    if (!trimmedName) {
+      toast.error('Lütfen ürün adını girin.');
+      return;
+    }
+    if (isNaN(parsedPrice) || parsedPrice < 0) {
+      toast.error('Lütfen geçerli bir satış fiyatı girin.');
+      return;
+    }
+    const safeStock = isNaN(parsedStock) || parsedStock <= 0 ? 1 : parsedStock;
+    const safeTax = isNaN(parsedTax) ? 20 : parsedTax;
+
+    const newProduct: Product = {
+      id: `URN-${Date.now()}`,
+      code: quickCreateBarcode,
+      barcode: quickCreateBarcode,
+      name: trimmedName,
+      price: parsedPrice,
+      stock: safeStock,
+      unit: quickCreateForm.unit || 'Adet',
+      category: 'Genel',
+      taxRate: safeTax,
+      status: 'Aktif',
+      showInQuickSale: true,
+      ...(assigned
+        ? {
+            warehouse: assigned,
+            warehouseStocks: [{ warehouseId: assigned, stock: safeStock }],
+          }
+        : {}),
+    };
+
+    const updatedProducts = [...rawProducts, newProduct];
+    store.setProducts(updatedProducts);
+    rawProductsRef.current = updatedProducts;
+    warehouseProductsRef.current = [...warehouseProductsRef.current, newProduct];
+
+    setQuickCreateBarcode(null);
+    addProductToCartWithQty(newProduct, 1, { focusSearch: true, silentToast: true });
+    playScanBeep('success');
+    toast.success(`"${newProduct.name}" oluşturuldu ve sepete eklendi.`);
   };
 
   const updateQuantity = (productId: string, delta: number) => {
-    const targetItem = cart.find(item => item.product.id === productId);
+    const targetItem = cartRef.current.find(item => item.product.id === productId);
     if (!targetItem) return;
     const availableStock = getAvailableStock(targetItem.product);
     const nextQ = targetItem.quantity + delta;
+    if (nextQ <= 0) {
+      const nextCart = cartRef.current.filter(item => item.product.id !== productId);
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      return;
+    }
     if (nextQ > availableStock) {
       toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
       return;
     }
 
-    setCart(prev => prev.map(item => {
-      if (item.product.id === productId) {
-        const newQ = item.quantity + delta;
-        if (newQ > availableStock) {
-          return item;
-        }
-        return newQ > 0 ? { ...item, quantity: newQ } : item;
-      }
-      return item;
-    }));
+    const nextCart = cartRef.current.map(item =>
+      item.product.id === productId ? { ...item, quantity: nextQ } : item
+    );
+    cartRef.current = nextCart;
+    setCart(nextCart);
   };
 
   const removeFromCart = (productId: string) => {
-    setCart(prev => prev.filter(item => item.product.id !== productId));
+    const nextCart = cartRef.current.filter(item => item.product.id !== productId);
+    cartRef.current = nextCart;
+    setCart(nextCart);
   };
 
   const updateDiscount = (productId: string, discount: number) => {
     setCart(prev => prev.map(item => item.product.id === productId ? { ...item, discount: Math.min(100, Math.max(0, discount)) } : item));
   };
 
-  const isSupplier = customers.find(c => String(c.id) === String(selectedCustomerId))?.type === 'Satıcı';
-  const getProductPrice = (p: Product) => (isSupplier && p.supplierPrice) ? p.supplierPrice : p.price;
-
   const calculateTotal = () => {
     return cart.reduce((total, item) => total + (getProductPrice(item.product) * item.quantity * (1 - item.discount / 100)), 0);
   };
+
+  const totalCartUnits = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
 
@@ -512,8 +889,8 @@ export const HizliSatis: React.FC = () => {
             discountPercent: c.discount,
           })),
           total: totalAmount,
-          currency: newOrder.currency || 'TRY',
-          exchangeRate: newOrder.exchangeRate,
+          currency: (newOrder as any).currency || 'TRY',
+          exchangeRate: (newOrder as any).exchangeRate,
           paymentMethod,
           pricesIncludeTax: true,
           settings: store.settings,
@@ -646,73 +1023,175 @@ export const HizliSatis: React.FC = () => {
   // Handle Barcode Scanner / Search
   const filterProducts = () => {
     if (!searchTerm) return [];
-    const term = searchTerm.toLowerCase();
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return [];
     return products.filter(p => 
       (p.name || '').toLowerCase().includes(term) || 
       (p.barcode || '').toLowerCase().includes(term) || 
-      (p.code || '').toLowerCase().includes(term)
+      (p.code || '').toLowerCase().includes(term) ||
+      (Array.isArray(p.serials) && p.serials.some(s => String(s).toLowerCase().includes(term)))
     );
   };
 
   const filteredProducts = filterProducts();
 
-  // If exact barcode match, auto-add
+  // If exact barcode match typed/scanned into search box (without needing Enter on scanners without suffix), auto-add
   useEffect(() => {
-    if (!searchTerm) return;
-    if (filteredProducts.length === 1 && filteredProducts[0].barcode === searchTerm) {
-      handleAddToCart(filteredProducts[0]);
+    const trimmed = searchTerm.trim();
+    if (!trimmed || trimmed.length < 4) return;
+    // Skip auto-add while user is typing a multiplier prefix like "3*"
+    if (/^\d+(?:[.,]\d+)?[*xX]$/.test(trimmed)) return;
+
+    const normalized = trimmed.toLowerCase();
+    const exactBarcodeProduct = products.find(
+      (p) => p.barcode && String(p.barcode).trim().toLowerCase() === normalized
+    );
+    if (exactBarcodeProduct) {
+      processScannedBarcode(trimmed, 'usb');
       return;
     }
+
     const passiveExact = warehouseProducts.find(
-      (p) => !isProductActive(p) && (String(p.barcode) === searchTerm || String(p.code) === searchTerm)
+      (p) =>
+        !isProductActive(p) &&
+        ((p.barcode && String(p.barcode).trim().toLowerCase() === normalized) ||
+          (p.code && String(p.code).trim().toLowerCase() === normalized))
     );
     if (passiveExact) {
+      playScanBeep('error');
       toast.error(`"${passiveExact.name}" pasif durumda olduğu için sepete eklenemez.`);
       setSearchTerm('');
     }
-  }, [searchTerm]);
+  }, [searchTerm, products, warehouseProducts, processScannedBarcode, playScanBeep]);
 
-  // Handle Barcode Scanner from Camera
+  // Global USB / Bluetooth HID Barcode Scanner listener (works even when search box is NOT focused)
   useEffect(() => {
-    if (isScanning) {
-      const scanner = new Html5QrcodeScanner(
-        "barcode-reader",
-        { fps: 10, qrbox: { width: 250, height: 250 }, rememberLastUsedCamera: true },
-        false
-      );
-
-      scanner.render(
-        (decodedText) => {
-          scanner.clear();
-          setIsScanning(false);
-          const foundProduct = warehouseProducts.find(p => String(p.barcode) === decodedText || String(p.code) === decodedText);
-          if (foundProduct) {
-             if (!isProductActive(foundProduct)) {
-                toast.error(`"${foundProduct.name}" pasif durumda olduğu için satışa eklenemez.`);
-                return;
-             }
-             handleAddToCart(foundProduct);
-             // Play success sound
-             try {
-                const audio = new Audio('/success.mp3');
-                audio.play().catch(e => console.log('Audio error:', e));
-             } catch (e) {}
-          } else {
-             toast.error('Ürün bulunamadı: ' + decodedText);
-          }
-        },
-        (error) => {
-          // ignore error which happens continuously
-        }
-      );
-
-      return () => {
-        scanner.clear().catch(error => {
-          console.error("Failed to clear html5QrcodeScanner. ", error);
-        });
-      };
+    if (!usbScannerEnabled || isScanning || showTaksitModal || showPaytrModal || showSuspendedModal || quickCreateBarcode !== null) {
+      return;
     }
-  }, [isScanning, products]);
+
+    let buffer = '';
+    let firstKeyTime = 0;
+    let lastKeyTime = 0;
+    let resetTimer: number | null = null;
+
+    const resetBuffer = () => {
+      buffer = '';
+      firstKeyTime = 0;
+      lastKeyTime = 0;
+      if (resetTimer) {
+        window.clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+    };
+
+    const handleGlobalScannerKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
+      const isSearchBox = target === searchInputRef.current;
+      // Search box has its own Enter handler + onChange exact-match logic
+      if (isSearchBox) return;
+
+      const tagName = target?.tagName?.toUpperCase() || '';
+      const isEditableField =
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+
+      const now = Date.now();
+
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        if (buffer.length >= 3) {
+          const avgInterval = buffer.length > 1 ? (lastKeyTime - firstKeyTime) / (buffer.length - 1) : 0;
+          const isScannerInEditable = isEditableField && buffer.length >= 6 && avgInterval <= 45 && now - lastKeyTime <= 120;
+          const isScannerGlobal = !isEditableField && avgInterval <= 95 && now - lastKeyTime <= 180;
+
+          if (isScannerInEditable || isScannerGlobal) {
+            e.preventDefault();
+            e.stopPropagation();
+            const scannedCode = buffer;
+            resetBuffer();
+            processScannedBarcode(scannedCode, 'usb');
+            return;
+          }
+        }
+        resetBuffer();
+        return;
+      }
+
+      // Only collect printable single characters
+      if (e.key.length !== 1) return;
+
+      // Ignore slow human typing inside unrelated inputs (e.g. discount or quantity inputs)
+      if (isEditableField) {
+        if (buffer.length > 0 && now - lastKeyTime > 75) {
+          resetBuffer();
+        }
+        if (buffer.length === 0) {
+          firstKeyTime = now;
+        }
+        buffer += e.key;
+        lastKeyTime = now;
+        if (resetTimer) window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(resetBuffer, 200);
+        return;
+      }
+
+      // When NO editable input is focused, capture rapid USB scanner characters (and block browser default like Space scroll)
+      if (buffer.length > 0 && now - lastKeyTime > 120) {
+        resetBuffer();
+      }
+      if (buffer.length === 0) {
+        firstKeyTime = now;
+      }
+      buffer += e.key;
+      lastKeyTime = now;
+
+      if (resetTimer) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(resetBuffer, 250);
+    };
+
+    window.addEventListener('keydown', handleGlobalScannerKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalScannerKeyDown, true);
+      resetBuffer();
+    };
+  }, [
+    usbScannerEnabled,
+    isScanning,
+    showTaksitModal,
+    showPaytrModal,
+    showSuspendedModal,
+    quickCreateBarcode,
+    processScannedBarcode,
+  ]);
+
+  const handleSearchInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const trimmed = searchTerm.trim();
+    if (!trimmed) return;
+    e.preventDefault();
+
+    // First try exact barcode/code/serial or multiplier prefix (e.g. 3*8690...)
+    const res = processScannedBarcode(trimmed, 'manual');
+    if (res.success) {
+      setSearchTerm('');
+      return;
+    }
+
+    // If not an exact barcode/code, fall back to adding the unique filtered product by name
+    if (res.notFound && filteredProducts.length === 1) {
+      handleAddToCart(filteredProducts[0]);
+      playScanBeep('success');
+      return;
+    }
+
+    // Clear search field after a barcode-like failed scan so next USB scan doesn't append to old text
+    if (/^[0-9A-Za-z\-_*xX]{5,}$/.test(trimmed)) {
+      setSearchTerm('');
+    }
+  };
 
   if (!canView) {
     return (
@@ -729,33 +1208,53 @@ export const HizliSatis: React.FC = () => {
       
       {/* Sol Panel: Ürün Seçimi ve Müşteri */}
       <div className="flex-none lg:flex-[3] flex flex-col gap-4 min-h-[50vh] lg:min-h-0">
-        <div className="bg-white p-3 lg:p-4 rounded-xl shadow-sm border border-gray-200">
-          <div className="flex flex-col sm:flex-row gap-3 lg:gap-4">
-            <div className="flex-1 relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
-              <input
-                ref={searchInputRef}
-                type="text"
-                placeholder="Barkod okutun veya ürün adı/kodu arayın... (F2 ile odaklan)"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-12 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-lg"
-                autoFocus
-              />
-              <button 
+        <div className="bg-white p-3 lg:p-4 rounded-xl shadow-sm border border-gray-200 space-y-2.5">
+          <div className="flex flex-col sm:flex-row gap-2.5 lg:gap-3">
+            <div className="flex-1 flex gap-2">
+              <div className="flex-1 relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Barkod okutun (örn. 3*8690...) veya ürün arayın... (F2)"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onKeyDown={handleSearchInputKeyDown}
+                  className="w-full pl-10 pr-9 py-2.5 lg:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-base lg:text-lg outline-none"
+                  autoFocus
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      searchInputRef.current?.focus();
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1 rounded"
+                    title="Temizle"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
                 onClick={() => setIsScanning(true)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-emerald-600 hover:bg-emerald-50 p-1.5 rounded-md transition-colors"
-                title="Kamerayla Barkod Okut"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 lg:px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-sm shadow-sm transition-colors shrink-0"
+                title="Mobil Kamera ile Barkod Okut"
               >
-                 <Camera size={20} />
+                <Camera size={19} />
+                <span className="hidden md:inline">Kamera Okut</span>
               </button>
             </div>
-            <div className="w-full sm:w-1/3 relative flex items-center gap-2">
-              <User className="text-gray-400 shrink-0" size={20} />
+
+            <div className="w-full sm:w-56 lg:w-64 relative flex items-center gap-2">
+              <User className="text-gray-400 shrink-0" size={18} />
               <select
                 value={selectedCustomerId}
                 onChange={(e) => setSelectedCustomerId(e.target.value)}
-                className="flex-1 py-3 border border-gray-300 rounded-lg px-2 w-full"
+                className="flex-1 py-2.5 lg:py-3 border border-gray-300 rounded-lg px-2 w-full text-sm lg:text-base bg-white"
               >
                 <option value="">Perakende (Cari Seçilmedi)</option>
                 {activeCustomers.map(c => (
@@ -763,6 +1262,79 @@ export const HizliSatis: React.FC = () => {
                 ))}
               </select>
             </div>
+          </div>
+
+          {/* USB & Camera Scanner Control / Live Feedback Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleUsbScanner}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-colors ${
+                  usbScannerEnabled
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-gray-50 border-gray-200 text-gray-500 hover:bg-gray-100'
+                }`}
+                title="USB / Bluetooth barkod okuyucuyu ekranın herhangi bir yerinden otomatik yakala"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    usbScannerEnabled ? 'bg-emerald-500 animate-pulse' : 'bg-gray-400'
+                  }`}
+                />
+                <ScanLine size={13} />
+                <span>{usbScannerEnabled ? 'USB Barkod Okuyucu: Hazır' : 'USB Okuyucu: Kapalı'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleScanSound}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border font-medium transition-colors ${
+                  scanSoundEnabled
+                    ? 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                    : 'bg-gray-100 border-gray-200 text-gray-400 hover:bg-gray-200'
+                }`}
+                title="Barkod okutma bip sesi"
+              >
+                {scanSoundEnabled ? <Volume2 size={13} className="text-emerald-600" /> : <VolumeX size={13} />}
+                <span>{scanSoundEnabled ? 'Bip Sesi' : 'Sessiz'}</span>
+              </button>
+
+              <span className="hidden xl:inline text-[11px] text-gray-400">
+                İpucu: Çoklu ekleme için <span className="font-mono text-gray-600">5*barkod</span> okutun
+              </span>
+            </div>
+
+            {lastScanEvent && (
+              <div
+                className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md border max-w-full ${
+                  lastScanEvent.success
+                    ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {lastScanEvent.success ? (
+                  <Barcode size={13} className="text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertCircle size={13} className="text-red-500 shrink-0" />
+                )}
+                <span className="truncate font-medium">
+                  {lastScanEvent.success
+                    ? `${lastScanEvent.productName} (+${lastScanEvent.addedQty || 1}) · Sepette ${lastScanEvent.qtyInCart}`
+                    : lastScanEvent.message}
+                </span>
+                {lastScanEvent.notFound && canCreate && (
+                  <button
+                    type="button"
+                    onClick={() => openQuickCreateModal(lastScanEvent.code)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white font-semibold shrink-0 transition-colors"
+                  >
+                    <PlusCircle size={12} />
+                    <span>Hızlı Ürün Ekle</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -791,6 +1363,11 @@ export const HizliSatis: React.FC = () => {
           <div className="flex items-center gap-2">
             <ShoppingCart className="text-emerald-600" />
             <h2 className="text-lg font-bold text-emerald-800">Satış Sepeti</h2>
+            {cart.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-xs font-bold">
+                {totalCartUnits}
+              </span>
+            )}
           </div>
           
           <div className="flex items-center gap-2">
@@ -820,16 +1397,38 @@ export const HizliSatis: React.FC = () => {
         
         <div className="flex-1 overflow-y-auto p-2">
           {cart.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-gray-400">
-               <ShoppingCart size={48} className="mb-4 opacity-20" />
-               <p>Sepet boş</p>
+            <div className="h-full flex flex-col items-center justify-center text-gray-400 px-4 text-center">
+               <ShoppingCart size={48} className="mb-3 opacity-20" />
+               <p className="font-medium text-gray-500">Sepet boş</p>
+               <p className="text-xs text-gray-400 mt-1">
+                 USB barkod okuyucu ile anında okutabilir veya kamera butonuna basabilirsiniz.
+               </p>
             </div>
           ) : (
             <div className="space-y-2">
-              {cart.map((item, idx) => (
-                <div key={item.product.id} className="flex flex-col p-3 border border-gray-100 bg-gray-50 rounded-lg">
+              {cart.map((item, idx) => {
+                const isRecentlyScanned = lastScannedProductId === item.product.id;
+                return (
+                <div
+                  key={item.product.id}
+                  ref={(el) => {
+                    cartItemRefs.current[item.product.id] = el;
+                  }}
+                  className={`flex flex-col p-3 border rounded-lg transition-all duration-300 ${
+                    isRecentlyScanned
+                      ? 'border-emerald-400 bg-emerald-50/90 ring-2 ring-emerald-200 shadow-sm'
+                      : 'border-gray-100 bg-gray-50'
+                  }`}
+                >
                   <div className="flex justify-between items-start mb-2">
-                    <span className="font-medium text-gray-800 flex-1">{item.product.name}</span>
+                    <div className="flex-1 min-w-0">
+                      <span className="font-medium text-gray-800 block truncate">{item.product.name}</span>
+                      {(item.product.barcode || item.product.code) && (
+                        <span className="text-[11px] font-mono text-gray-400">
+                          {item.product.barcode || item.product.code}
+                        </span>
+                      )}
+                    </div>
                     <button onClick={() => removeFromCart(item.product.id)} className="text-red-400 hover:text-red-600 ml-2">
                       <Trash2 size={18} />
                     </button>
@@ -880,7 +1479,8 @@ export const HizliSatis: React.FC = () => {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1076,29 +1676,141 @@ export const HizliSatis: React.FC = () => {
         </div>
       )}
 
-      {/* Scanner Modal */}
-      {isScanning && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col">
+      {/* Upgraded Mobile Camera Barcode Scanner Modal */}
+      <PosCameraScannerModal
+        isOpen={isScanning}
+        onClose={() => setIsScanning(false)}
+        onScan={(decodedText) => processScannedBarcode(decodedText, 'camera')}
+        onUpdateCartQty={(productId, delta) => updateQuantity(productId, delta)}
+        onQuickCreateBarcode={canCreate ? openQuickCreateModal : undefined}
+        cartItemCount={totalCartUnits}
+        cartTotal={calculateTotal()}
+        getCartQty={(productId) => cart.find((c) => c.product.id === productId)?.quantity || 0}
+        soundEnabled={scanSoundEnabled}
+        onToggleSound={toggleScanSound}
+      />
+
+      {/* Quick Create Product from Unknown Barcode Modal */}
+      {quickCreateBarcode !== null && (
+        <div
+          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+          onClick={() => setQuickCreateBarcode(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-4 border-b flex justify-between items-center bg-gray-50">
-               <h3 className="font-bold text-gray-800 text-lg flex items-center gap-2">
-                 <Camera className="text-emerald-600" size={24} />
-                 Kamera ile Barkod Okut
-               </h3>
-               <button 
-                 onClick={() => setIsScanning(false)} 
-                 className="text-gray-500 hover:text-red-500 hover:bg-red-50 p-1 rounded-lg transition-colors"
-               >
-                  <X size={24} />
-               </button>
+              <h3 className="font-bold text-gray-800 text-base flex items-center gap-2">
+                <PlusCircle className="text-emerald-600" size={20} />
+                Barkoddan Hızlı Ürün Ekle
+              </h3>
+              <button
+                type="button"
+                onClick={() => setQuickCreateBarcode(null)}
+                className="text-gray-500 hover:text-red-500 p-1 rounded-lg transition-colors"
+              >
+                <X size={20} />
+              </button>
             </div>
-            <div className="p-0 bg-black relative">
-               <div id="barcode-reader" className="w-full border-none"></div>
-            </div>
-            <div className="p-4 text-center text-sm text-gray-600 bg-gray-50 font-medium">
-               Kameranızı ürün barkoduna doğru tutun.<br/>
-               Ürün bulunduğunda otomatik olarak sepete eklenecektir.
-            </div>
+
+            <form onSubmit={handleSaveQuickProduct} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">Okutulan Barkod</label>
+                <input
+                  type="text"
+                  value={quickCreateBarcode}
+                  readOnly
+                  className="w-full px-3 py-2 bg-gray-100 border border-gray-200 rounded-lg font-mono text-sm text-gray-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">Ürün Adı *</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  placeholder="Örn: Su 0.5L"
+                  value={quickCreateForm.name}
+                  onChange={(e) => setQuickCreateForm((f) => ({ ...f, name: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Satış Fiyatı (₺) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    placeholder="0.00"
+                    value={quickCreateForm.price}
+                    onChange={(e) => setQuickCreateForm((f) => ({ ...f, price: e.target.value }))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Başlangıç Stoğu</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="1"
+                    value={quickCreateForm.stock}
+                    onChange={(e) => setQuickCreateForm((f) => ({ ...f, stock: e.target.value }))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Birim</label>
+                  <select
+                    value={quickCreateForm.unit}
+                    onChange={(e) => setQuickCreateForm((f) => ({ ...f, unit: e.target.value }))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none text-sm bg-white"
+                  >
+                    <option value="Adet">Adet</option>
+                    <option value="Paket">Paket</option>
+                    <option value="Koli">Koli</option>
+                    <option value="Kg">Kg</option>
+                    <option value="Litre">Litre</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">KDV Oranı (%)</label>
+                  <select
+                    value={quickCreateForm.taxRate}
+                    onChange={(e) => setQuickCreateForm((f) => ({ ...f, taxRate: e.target.value }))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none text-sm bg-white"
+                  >
+                    <option value="0">%0</option>
+                    <option value="1">%1</option>
+                    <option value="10">%10</option>
+                    <option value="20">%20</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickCreateBarcode(null)}
+                  className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium text-sm transition-colors"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-sm transition-colors"
+                >
+                  Kaydet ve Sepete Ekle
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -7,6 +7,7 @@ import {
 import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
 import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
 import { useAppStore } from '../lib/store';
+import { confirmAction } from '../lib/confirmDialog';
 import {
   isProductActive,
   isCustomerActive,
@@ -436,8 +437,8 @@ export const Siparisler: React.FC = () => {
     setBulkDespatchPrefills(targets.map((o) => buildOrderDespatchPrefill(o)));
   };
 
-  const handleCancelOrder = (order: Order) => {
-    if (!window.confirm('Bu siparişi iptal etmek istediğinize emin misiniz? Cari işlem iade edilecektir.')) return;
+  const handleCancelOrder = async (order: Order) => {
+    if (!(await confirmAction('Bu siparişi iptal etmek istediğinize emin misiniz? Cari işlem iade edilecektir.'))) return;
     
     // Reverse balance
     const customer = store.customers?.find((c: any) => c.id === order.customerId);

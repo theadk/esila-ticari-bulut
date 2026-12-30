@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Save, Mail, MessageSquare, MessageCircle, Printer, Settings as SettingsIcon, Upload, X, Hash, Users, Clock, FileText, Database, Download, BookOpen, Activity, Receipt, ShieldCheck, AlertTriangle, CheckCircle2, Zap, CreditCard, RefreshCw } from 'lucide-react';
 import { Settings } from '../types';
-import { useAppStore, saveSettingsNow } from '../lib/store';
+import { useAppStore, saveSettingsNow, applyTenantFallbackToSettings } from '../lib/store';
 import { copyToClipboard } from '../lib/utils';
 import { UsersSettings } from '../components/UsersSettings';
 import { UserManual } from '../components/UserManual';
@@ -12,6 +12,7 @@ import { PaytrSettingsPanel } from '../components/PaytrSettingsPanel';
 import { sanitizeClientRichHtml } from '../lib/securityGuard';
 import { sendSMS, checkSmsBalance } from '../src/utils/smsRequest';
 import toast from 'react-hot-toast';
+import { confirmAction } from '../lib/confirmDialog';
 
 export const Ayarlar: React.FC = () => {
   const store = useAppStore();
@@ -21,18 +22,31 @@ export const Ayarlar: React.FC = () => {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const isDirtyRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [tenantInfo, setTenantInfo] = useState<any>(store.tenantInfo || null);
 
   // Sync local form state when store.settings finishes async hydration from server
   useEffect(() => {
     if (!store.settings) return;
+    const currentTenantId =
+      typeof window !== 'undefined' ? localStorage.getItem('esila_tenant_id') || '' : '';
+    const hydratedSettings: Settings = {
+      ...store.settings,
+      ...applyTenantFallbackToSettings(store.settings, tenantInfo || store.tenantInfo, currentTenantId),
+    };
     setSettings((prev) => {
       if (!isDirtyRef.current) {
-        return { ...store.settings };
+        return hydratedSettings;
       }
-      // If user has edited some fields, still backfill empty credential/alias fields from hydrated store
+      // If user has edited some fields, still backfill empty company & credential/alias fields from hydrated store
       const next = { ...prev };
       let changed = false;
       const backfillKeys: Array<keyof Settings> = [
+        'companyName',
+        'taxNumber',
+        'taxOffice',
+        'email',
+        'phone',
+        'address',
         'efatura_username',
         'efatura_password',
         'efatura_apikey',
@@ -45,15 +59,14 @@ export const Ayarlar: React.FC = () => {
         'prefix_emustahsil',
       ];
       for (const k of backfillKeys) {
-        if (!String(prev[k] || '').trim() && String(store.settings[k] || '').trim()) {
-          (next as any)[k] = store.settings[k];
+        if (!String(prev[k] || '').trim() && String(hydratedSettings[k] || '').trim()) {
+          (next as any)[k] = hydratedSettings[k];
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-  }, [store.isCoreLoaded, store.settings]);
-  const [tenantInfo, setTenantInfo] = useState<any>(null);
+  }, [store.isCoreLoaded, store.settings, store.tenantInfo, tenantInfo]);
   const [serverBackups, setServerBackups] = useState<string[]>([]);
   const [isRestoring, setIsRestoring] = useState(false);
   const [isTestingKolay, setIsTestingKolay] = useState(false);
@@ -577,11 +590,25 @@ export const Ayarlar: React.FC = () => {
   };
 
   useEffect(() => {
+    const currentTenantId = localStorage.getItem('esila_tenant_id') || '';
     fetch('/api/tenant-info', {
       headers: {
-        'x-tenant-id': localStorage.getItem('esila_tenant_id') || ''
+        'x-tenant-id': currentTenantId
       }
-    }).then(res => res.json()).then(data => setTenantInfo(data)).catch();
+    }).then(res => res.json()).then(data => {
+      setTenantInfo(data);
+      if (data && typeof data === 'object') {
+        setSettings((prev) => {
+          const enriched = {
+            ...prev,
+            ...applyTenantFallbackToSettings(prev, data, currentTenantId),
+          } as Settings;
+          const companyKeys: Array<keyof Settings> = ['companyName', 'taxNumber', 'taxOffice', 'email', 'phone', 'address'];
+          const changed = companyKeys.some((k) => String(prev[k] || '') !== String(enriched[k] || ''));
+          return changed ? enriched : prev;
+        });
+      }
+    }).catch(() => {});
 
     fetchServerBackups();
   }, []);
@@ -620,7 +647,11 @@ export const Ayarlar: React.FC = () => {
   };
 
   const handleRestoreServerBackup = async (filename: string) => {
-    if (!window.confirm(`DİKKAT: "${filename}" dosyasını geri yüklüyorsunuz. Bu işlem mevcut tüm firma verilerinizi silecek ve seçtiğiniz yedeği yükleyecektir. Emin misiniz?`)) {
+    if (!(await confirmAction(`DİKKAT: "${filename}" dosyasını geri yüklüyorsunuz. Bu işlem mevcut tüm firma verilerinizi silecek ve seçtiğiniz yedeği yükleyecektir. Emin misiniz?`, {
+      title: 'Yedeği Geri Yükle',
+      confirmLabel: 'Geri Yükle',
+      variant: 'danger'
+    }))) {
       return;
     }
 
@@ -670,11 +701,16 @@ export const Ayarlar: React.FC = () => {
     }
   };
 
-  const handleImportBackup = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    if (!window.confirm('DİKKAT: Bu işlem mevcut tüm verilerinizi silecek ve seçtiğiniz yedeği yükleyecektir. Emin misiniz?')) {
+    if (!(await confirmAction('DİKKAT: Bu işlem mevcut tüm verilerinizi silecek ve seçtiğiniz yedeği yükleyecektir. Emin misiniz?', {
+      title: 'Yedeği Yükle',
+      confirmLabel: 'Evet, Yükle',
+      variant: 'danger'
+    }))) {
+      event.target.value = '';
       return;
     }
 
@@ -855,7 +891,7 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
           const serverUrl = await uploadImageToServer(base64String);
           handleChange('companyLogo', serverUrl);
         } catch(e) {
-          alert('Logo yüklenemedi.');
+          toast.error('Logo yüklenemedi.');
         }
       };
       reader.readAsDataURL(file);

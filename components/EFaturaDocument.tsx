@@ -221,69 +221,19 @@ export function numberToTurkishWords(amount: number, currency: string = 'TRY'): 
 }
 
 // ============================================================
-// VECTOR GİB SEAL (ZERO EXTERNAL URL DEPENDENCY)
+// OFFICIAL GİB LOGO (LOCAL ASSET — ZERO EXTERNAL DEPENDENCY)
 // ============================================================
+const GIB_LOGO_SRC = '/assets/aistudio/gib-logo_050ad036.png';
+
 const GibEmblemSvg: React.FC<{ size?: number }> = ({ size = 76 }) => (
-  <svg
+  <img
+    src={GIB_LOGO_SRC}
+    alt="T.C. Hazine ve Maliye Bakanlığı Gelir İdaresi Başkanlığı"
     width={size}
     height={size}
-    viewBox="0 0 120 120"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    aria-label="T.C. Hazine ve Maliye Bakanlığı Gelir İdaresi Başkanlığı"
-    className="shrink-0"
-  >
-    <circle cx="60" cy="60" r="56" stroke="#b91c1c" strokeWidth="3.2" fill="#ffffff" />
-    <circle cx="60" cy="60" r="50" stroke="#b91c1c" strokeWidth="1.2" strokeDasharray="2 1.5" />
-    <circle cx="60" cy="60" r="34" stroke="#b91c1c" strokeWidth="1.4" fill="#fef2f2" />
-    <defs>
-      <path id="gibTopArc" d="M 17,60 A 43,43 0 1,1 103,60" />
-      <path id="gibBottomArc" d="M 103,62 A 43,43 0 1,1 17,62" />
-    </defs>
-    <text fill="#991b1b" fontSize="6.7" fontWeight="700" letterSpacing="0.5">
-      <textPath href="#gibTopArc" startOffset="50%" textAnchor="middle">
-        T.C. HAZİNE VE MALİYE BAKANLIĞI
-      </textPath>
-    </text>
-    <text fill="#991b1b" fontSize="6.5" fontWeight="700" letterSpacing="0.4">
-      <textPath href="#gibBottomArc" startOffset="50%" textAnchor="middle">
-        GELİR İDARESİ BAŞKANLIĞI
-      </textPath>
-    </text>
-    {/* Crescent & Star subtle emblem */}
-    <path
-      d="M54 36.5a6.5 6.5 0 1 0 0 13 5.2 5.2 0 1 1 0-13Z"
-      fill="#b91c1c"
-    />
-    <polygon
-      points="63,40 64.1,42.3 66.6,42.6 64.8,44.3 65.2,46.8 63,45.6 60.8,46.8 61.2,44.3 59.4,42.6 61.9,42.3"
-      fill="#b91c1c"
-    />
-    <text
-      x="60"
-      y="70"
-      textAnchor="middle"
-      fill="#991b1b"
-      fontSize="20"
-      fontWeight="800"
-      fontFamily="Georgia, serif"
-      letterSpacing="1"
-    >
-      GİB
-    </text>
-    <line x1="40" y1="76" x2="80" y2="76" stroke="#b91c1c" strokeWidth="1.2" />
-    <text
-      x="60"
-      y="84"
-      textAnchor="middle"
-      fill="#991b1b"
-      fontSize="6.2"
-      fontWeight="700"
-      letterSpacing="1.2"
-    >
-      e-BELGE
-    </text>
-  </svg>
+    style={{ width: `${size}px`, height: `${size}px` }}
+    className="object-contain shrink-0 block"
+  />
 );
 
 const CURRENCY_LABELS: Record<string, string> = {

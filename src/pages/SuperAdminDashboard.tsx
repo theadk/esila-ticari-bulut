@@ -231,6 +231,7 @@ export const SuperAdminDashboard: React.FC<{
   onLogout: () => void;
   onImpersonateTenant?: (payload: {
     user: any;
+    sessionToken?: string;
     tenant: { vkn: string; name: string; package?: string };
   }) => void;
 }> = ({
@@ -238,6 +239,13 @@ export const SuperAdminDashboard: React.FC<{
   onLogout,
   onImpersonateTenant,
 }) => {
+  const adminFetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers || {});
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    return fetch(input, { ...init, headers, credentials: 'include' });
+  };
   const [impersonatingVkn, setImpersonatingVkn] = useState<string | null>(null);
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [packages, setPackages] = useState<LicensePackage[]>([]);
@@ -301,9 +309,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const fetchTenants = async () => {
     try {
-      const res = await fetch('/api/tenants', {
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-      });
+      const res = await adminFetch('/api/tenants');
       if (res.ok) setTenants(await res.json());
     } catch {}
   };
@@ -311,9 +317,7 @@ export const SuperAdminDashboard: React.FC<{
   const fetchVerificationLogs = async () => {
     if (!authToken) return;
     try {
-      const res = await fetch('/api/verification-logs', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
+      const res = await adminFetch('/api/verification-logs');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) setVerificationLogs(data);
@@ -323,9 +327,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const fetchPackages = async () => {
     try {
-      const res = await fetch('/api/packages?includeInactive=true', {
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-      });
+      const res = await adminFetch('/api/packages?includeInactive=true');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) setPackages(data);
@@ -335,7 +337,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const fetchPaymentNotifications = async () => {
     try {
-      const res = await fetch('/api/payment/notifications');
+      const res = await adminFetch('/api/payment/notifications');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.payments)) setPaymentNotifications(data.payments);
@@ -345,42 +347,42 @@ export const SuperAdminDashboard: React.FC<{
 
   const fetchEmailLogs = async () => {
     try {
-      const res = await fetch('/api/admin/email-logs');
+      const res = await adminFetch('/api/admin/email-logs');
       if (res.ok) setEmailLogs(await res.json());
     } catch {}
   };
 
   const fetchActivationLogs = async () => {
     try {
-      const res = await fetch('/api/activation-logs');
+      const res = await adminFetch('/api/activation-logs');
       if (res.ok) setActivationLogs(await res.json());
     } catch {}
   };
 
   const fetchSessionLogs = async () => {
     try {
-      const res = await fetch('/api/session-logs');
+      const res = await adminFetch('/api/session-logs');
       if (res.ok) setSessionLogs(await res.json());
     } catch {}
   };
 
   const fetchPendingTimeout = async () => {
     try {
-      const res = await fetch('/api/tenants/pending-timeout');
+      const res = await adminFetch('/api/tenants/pending-timeout');
       if (res.ok) setPendingTimeoutTenants(await res.json());
     } catch {}
   };
 
   const fetchInactiveTenants = async () => {
     try {
-      const res = await fetch('/api/tenants/inactive');
+      const res = await adminFetch('/api/tenants/inactive');
       if (res.ok) setInactiveTenants(await res.json());
     } catch {}
   };
 
   const fetchSystemStats = async () => {
     try {
-      const res = await fetch('/api/system-stats');
+      const res = await adminFetch('/api/system-stats');
       if (res.ok) setSystemStats(await res.json());
     } catch {}
   };
@@ -498,7 +500,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const handleUpdatePaymentStatus = async (id: string, newStatus: 'Onaylandı' | 'Reddedildi') => {
     try {
-      const res = await fetch(`/api/payment/notifications/${id}/status`, {
+      const res = await adminFetch(`/api/payment/notifications/${id}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: newStatus }),
@@ -520,7 +522,7 @@ export const SuperAdminDashboard: React.FC<{
     e.preventDefault();
     try {
       if (isEditing) {
-        const res = await fetch(`/api/tenants/${formData.vkn}`, {
+        const res = await adminFetch(`/api/tenants/${formData.vkn}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...formData, modules: formData.modules }),
@@ -530,7 +532,7 @@ export const SuperAdminDashboard: React.FC<{
         fetchTenants();
         toast.success('Firma bilgileri güncellendi.');
       } else {
-        const res = await fetch('/api/tenants', {
+        const res = await adminFetch('/api/tenants', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...formData, modules: formData.modules }),
@@ -582,7 +584,7 @@ export const SuperAdminDashboard: React.FC<{
     const nextExp = baseDate.toISOString().split('T')[0];
 
     try {
-      const res = await fetch(`/api/tenants/${tenant.vkn}`, {
+      const res = await adminFetch(`/api/tenants/${tenant.vkn}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -607,7 +609,7 @@ export const SuperAdminDashboard: React.FC<{
       tone: 'danger',
       onConfirm: async () => {
         try {
-          await fetch(`/api/tenants/${tenant.vkn}`, { method: 'DELETE' });
+          await adminFetch(`/api/tenants/${tenant.vkn}`, { method: 'DELETE' });
           fetchTenants();
           toast.success('Firma silindi.');
         } catch {
@@ -625,7 +627,7 @@ export const SuperAdminDashboard: React.FC<{
       tone: 'danger',
       onConfirm: async () => {
         try {
-          await fetch(`/api/tenants/${tenant.vkn}/reject`, { method: 'PUT' });
+          await adminFetch(`/api/tenants/${tenant.vkn}/reject`, { method: 'PUT' });
           fetchTenants();
           fetchActivationLogs();
           toast.success('Başvuru reddedildi ve e-posta iletildi.');
@@ -644,7 +646,7 @@ export const SuperAdminDashboard: React.FC<{
       tone: 'primary',
       onConfirm: async () => {
         try {
-          const res = await fetch(`/api/tenants/${tenant.vkn}/reset-password`, { method: 'POST' });
+          const res = await adminFetch(`/api/tenants/${tenant.vkn}/reset-password`, { method: 'POST' });
           if (res.ok) {
             const data = await res.json();
             fetchTenants();
@@ -669,11 +671,8 @@ export const SuperAdminDashboard: React.FC<{
     if (!onImpersonateTenant) return;
     setImpersonatingVkn(tenant.vkn);
     try {
-      const res = await fetch(`/api/tenants/${encodeURIComponent(tenant.vkn)}/impersonate`, {
+      const res = await adminFetch(`/api/tenants/${encodeURIComponent(tenant.vkn)}/impersonate`, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success || !data.user) {
@@ -683,6 +682,7 @@ export const SuperAdminDashboard: React.FC<{
       toast.success(`${tenant.name} hesabına giriş yapıldı.`);
       onImpersonateTenant({
         user: data.user,
+        sessionToken: data.sessionToken,
         tenant: {
           vkn: data.tenant?.vkn || tenant.vkn,
           name: data.tenant?.name || tenant.name,
@@ -698,7 +698,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const handleActivate = async (vkn: string) => {
     try {
-      await fetch(`/api/tenants/${vkn}/activate`, { method: 'PUT' });
+      await adminFetch(`/api/tenants/${vkn}/activate`, { method: 'PUT' });
       fetchTenants();
       fetchActivationLogs();
       fetchPendingTimeout();
@@ -710,7 +710,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const handleToggleStatus = async (vkn: string) => {
     try {
-      await fetch(`/api/tenants/${vkn}/toggle-status`, { method: 'PUT' });
+      await adminFetch(`/api/tenants/${vkn}/toggle-status`, { method: 'PUT' });
       fetchTenants();
       toast.success('Firma durumu güncellendi.');
     } catch {
@@ -727,7 +727,7 @@ export const SuperAdminDashboard: React.FC<{
       tone: 'amber',
       onConfirm: async () => {
         try {
-          const res = await fetch('/api/restore-nightly-backup', { method: 'POST' });
+          const res = await adminFetch('/api/restore-nightly-backup', { method: 'POST' });
           const data = await res.json();
           if (res.ok && data.success) {
             toast.success('Sistem yedeği başarıyla geri yüklendi.');
@@ -744,7 +744,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const handleClearLogs = async () => {
     try {
-      const res = await fetch('/api/admin/clear-logs', { method: 'POST' });
+      const res = await adminFetch('/api/admin/clear-logs', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         toast.success(data.message || 'Loglar temizlendi.');
@@ -759,7 +759,7 @@ export const SuperAdminDashboard: React.FC<{
 
   const handleClearCache = async () => {
     try {
-      const res = await fetch('/api/admin/clear-cache', { method: 'POST' });
+      const res = await adminFetch('/api/admin/clear-cache', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         toast.success(data.message || 'Önbellek boşaltıldı.');

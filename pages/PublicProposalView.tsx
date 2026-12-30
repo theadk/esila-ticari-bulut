@@ -24,6 +24,11 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
   const [paytrError, setPaytrError] = useState('');
   const [paytrPaid, setPaytrPaid] = useState(false);
 
+  const [publicCompanyInfo, setPublicCompanyInfo] = useState<{
+    companyName?: string;
+    bankAccounts?: Array<{ id: string; bankName?: string; name?: string; iban?: string }>;
+  } | null>(null);
+
   // Fallback to local store if not an API driven component
   const store = useAppStore();
 
@@ -31,16 +36,19 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
     const fetchProposal = async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/proposals`, {
-          headers: { 'x-tenant-id': tenantId }
-        });
+        const res = await fetch(
+          `/api/proposals/${encodeURIComponent(id)}/public?tenantId=${encodeURIComponent(tenantId)}`
+        );
         if (!res.ok) throw new Error('Network response was not ok');
         const data = await res.json();
-        const found = data.find((p: any) => p.id === id);
+        const found = data?.proposal || null;
         if (found) {
           if (typeof found.items === 'string') found.items = JSON.parse(found.items);
           setProposal(found);
           setPayerName(found.customerName || '');
+          if (data?.company) {
+            setPublicCompanyInfo(data.company);
+          }
         } else {
           setError('Teklif bulunamadı.');
         }
@@ -115,13 +123,12 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
     const updated = { ...proposal, status: ProposalStatus.ACCEPTED, updatedAt: new Date().toISOString() };
     
     try {
-      const res = await fetch(`/api/proposals/${proposal.id}`, {
-        method: 'PUT',
+      const res = await fetch(`/api/proposals/${encodeURIComponent(proposal.id)}/public-response`, {
+        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-tenant-id': tenantId
         },
-        body: JSON.stringify(updated)
+        body: JSON.stringify({ tenantId, status: ProposalStatus.ACCEPTED })
       });
       
       if (res.ok) {
@@ -142,13 +149,12 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
     const updated = { ...proposal, status: ProposalStatus.REJECTED, updatedAt: new Date().toISOString() };
     
     try {
-      const res = await fetch(`/api/proposals/${proposal.id}`, {
-        method: 'PUT',
+      const res = await fetch(`/api/proposals/${encodeURIComponent(proposal.id)}/public-response`, {
+        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-tenant-id': tenantId
         },
-        body: JSON.stringify(updated)
+        body: JSON.stringify({ tenantId, status: ProposalStatus.REJECTED })
       });
       
       if (res.ok) {
@@ -218,15 +224,17 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
               <tbody>
                 {(proposal.items || []).map((item, index) => {
                   const netPrice = item.price * (1 - item.discountRate / 100);
+                  const curCode = (proposal.currency || 'TRY').toUpperCase();
+                  const curLabel = curCode === 'TRY' ? 'TL' : curCode;
                   return (
                     <tr key={index} className="border-b border-gray-50">
                       <td className="p-3 text-gray-800 font-medium">
                         {item.productName}
                         {item.discountRate > 0 && <span className="text-xs text-gray-400 block">(-%{item.discountRate} İndirim)</span>}
                       </td>
-                      <td className="p-3 text-center text-gray-600">{item.quantity} {item.unit || 'Adet'}</td>
-                      <td className="p-3 text-right font-medium text-gray-800">
-                        {Number((netPrice * item.quantity) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL
+                      <td className="p-3 text-center text-gray-600 tabular-nums">{item.quantity} {item.unit || 'Adet'}</td>
+                      <td className="p-3 text-right font-medium text-gray-800 tabular-nums">
+                        {Number((netPrice * item.quantity) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {curLabel}
                       </td>
                     </tr>
                   );
@@ -235,20 +243,49 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
             </table>
           </div>
 
-          <div className="bg-gray-50 rounded-xl p-4 space-y-2">
-             <div className="flex justify-between text-sm text-gray-600">
-                <span>Ara Toplam:</span>
-                <span>{Number((proposal.subTotal - proposal.discountTotal) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL</span>
-             </div>
-             <div className="flex justify-between text-sm text-gray-600">
-                <span>KDV:</span>
-                <span>{Number(proposal.taxTotal || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL</span>
-             </div>
-             <div className="flex justify-between text-lg font-bold text-gray-800 pt-2 border-t border-gray-200 mt-2">
-                <span>Genel Toplam:</span>
-                <span className="text-emerald-600">{(proposal.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL</span>
-             </div>
-          </div>
+          {(() => {
+            const curCode = (proposal.currency || 'TRY').toUpperCase();
+            const curLabel = curCode === 'TRY' ? 'TL' : curCode;
+            const rate = curCode === 'TRY' ? 1 : Number(proposal.exchangeRate || 1);
+            return (
+              <div className="bg-gray-50 rounded-xl p-4 space-y-2 tabular-nums">
+                <div className="flex justify-between text-sm text-gray-600">
+                  <span>Ara Toplam:</span>
+                  <span>{Number((proposal.subTotal - proposal.discountTotal) || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {curLabel}</span>
+                </div>
+                <div className="flex justify-between text-sm text-gray-600">
+                  <span>KDV:</span>
+                  <span>{Number(proposal.taxTotal || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {curLabel}</span>
+                </div>
+                <div className="flex justify-between text-lg font-bold text-gray-800 pt-2 border-t border-gray-200 mt-2">
+                  <span>Genel Toplam:</span>
+                  <span className="text-emerald-600">{(proposal.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {curLabel}</span>
+                </div>
+                {curCode !== 'TRY' && rate > 0 && (
+                  <div className="flex justify-between text-xs text-gray-500 pt-1">
+                    <span>TL Karşılığı (Kur: {rate.toFixed(4)}):</span>
+                    <span className="font-medium text-gray-700">
+                      {((Number(proposal.total) || 0) * rate).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {(proposal.paymentTerms || proposal.deliveryTerms || proposal.notes) && (
+            <div className="mt-5 pt-4 border-t border-gray-100 space-y-1.5 text-xs text-gray-600">
+              {proposal.paymentTerms && (
+                <p><strong className="text-gray-800">Ödeme Koşulu:</strong> {proposal.paymentTerms}</p>
+              )}
+              {proposal.deliveryTerms && (
+                <p><strong className="text-gray-800">Teslimat Koşulu:</strong> {proposal.deliveryTerms}</p>
+              )}
+              {proposal.notes && (
+                <p className="whitespace-pre-line pt-1"><strong className="text-gray-800">Notlar:</strong> {proposal.notes}</p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Side: Actions & Payment */}
@@ -325,17 +362,22 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
                       <div className="mt-4 bg-white p-4 rounded-xl border border-gray-200 text-sm animate-fade-in">
                          <p className="font-bold text-gray-800 mb-2">Banka Hesap Bilgilerimiz</p>
                          <div className="space-y-2 text-gray-600">
-                            <p><strong>Alıcı:</strong> {store.settings?.companyName || 'Esila Ticari'}</p>
-                            {store.bankAccounts && store.bankAccounts.length > 0 ? (
-                              store.bankAccounts.slice(0, 2).map((b: any) => (
-                                <div key={b.id} className="pt-1 border-t border-gray-100">
-                                  <p><strong>Banka:</strong> {b.bankName || b.name}</p>
-                                  {b.iban && <p className="font-mono text-xs">{b.iban}</p>}
-                                </div>
-                              ))
-                            ) : (
-                              <p className="text-xs text-gray-500">Güncel IBAN bilgisi için lütfen işletme ile iletişime geçin.</p>
-                            )}
+                            <p><strong>Alıcı:</strong> {publicCompanyInfo?.companyName || store.settings?.companyName || 'Esila Ticari'}</p>
+                            {(() => {
+                              const banks = (publicCompanyInfo?.bankAccounts && publicCompanyInfo.bankAccounts.length > 0)
+                                ? publicCompanyInfo.bankAccounts
+                                : (store.bankAccounts || []);
+                              return banks.length > 0 ? (
+                                banks.slice(0, 2).map((b: any) => (
+                                  <div key={b.id} className="pt-1 border-t border-gray-100">
+                                    <p><strong>Banka:</strong> {b.bankName || b.name}</p>
+                                    {b.iban && <p className="font-mono text-xs">{b.iban}</p>}
+                                  </div>
+                                ))
+                              ) : (
+                                <p className="text-xs text-gray-500">Güncel IBAN bilgisi için lütfen işletme ile iletişime geçin.</p>
+                              );
+                            })()}
                             <p className="mt-2 text-xs text-gray-500 italic">Lütfen açıklama kısmına <strong>{proposal.id}</strong> numaralı teklif kodunu yazmayı unutmayın.</p>
                          </div>
                       </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {  
 ThermalEArsiv } from "./ThermalEArsiv";
 import { QRCodeSVG } from "qrcode.react";
@@ -34,6 +34,9 @@ import {
   RotateCcw,
   Plus,
   BarChart3,
+  ShoppingCart,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { XMLParser } from "fast-xml-parser";
 import { useAppStore } from "../lib/store";
@@ -41,10 +44,12 @@ import { api, apiFetch, invalidateApiCache } from "../lib/api";
 import { InvoiceTemplateEditor } from "../components/InvoiceTemplateEditor";
 import { EFaturaDocument, resolveInvoiceTemplate } from "../components/EFaturaDocument";
 import { ManualEFaturaModal, ManualEFaturaInitialSeed } from "../components/ManualEFaturaModal";
+import { BulkOrderToInvoiceModal } from "../components/BulkOrderToInvoiceModal";
 import { EFaturaTaxReportView } from "../components/EFaturaTaxReportView";
 import { getTevkifatByCode, getInvoiceTypeDef } from "../lib/gibTaxCodes";
 import { Pagination } from "../components/Pagination";
 import { hasPermission } from '../lib/permissions';
+import { OrderStatus } from '../types';
 import { isCustomerActive, findPassiveProducts, PASSIVE_CUSTOMER_MESSAGE } from '../lib/statusUtils';
 import * as XLSX from "xlsx";
 import toast from "react-hot-toast";
@@ -548,6 +553,20 @@ export const EFatura: React.FC = () => {
 
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [manualModalSeed, setManualModalSeed] = useState<ManualEFaturaInitialSeed | null>(null);
+  const [isBulkOrderModalOpen, setIsBulkOrderModalOpen] = useState(false);
+
+  const uninvoicedOrdersCount = useMemo(() => {
+    const invoicedOrderIds = new Set<string>();
+    for (const inv of invoices) {
+      if (!inv || inv.type === "Gelen Fatura") continue;
+      const st = String(inv.status || "").toLowerCase();
+      if (st.includes("iptal") || st.includes("cancel")) continue;
+      if (inv.orderId) invoicedOrderIds.add(String(inv.orderId));
+    }
+    return (store.orders || []).filter(
+      (o) => o && o.status !== OrderStatus.CANCELLED && !invoicedOrderIds.has(String(o.id)),
+    ).length;
+  }, [store.orders, invoices]);
 
   const [cancelModalInvoice, setCancelModalInvoice] = useState<any>(null);
   const [cancelReason, setCancelReason] = useState("Müşteri talebi ile iptal");
@@ -2118,27 +2137,61 @@ export const EFatura: React.FC = () => {
     error: outboxInvoices.filter((i) => i.status === "Hatalı").length,
   };
 
-  const filtered = invoices.filter((inv) => {
-    if (activeTab === "Taslak") return inv.status === "Taslak" && inv.type !== "Gelen Fatura";
-    if (activeTab === "Giden") {
-      if (inv.status === "Taslak" || inv.type === "Gelen Fatura") return false;
-      if (outboxStatusFilter === "Bekleyen") return inv.status === "Gönderildi" || inv.status === "Bekliyor";
-      if (outboxStatusFilter === "Onaylandı") return inv.status === "Onaylandı";
-      if (outboxStatusFilter === "Reddedildi") return inv.status === "Reddedildi";
-      if (outboxStatusFilter === "Hatalı") return inv.status === "Hatalı";
+  const [dateSortOrder, setDateSortOrder] = useState<"desc" | "asc">("desc");
+
+  const getInvoiceSortTimestamp = (inv: any): number => {
+    const raw = inv?.date || inv?.issueDate || inv?.createdAt || inv?.updatedAt;
+    if (!raw) return 0;
+    if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+    const str = String(raw).trim();
+    if (!str) return 0;
+    // Handle Turkish DD.MM.YYYY or DD/MM/YYYY format
+    const trMatch = str.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (trMatch) {
+      const day = Number(trMatch[1]);
+      const month = Number(trMatch[2]) - 1;
+      const year = Number(trMatch[3]);
+      const hour = Number(trMatch[4] || 0);
+      const min = Number(trMatch[5] || 0);
+      const sec = Number(trMatch[6] || 0);
+      const ts = new Date(year, month, day, hour, min, sec).getTime();
+      if (Number.isFinite(ts)) return ts;
+    }
+    const parsed = Date.parse(str);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const filtered = invoices
+    .filter((inv) => {
+      if (activeTab === "Taslak") return inv.status === "Taslak" && inv.type !== "Gelen Fatura";
+      if (activeTab === "Giden") {
+        if (inv.status === "Taslak" || inv.type === "Gelen Fatura") return false;
+        if (outboxStatusFilter === "Bekleyen") return inv.status === "Gönderildi" || inv.status === "Bekliyor";
+        if (outboxStatusFilter === "Onaylandı") return inv.status === "Onaylandı";
+        if (outboxStatusFilter === "Reddedildi") return inv.status === "Reddedildi";
+        if (outboxStatusFilter === "Hatalı") return inv.status === "Hatalı";
+        return true;
+      }
+      if (activeTab === "Gelen") {
+        if (inv.type !== "Gelen Fatura") return false;
+        if (incomingFilter === 'İşlendi') return !!inv.isProcessed;
+        if (incomingFilter === 'İşlenmedi') return !inv.isProcessed;
+        return true;
+      }
       return true;
-    }
-    if (activeTab === "Gelen") {
-       if (inv.type !== "Gelen Fatura") return false;
-       if (incomingFilter === 'İşlendi') return !!inv.isProcessed;
-       if (incomingFilter === 'İşlenmedi') return !inv.isProcessed;
-       return true;
-    }
-    return true;
-  });
+    })
+    .sort((a, b) => {
+      const dir = dateSortOrder === "desc" ? -1 : 1;
+      const diff = getInvoiceSortTimestamp(a) - getInvoiceSortTimestamp(b);
+      if (diff !== 0) return diff * dir;
+      const metaA = Date.parse(String((a as any).updatedAt || (a as any).createdAt || "")) || 0;
+      const metaB = Date.parse(String((b as any).updatedAt || (b as any).createdAt || "")) || 0;
+      if (metaA !== metaB) return (metaA - metaB) * dir;
+      return String(a.id || "").localeCompare(String(b.id || ""), "tr", { numeric: true }) * dir;
+    });
 
   const handleXmlUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
+    const files: File[] = Array.from(e.target.files || []);
     if (!files.length) return;
 
     const parsedInvoices: any[] = [];
@@ -2415,7 +2468,7 @@ export const EFatura: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [activeTab]);
+  }, [activeTab, dateSortOrder]);
 
   const handleSendToPortal = async (invId: string) => {
     const invToP: any = invoices.find((i) => i.id === invId);
@@ -2674,7 +2727,7 @@ export const EFatura: React.FC = () => {
       invoicesToExport = invoicesToExport.filter(inv => selectedIds.includes(inv.id));
     }
     if (invoicesToExport.length === 0) {
-      alert("Dışa aktarılacak taslak fatura bulunamadı.");
+      toast.error("Dışa aktarılacak taslak fatura bulunamadı.");
       return;
     }
 
@@ -2737,7 +2790,7 @@ export const EFatura: React.FC = () => {
 
 const handleBulkPrint = () => {
     if (selectedIds.length === 0) return;
-    alert(`${selectedIds.length} adet faturanın PDF çıktıları hazırlanıyor...`);
+    toast.success(`${selectedIds.length} adet faturanın PDF çıktıları hazırlanıyor...`);
     // Simulated PDF print delay
     setTimeout(() => {
       window.print();
@@ -2987,28 +3040,54 @@ const handleBulkPrint = () => {
             (itemName && p.name && String(p.name).trim().toLowerCase() === itemName.toLowerCase())
           );
 
+          const entryRecord = {
+            id: `ENT-INV-${String(inv.id)}-${itemIdx}`,
+            invoiceId: String(inv.id),
+            documentType: 'Gelen Fatura' as const,
+            date: invDate,
+            processedAt: new Date().toISOString(),
+            quantity: qty,
+            unit: item.unit || 'Adet',
+            unitPrice: Number(unitPrice.toFixed(2)),
+            supplierName: inv.supplierName || inv.customerName || '',
+            warehouseName: resolvedWarehouseName,
+          };
+
           if (existingProductIndex >= 0) {
             const p = workingProducts[existingProductIndex];
-            const whStocks: { warehouseId: string; stock: number }[] = Array.isArray(p.warehouseStocks)
-              ? p.warehouseStocks.map((ws: any) => ({
-                  warehouseId: String(ws.warehouseId || ''),
-                  stock: Number(ws.stock) || 0,
-                })).filter((ws: any) => ws.warehouseId)
+            const whStocks: any[] = Array.isArray(p.warehouseStocks)
+              ? p.warehouseStocks
+                  .map((ws: any) => ({
+                    ...ws,
+                    warehouseId: String(ws.warehouseId || ''),
+                    stock: Number(ws.stock) || 0,
+                    stockEntries: Array.isArray(ws.stockEntries) ? [...ws.stockEntries] : [],
+                  }))
+                  .filter((ws: any) => ws.warehouseId)
               : [];
 
             // Preserve existing legacy stock on original warehouse before appending new warehouse
             if (whStocks.length === 0 && Number(p.stock || 0) > 0 && p.warehouse && p.warehouse !== resolvedWarehouseName) {
-              whStocks.push({ warehouseId: p.warehouse, stock: Number(p.stock) });
+              whStocks.push({ warehouseId: p.warehouse, stock: Number(p.stock), stockEntries: [] });
             }
 
             const whIndex = whStocks.findIndex((ws) => ws.warehouseId === resolvedWarehouseName);
             if (whIndex >= 0) {
+              const prevEntries = Array.isArray(whStocks[whIndex].stockEntries) ? [...whStocks[whIndex].stockEntries] : [];
+              const alreadyLogged = prevEntries.some(
+                (e: any) => String(e.id) === entryRecord.id || (String(e.invoiceId) === entryRecord.invoiceId && String(e.date) === entryRecord.date && Number(e.quantity) === entryRecord.quantity)
+              );
               whStocks[whIndex] = {
                 ...whStocks[whIndex],
                 stock: Number(whStocks[whIndex].stock || 0) + qty,
+                stockEntries: alreadyLogged ? prevEntries : [entryRecord, ...prevEntries],
               };
             } else {
-              whStocks.push({ warehouseId: resolvedWarehouseName, stock: qty });
+              whStocks.push({
+                warehouseId: resolvedWarehouseName,
+                stock: qty,
+                stockEntries: [entryRecord],
+              });
             }
 
             const newTotalStock = whStocks.reduce((sum, ws) => sum + (Number(ws.stock) || 0), 0);
@@ -3043,7 +3122,13 @@ const handleBulkPrint = () => {
               brand: '',
               description: `Gelen e-Fatura (${inv.id}) - ${inv.customerName || ''}`,
               warehouse: resolvedWarehouseName,
-              warehouseStocks: [{ warehouseId: resolvedWarehouseName, stock: qty }],
+              warehouseStocks: [
+                {
+                  warehouseId: resolvedWarehouseName,
+                  stock: qty,
+                  stockEntries: [entryRecord],
+                },
+              ],
               taxRate: itemTaxRate,
               showInQuickSale: false,
             };
@@ -3173,7 +3258,7 @@ const handleBulkPrint = () => {
       pdf.save(`Fatura_${previewInvoice.id}.pdf`);
     } catch (e) {
       console.error(e);
-      alert('PDF oluşturulurken bir hata oluştu');
+      toast.error('PDF oluşturulurken bir hata oluştu');
     }
   };
 
@@ -3278,8 +3363,8 @@ const handleBulkPrint = () => {
   }
 
   return (
-    <div className="h-full flex flex-col space-y-4">
-      <div className="flex justify-between items-start lg:items-center lg:flex-row flex-col gap-3">
+    <div className="shrink-0 lg:shrink min-h-full lg:h-full flex flex-col space-y-4 min-w-0 w-full pb-6 lg:pb-0">
+      <div className="flex justify-between items-start lg:items-center lg:flex-row flex-col gap-3 shrink-0 min-w-0">
         <div>
           <div className="flex items-center flex-wrap gap-2">
             <h2 className="text-2xl font-bold text-gray-800">
@@ -3317,17 +3402,33 @@ const handleBulkPrint = () => {
               {isSyncingInbox || isSyncingOutbox ? "Portaldan Çekiliyor..." : "Portaldan Gelen & Giden Çek"}
             </button>
             {canCreate && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditInvoice(null);
-                  setManualModalSeed(null);
-                  setIsManualModalOpen(true);
-                }}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Plus size={14} /> Manuel Fatura Oluştur
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsBulkOrderModalOpen(true)}
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                  title="Seçilen siparişleri toplu olarak e-Fatura veya e-Arşiv faturaya dönüştür"
+                >
+                  <ShoppingCart size={14} />
+                  <span>Siparişten Toplu Fatura</span>
+                  {uninvoicedOrdersCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold bg-white/20 text-white rounded-full">
+                      {uninvoicedOrdersCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditInvoice(null);
+                    setManualModalSeed(null);
+                    setIsManualModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Plus size={14} /> Manuel Fatura Oluştur
+                </button>
+              </>
             )}
           </div>
           <p className="text-gray-500 text-sm">
@@ -3417,7 +3518,7 @@ const handleBulkPrint = () => {
       </div>
 
       {activeTab !== "Şablon" && activeTab !== "Kuyruk" && activeTab !== "Rapor" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-2.5 rounded-xl border border-gray-200 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-2.5 rounded-xl border border-gray-200 shadow-sm shrink-0 min-w-0 w-full">
           {activeTab === "Taslak" && (
             <div className="w-full flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-gray-500 flex items-center gap-1.5">
@@ -3434,6 +3535,19 @@ const handleBulkPrint = () => {
                   />
                   <span>Otomatik Kuyruğa Al</span>
                 </label>
+                {canCreate && (
+                  <button
+                    type="button"
+                    onClick={() => setIsBulkOrderModalOpen(true)}
+                    className="px-3.5 py-2 bg-blue-600 text-white hover:bg-blue-700 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <ShoppingCart size={14} />
+                    <span>
+                      Siparişten Toplu Fatura
+                      {uninvoicedOrdersCount > 0 ? ` (${uninvoicedOrdersCount})` : ""}
+                    </span>
+                  </button>
+                )}
                 <button
                   onClick={() => handleEnqueueAllDrafts(false)}
                   disabled={isEnqueuing || draftCount === 0}
@@ -3499,6 +3613,15 @@ const handleBulkPrint = () => {
                     onChange={(e) => setSyncEndDate(e.target.value)}
                     className="px-2.5 py-1.5 bg-white border border-gray-300 rounded-md text-xs text-gray-700"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setDateSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+                    className="px-2.5 py-1.5 bg-white border border-gray-300 hover:bg-gray-50 rounded-md text-xs font-medium text-gray-700 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                    title="Tarihe göre sıralama yönünü değiştir"
+                  >
+                    {dateSortOrder === "desc" ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
+                    <span>{dateSortOrder === "desc" ? "Yeniden Eskiye" : "Eskiden Yeniye"}</span>
+                  </button>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-gray-50 border border-gray-200 rounded-md text-xs text-gray-700 cursor-pointer select-none">
@@ -3764,6 +3887,15 @@ const handleBulkPrint = () => {
                   <option value="İşlenmedi">İşlenmeyenler</option>
                   <option value="İşlendi">İşlenenler</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => setDateSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+                  className="px-2.5 py-1.5 bg-white border border-gray-300 hover:bg-gray-50 rounded-md text-xs font-medium text-gray-700 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  title="Tarihe göre sıralama yönünü değiştir"
+                >
+                  {dateSortOrder === "desc" ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
+                  <span>{dateSortOrder === "desc" ? "Yeniden Eskiye" : "Eskiden Yeniye"}</span>
+                </button>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
@@ -3793,9 +3925,9 @@ const handleBulkPrint = () => {
           companyName={store.settings?.companyName}
         />
       ) : activeTab === "Kuyruk" ? (
-        <div className="space-y-3 flex-1 flex flex-col">
+        <div className="space-y-3 flex-1 lg:min-h-0 flex flex-col min-w-0">
           {/* Kuyruk Kontrol Paneli */}
-          <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3">
+          <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
@@ -3888,9 +4020,9 @@ const handleBulkPrint = () => {
           </div>
 
           {/* Kuyruk Tablosu */}
-          <div className="bg-white rounded-xl shadow border border-gray-200 flex-1 overflow-hidden flex flex-col">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+          <div className="bg-white rounded-xl shadow border border-gray-200 shrink-0 lg:shrink lg:flex-1 lg:min-h-0 overflow-hidden flex flex-col min-w-0 w-full">
+            <div className="w-full overflow-x-auto lg:flex-1 lg:overflow-y-auto [-webkit-overflow-scrolling:touch]">
+              <table className="w-full min-w-[780px] text-left border-collapse">
                 <thead>
                   <tr className="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
                     <th className="p-3.5 font-medium">Fatura / Resmi No</th>
@@ -4008,7 +4140,7 @@ const handleBulkPrint = () => {
           </div>
         </div>
       ) : (
-        <div className="bg-white rounded-xl shadow border border-gray-200 flex-1 overflow-hidden flex flex-col">
+        <div className="bg-white rounded-xl shadow border border-gray-200 shrink-0 lg:shrink lg:flex-1 lg:min-h-0 overflow-hidden flex flex-col min-w-0 w-full">
           {selectedIds.length > 0 && (
             <div className="bg-blue-50/50 border-b border-blue-100 p-3 flex justify-between items-center px-4 animate-fade-in no-print flex-wrap gap-2">
               <div className="text-sm font-medium text-blue-800">
@@ -4070,9 +4202,9 @@ const handleBulkPrint = () => {
               </div>
             </div>
           )}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
+          <div className="w-full overflow-x-auto lg:flex-1 lg:overflow-y-auto [-webkit-overflow-scrolling:touch]">
+            <table className="w-full min-w-[880px] text-left border-collapse">
+              <thead className="lg:sticky lg:top-0 lg:z-10">
                 <tr className="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
                   <th className="p-4 w-12 text-center">
                     <input
@@ -4089,7 +4221,17 @@ const handleBulkPrint = () => {
                       }
                     />
                   </th>
-                  <th className="p-4 font-medium">Tarih</th>
+                  <th className="p-4 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setDateSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+                      className="inline-flex items-center gap-1 hover:text-blue-600 transition-colors cursor-pointer uppercase"
+                      title={dateSortOrder === "desc" ? "Yeniden eskiye sıralı (değiştirmek için tıklayın)" : "Eskiden yeniye sıralı (değiştirmek için tıklayın)"}
+                    >
+                      <span>Tarih</span>
+                      {dateSortOrder === "desc" ? <ArrowDown size={13} className="text-blue-600" /> : <ArrowUp size={13} className="text-blue-600" />}
+                    </button>
+                  </th>
                   <th className="p-4 font-medium">Belge No / Ref</th>
                   <th className="p-4 font-medium">Müşteri / Satıcı</th>
                   <th className="p-4 font-medium">Senaryo / Tür</th>
@@ -5621,6 +5763,39 @@ const handleBulkPrint = () => {
           if (mode === "sent") {
             setActiveTab("Giden");
             handleLoadCredit(true);
+          } else {
+            setActiveTab("Taslak");
+          }
+        }}
+      />
+      <BulkOrderToInvoiceModal
+        isOpen={isBulkOrderModalOpen}
+        onClose={() => setIsBulkOrderModalOpen(false)}
+        orders={store.orders || []}
+        customers={store.customers || []}
+        products={store.products || []}
+        existingInvoices={invoices}
+        settings={store.settings}
+        onCompleted={({ newInvoices, mode, queueJobs: nextJobs, queueStats: nextStats }) => {
+          if (Array.isArray(newInvoices) && newInvoices.length > 0) {
+            const newIdSet = new Set(newInvoices.map((inv) => String(inv.id)));
+            const remaining = invoices.filter((inv) => !newIdSet.has(String(inv.id)));
+            store.hydrateEInvoices([...newInvoices, ...remaining]);
+          }
+          if (Array.isArray(nextJobs)) {
+            setQueueJobs(nextJobs);
+          }
+          if (nextStats) {
+            setQueueStats(nextStats);
+          }
+          if (mode === "send") {
+            setActiveTab("Giden");
+            handleLoadCredit(true);
+          } else if (mode === "queue") {
+            setActiveTab("Kuyruk");
+            if (!Array.isArray(nextJobs)) {
+              loadQueue(true);
+            }
           } else {
             setActiveTab("Taslak");
           }

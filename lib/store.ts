@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { Customer, CustomerTransaction, CashTransaction, Personnel, Order, OrderStatus, Proposal, ProposalStatus, Settings, Product, User, ServiceTicket, JobApplication, ReminderNote, BOM, WorkOrder, AppNotification, AttendanceRecord, SalaryAdjustment, PersonnelKPI, PersonnelTask, MeetingNote, Campaign, BankAccount, PayrollApproval, PerformanceScore, EDespatch, EProducerReceipt } from '../types';
 import { primeApiCache, invalidateApiCache } from './api';
 import { sanitizeClientPayload } from './securityGuard';
+import { getTenantSessionToken } from './sessionToken';
 
 const safeJSONParse = (val: any, defaultVal: any = []) => {
   if (typeof val === 'string') {
@@ -36,13 +37,94 @@ function normalizeCustomerRecord(d: any): Customer {
   };
 }
 
+const PLACEHOLDER_COMPANY_VALUES: Record<string, Set<string>> = {
+  companyName: new Set([
+    'esila örnek şirket ltd. şti.',
+    'esila ornek sirket ltd. sti.',
+    'firma adı',
+    'firma adi',
+    'örnek şirket',
+    'ornek sirket',
+  ]),
+  address: new Set([
+    'örnek mah. atatürk cad. no:1, istanbul',
+    'ornek mah. ataturk cad. no:1, istanbul',
+  ]),
+  phone: new Set(['0850 123 45 67', '08501234567']),
+  email: new Set(['info@esila.com']),
+  taxOffice: new Set(['marmara kurumlar v.d.', 'marmara kurumlar vd']),
+  taxNumber: new Set(['1234567890']),
+};
+
+function isPlaceholderCompanyField(field: string, value: any): boolean {
+  if (value === null || value === undefined) return true;
+  const trimmed = String(value).trim();
+  if (!trimmed) return true;
+  const set = PLACEHOLDER_COMPANY_VALUES[field];
+  return Boolean(set && set.has(trimmed.toLocaleLowerCase('tr-TR')));
+}
+
+function buildTenantAddressText(tenant: any): string {
+  if (!tenant || typeof tenant !== 'object') return '';
+  const addr = String(tenant.address || '').trim();
+  const district = String(tenant.district || '').trim();
+  const city = String(tenant.city || '').trim();
+  if (!addr) {
+    return [district, city].filter(Boolean).join(' / ');
+  }
+  const lowerAddr = addr.toLocaleLowerCase('tr-TR');
+  const extras: string[] = [];
+  if (district && !lowerAddr.includes(district.toLocaleLowerCase('tr-TR'))) {
+    extras.push(district);
+  }
+  if (city && !lowerAddr.includes(city.toLocaleLowerCase('tr-TR'))) {
+    extras.push(city);
+  }
+  return extras.length > 0 ? `${addr} - ${extras.join(' - ')}` : addr;
+}
+
+export function applyTenantFallbackToSettings(
+  setting: Partial<Settings> | null | undefined,
+  tenantInfo: any,
+  tenantId?: string
+): Partial<Settings> {
+  const next: Record<string, any> = { ...(setting || {}) };
+  const tenant = tenantInfo && typeof tenantInfo === 'object' ? tenantInfo : {};
+  const tenantName = String(tenant.name || tenant.companyName || '').trim();
+  const tenantVkn = String(tenant.vkn || tenantId || '').trim();
+  const tenantEmail = String(tenant.email || '').trim();
+  const tenantPhone = String(tenant.phone || '').trim();
+  const tenantAddress = buildTenantAddressText(tenant);
+  const tenantTaxOffice = String(tenant.taxOffice || '').trim();
+
+  if (isPlaceholderCompanyField('companyName', next.companyName)) {
+    next.companyName = tenantName || '';
+  }
+  if (isPlaceholderCompanyField('taxNumber', next.taxNumber)) {
+    next.taxNumber = tenantVkn || '';
+  }
+  if (isPlaceholderCompanyField('email', next.email)) {
+    next.email = tenantEmail || '';
+  }
+  if (isPlaceholderCompanyField('phone', next.phone)) {
+    next.phone = tenantPhone || '';
+  }
+  if (isPlaceholderCompanyField('address', next.address)) {
+    next.address = tenantAddress || '';
+  }
+  if (isPlaceholderCompanyField('taxOffice', next.taxOffice)) {
+    next.taxOffice = tenantTaxOffice || '';
+  }
+  return next as Partial<Settings>;
+}
+
 const DEFAULT_SETTINGS: Settings = {
-  companyName: 'Esila Örnek Şirket Ltd. Şti.',
-  address: 'Örnek Mah. Atatürk Cad. No:1, İstanbul',
-  phone: '0850 123 45 67',
-  email: 'info@esila.com',
-  taxOffice: 'Marmara Kurumlar V.D.',
-  taxNumber: '1234567890',
+  companyName: '',
+  address: '',
+  phone: '',
+  email: '',
+  taxOffice: '',
+  taxNumber: '',
   companyLogo: '',
   smtp_host: 'smtp.gmail.com',
   smtp_port: '587',
@@ -154,6 +236,7 @@ let globalWaybills: Waybill[] = [];
 let globalProposals: Proposal[] = [];
 export interface EInvoice {
   id: string;
+  uuid?: string;
   orderId: string;
   customerName: string;
   amount: number;
@@ -165,6 +248,8 @@ export interface EInvoice {
   currency?: string;
   exchangeRate?: number;
   exceptionCode?: string;
+  isProcessed?: boolean;
+  notes?: string;
 }
 let globalEInvoices: EInvoice[] = [];
 let globalEDespatches: EDespatch[] = [];
@@ -219,6 +304,10 @@ async function apiFetch(input: RequestInfo, init?: RequestInit) {
   if (userId) {
     headers.set('x-user-id', userId);
   }
+  const sessionToken = getTenantSessionToken();
+  if (sessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${sessionToken}`);
+  }
 
   if (method === 'GET') {
     const cached = etagCache.get(cacheKey);
@@ -227,7 +316,7 @@ async function apiFetch(input: RequestInfo, init?: RequestInit) {
     }
   }
 
-  const response = await fetch(input, { ...init, headers });
+  const response = await fetch(input, { ...init, headers, credentials: 'include' });
 
   if (method === 'GET') {
     const cached = etagCache.get(cacheKey);
@@ -562,23 +651,24 @@ export async function initializeStore(force = false): Promise<any> {
           }
         } },
         { name: 'settings', ref: (data: any) => { 
-          if (Array.isArray(data) && data.length > 0) {
-            const setting =
-              data.find((r: any) => String(r?.efatura_username || '').trim() && String(r?.efatura_password || '').trim()) ||
-              data[data.length - 1] ||
-              data[0];
-            const prevSameTenant = !isTenantSwitch ? globalSettings : ({} as Partial<Settings>);
-            globalSettings = {
-              ...DEFAULT_SETTINGS,
-              ...setting,
-              efatura_username: String(setting.efatura_username || '').trim() || String(prevSameTenant.efatura_username || '').trim() || '',
-              efatura_password: String(setting.efatura_password || '').trim() || String(prevSameTenant.efatura_password || '').trim() || '',
-              efatura_apikey: String(setting.efatura_apikey || '').trim() || String(prevSameTenant.efatura_apikey || '').trim() || '',
-              efatura_gb_alias: String(setting.efatura_gb_alias || '').trim() || String(prevSameTenant.efatura_gb_alias || '').trim() || '',
-              efatura_pk_alias: String(setting.efatura_pk_alias || '').trim() || String(prevSameTenant.efatura_pk_alias || '').trim() || '',
-              plumbingChecklistTemplate: typeof setting.plumbingChecklistTemplate === 'string' ? safeJSONParse(setting.plumbingChecklistTemplate, ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği']) : (setting.plumbingChecklistTemplate || ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği'])
-            };
-          } 
+          const list = Array.isArray(data) ? data : [];
+          const rawSetting =
+            list.find((r: any) => String(r?.efatura_username || '').trim() && String(r?.efatura_password || '').trim()) ||
+            list[list.length - 1] ||
+            list[0] ||
+            {};
+          const setting = applyTenantFallbackToSettings(rawSetting, cachedTenantInfo, currentTenantId);
+          const prevSameTenant = !isTenantSwitch ? globalSettings : ({} as Partial<Settings>);
+          globalSettings = {
+            ...DEFAULT_SETTINGS,
+            ...setting,
+            efatura_username: String(setting.efatura_username || '').trim() || String(prevSameTenant.efatura_username || '').trim() || '',
+            efatura_password: String(setting.efatura_password || '').trim() || String(prevSameTenant.efatura_password || '').trim() || '',
+            efatura_apikey: String(setting.efatura_apikey || '').trim() || String(prevSameTenant.efatura_apikey || '').trim() || '',
+            efatura_gb_alias: String(setting.efatura_gb_alias || '').trim() || String(prevSameTenant.efatura_gb_alias || '').trim() || '',
+            efatura_pk_alias: String(setting.efatura_pk_alias || '').trim() || String(prevSameTenant.efatura_pk_alias || '').trim() || '',
+            plumbingChecklistTemplate: typeof setting.plumbingChecklistTemplate === 'string' ? safeJSONParse(setting.plumbingChecklistTemplate, ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği']) : (setting.plumbingChecklistTemplate || ['Filtre Kontrolü', 'Boru Sızıntı Kontrolü', 'Su Basıncı Testi', 'Vana Kontrolü', 'Ekipman Temizliği'])
+          };
         } },
         { name: 'customers', ref: (data: any) => {
           const serverNormalized = (data || [])
@@ -771,7 +861,7 @@ export async function initializeStore(force = false): Promise<any> {
           if (!Object.prototype.hasOwnProperty.call(payload, t.name)) continue;
           const data = payload[t.name];
           if (t.name === 'settings') {
-            if (Array.isArray(data) && data.length > 0) t.ref(data);
+            t.ref(Array.isArray(data) ? data : []);
           } else if (Array.isArray(data)) {
             t.ref(data);
           }
@@ -783,9 +873,15 @@ export async function initializeStore(force = false): Promise<any> {
       const coreRes = await apiFetch('/api/bootstrap?scope=core');
       if (coreRes.ok) {
         const corePayload = await coreRes.json();
-        applyPayload(corePayload, coreTables);
         if (corePayload.tenantInfo) {
           cachedTenantInfo = corePayload.tenantInfo;
+        }
+        applyPayload(corePayload, coreTables);
+        if (!Object.prototype.hasOwnProperty.call(corePayload, 'settings') && cachedTenantInfo) {
+          globalSettings = {
+            ...DEFAULT_SETTINGS,
+            ...applyTenantFallbackToSettings(globalSettings, cachedTenantInfo, currentTenantId),
+          };
         }
         isCoreLoaded = true;
         emit();
@@ -856,6 +952,7 @@ export const useAppStore = () => {
 
   return {
     get isCoreLoaded() { return isCoreLoaded; },
+    get tenantInfo() { return cachedTenantInfo; },
     get users() { return globalUsers; },
     setUsers(updater: any) {
       const old = [...globalUsers];

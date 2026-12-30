@@ -64,6 +64,7 @@ export const SystemStatus: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [sendingAlert, setSendingAlert] = useState(false);
   const [payments, setPayments] = useState<PaymentNotificationItem[]>([]);
+  const [canManagePayments, setCanManagePayments] = useState(false);
   const [paymentAdminEmails, setPaymentAdminEmails] = useState<string[]>(['ahdurko@gmail.com']);
 
   const fetchStatus = async () => {
@@ -84,6 +85,7 @@ export const SystemStatus: React.FC = () => {
     try {
       const res = await fetch('/api/payment/notifications');
       if (res.ok) {
+        setCanManagePayments(true);
         const data = await res.json();
         if (Array.isArray(data.payments)) {
           setPayments(data.payments);
@@ -91,6 +93,8 @@ export const SystemStatus: React.FC = () => {
         if (Array.isArray(data.adminEmails) && data.adminEmails.length > 0) {
           setPaymentAdminEmails(data.adminEmails);
         }
+      } else if (res.status === 401 || res.status === 403) {
+        setCanManagePayments(false);
       }
     } catch (e) {
       console.error("Failed to fetch payment notifications", e);
@@ -202,7 +206,8 @@ export const SystemStatus: React.FC = () => {
         </div>
       </div>
 
-      {/* Banka Havale / EFT Ödeme Bildirimleri & Admin Mail Bilgisi */}
+      {/* Banka Havale / EFT Ödeme Bildirimleri & Admin Mail Bilgisi (Sadece Süper Admin) */}
+      {canManagePayments && (
       <div className="bg-white border rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3">
           <div className="flex items-center gap-3">
@@ -307,6 +312,7 @@ export const SystemStatus: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Database Status */}
@@ -325,8 +331,18 @@ export const SystemStatus: React.FC = () => {
           <div className="space-y-3">
             <div className="flex justify-between">
               <span className="text-gray-500">Durum:</span>
-              <span className="font-semibold text-emerald-600">
-                Bağlı (esilayaz_esilaticari)
+              <span className={`font-semibold ${
+                status.db.status === 'connected' && !status.db.isFallback
+                  ? 'text-emerald-600'
+                  : status.db.status === 'disconnected'
+                    ? 'text-red-600'
+                    : 'text-amber-600'
+              }`}>
+                {status.db.status === 'connected' && !status.db.isFallback
+                  ? 'Bağlı (MySQL)'
+                  : status.db.status === 'disconnected'
+                    ? 'MySQL Bağlantısı Kesik (Yerel Yedek Aktif)'
+                    : 'Yerel Yedek Modu (Fallback)'}
               </span>
             </div>
             <div className="flex justify-between">
@@ -348,6 +364,7 @@ export const SystemStatus: React.FC = () => {
                   </span>
                 </div>
               )}
+              {canManagePayments && (
               <div className="pt-2">
                 <button
                   type="button"
@@ -359,6 +376,7 @@ export const SystemStatus: React.FC = () => {
                   {sendingAlert ? 'Uyarı E-Postası Gönderiliyor...' : 'Kesinti Bildirim E-Postasını Test Et'}
                 </button>
               </div>
+              )}
             </div>
           </div>
         </div>

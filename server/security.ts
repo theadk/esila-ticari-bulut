@@ -26,6 +26,7 @@ export const ALLOWED_TABLES = new Set([
   'service_tickets',
   'e_invoices',
   'e_despatches',
+  'e_producer_receipts',
   'email_logs',
   'reminder_notes',
   'job_applications',
@@ -43,7 +44,8 @@ export const ALLOWED_TABLES = new Set([
   'personnel_kpis',
   'tenants',
   'session_logs',
-  'payments'
+  'payments',
+  'payment_notifications'
 ]);
 
 const VALID_IDENTIFIER_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
@@ -572,5 +574,144 @@ export function securityMiddleware(req: Request, res: Response, next: NextFuncti
 
   next();
 }
+
+// ============================================================================
+// Server-Verified Tenant Session Tokens (HMAC-SHA256 + HttpOnly Cookie / Bearer)
+// ============================================================================
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const TENANT_SESSION_COOKIE = 'esila_tenant_session';
+const TENANT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const revokedSessionIds = new Map<string, number>();
+
+function getTenantSessionSecret(): string {
+  const configured = String(process.env.SESSION_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+}
+
+export interface TenantSessionPayload {
+  sid: string;
+  vkn: string;
+  userId: string;
+  role: string;
+  isImpersonated?: boolean;
+  iat: number;
+  exp: number;
+}
+
+export function createTenantSessionToken(input: {
+  vkn: string;
+  userId: string;
+  role?: string;
+  isImpersonated?: boolean;
+}): { token: string; payload: TenantSessionPayload } {
+  const now = Date.now();
+  const payload: TenantSessionPayload = {
+    sid: crypto.randomBytes(16).toString('hex'),
+    vkn: sanitizeTenantId(input.vkn),
+    userId: sanitizeRecordId(input.userId),
+    role: String(input.role || 'User').slice(0, 64),
+    isImpersonated: Boolean(input.isImpersonated),
+    iat: now,
+    exp: now + TENANT_SESSION_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getTenantSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return { token: `${encoded}.${sig}`, payload };
+}
+
+export function verifyTenantSessionToken(rawToken: string | undefined | null): TenantSessionPayload | null {
+  if (!rawToken || typeof rawToken !== 'string') return null;
+  const trimmed = rawToken.trim();
+  const dotIdx = trimmed.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const encoded = trimmed.slice(0, dotIdx);
+  const sig = trimmed.slice(dotIdx + 1);
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getTenantSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TenantSessionPayload;
+    if (!parsed || !parsed.vkn || !parsed.userId || !parsed.exp) return null;
+    if (Date.now() > Number(parsed.exp)) return null;
+    if (parsed.sid && revokedSessionIds.has(parsed.sid)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+}
+
+export function extractTenantSessionFromRequest(req: Request): TenantSessionPayload | null {
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    const verified = verifyTenantSessionToken(bearer);
+    if (verified) return verified;
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[TENANT_SESSION_COOKIE];
+  if (cookieToken) {
+    return verifyTenantSessionToken(cookieToken);
+  }
+  return null;
+}
+
+export function revokeTenantSessionFromRequest(req: Request) {
+  const session = extractTenantSessionFromRequest(req);
+  if (session?.sid) {
+    revokedSessionIds.set(session.sid, session.exp);
+  }
+  const now = Date.now();
+  for (const [sid, exp] of revokedSessionIds.entries()) {
+    if (now > exp) revokedSessionIds.delete(sid);
+  }
+}
+
+export function setTenantSessionCookie(res: Response, token: string) {
+  const maxAgeSec = Math.floor(TENANT_SESSION_TTL_MS / 1000);
+  const cookieVal = `${TENANT_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`;
+  const existing = res.getHeader('Set-Cookie');
+  if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieVal]);
+  } else if (existing) {
+    res.setHeader('Set-Cookie', [String(existing), cookieVal]);
+  } else {
+    res.setHeader('Set-Cookie', cookieVal);
+  }
+}
+
+export function clearTenantSessionCookie(res: Response) {
+  const cookieVal = `${TENANT_SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+  res.setHeader('Set-Cookie', cookieVal);
+}
+
 
 

@@ -4,6 +4,7 @@ import { Plus, Search, TrendingUp, TrendingDown, Wallet, X, Save, Printer, FileT
 import { BankAccount, CashTransaction } from '../types';
 import { Pagination } from '../components/Pagination';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
+import { confirmAction } from '../lib/confirmDialog';
 import {
   downloadHtmlAsPdf,
   escapeHtml,
@@ -1442,8 +1443,8 @@ export const Kasa: React.FC = () => {
                      <button className="text-gray-400 hover:text-blue-600 bg-white shadow-sm rounded p-1" onClick={() => { setBankFormData(account); setIsBankModalOpen(true); }}>
                         Düzenle
                      </button>
-                     <button className="text-gray-400 hover:text-red-600 bg-white shadow-sm rounded p-1" onClick={() => {
-                        if (confirm('Banka hesabını silmek istediğinize emin misiniz?')) {
+                     <button className="text-gray-400 hover:text-red-600 bg-white shadow-sm rounded p-1" onClick={async () => {
+                        if (await confirmAction('Banka hesabını silmek istediğinize emin misiniz?')) {
                             setBankAccounts((prev: any) => (prev || []).filter(b => b.id !== account.id));
                         }
                      }}>

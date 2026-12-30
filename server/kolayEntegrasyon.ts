@@ -37,10 +37,13 @@ export interface UblPartyInfo {
   address?: string;
   city?: string;
   district?: string;
+  postalZone?: string;
   country?: string;
   phone?: string;
   email?: string;
   website?: string;
+  mersisNo?: string;
+  ticaretSicilNo?: string;
 }
 
 export interface UblInvoiceLineInput {

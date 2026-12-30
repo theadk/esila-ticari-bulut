@@ -704,6 +704,7 @@ export const UserManual: React.FC = () => {
             <ul className="text-sm space-y-2 text-gray-700 pl-5 list-disc">
               <li><strong>Mükellef Otomatik Algılama &amp; Ticari Senaryo:</strong> Müşteriye ait VKN veya TCKN sorgulandığında alıcının E-Fatura mükellefi olup olmadığı otomatik denetlenir; E-Fatura gönderimlerinde varsayılan olarak <strong>Ticari Fatura</strong> senaryosu kullanılır ve çok kalemli satışların tüm satırları eksiksiz olarak XML'e aktarılır.</li>
               <li><strong>Taslak E-Fatura Yönetimi:</strong> Faturayı resmileştirmeden önce <strong>Taslak</strong> olarak kaydedebilir, sonradan kalemlerini, para birimini veya dipnotlarını düzenleyip onaylayabilirsiniz.</li>
+              <li><strong>Siparişlerden Toplu E-Fatura / E-Arşiv Dönüştürme:</strong> E-Fatura ekranındaki <strong>"Siparişten Toplu Fatura"</strong> butonuyla henüz faturalanmamış siparişleri arama, durum ve tarih aralığına göre süzüp çoklu seçimle tek seferde <strong>Otomatik (GİB Mükellef Sorgulu)</strong>, <strong>E-Fatura</strong> veya <strong>E-Arşiv</strong> olarak direkt gönderebilir, taslak oluşturabilir ya da gönderim kuyruğuna alabilirsiniz; dövizli siparişler anlık TCMB kuru üzerinden otomatik TL'ye çevrilir.</li>
               <li><strong>Termal E-Arşiv (80mm POS Yazıcı):</strong> Perakende ve saha satışlarında A4 yazıcıya ihtiyaç duymadan, karekodlu (QR) resmi E-Arşiv faturanızı 80mm termal fiş yazıcısından anında basabilirsiniz.</li>
             </ul>
 

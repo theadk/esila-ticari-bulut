@@ -8,6 +8,7 @@ import { useAppStore } from '../lib/store';
 import { Document } from '../types';
 import toast from 'react-hot-toast';
 import { hasPermission } from '../lib/permissions';
+import { confirmAction } from '../lib/confirmDialog';
 
 export const Dokumanlar: React.FC = () => {
   const store = useAppStore();
@@ -77,8 +78,8 @@ export const Dokumanlar: React.FC = () => {
     setFormData({ name: '', category: 'Diğer', tags: [] });
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm('Bu dökümanı silmek istediğinizden emin misiniz?')) {
+  const handleDelete = async (id: string) => {
+    if (await confirmAction('Bu dökümanı silmek istediğinizden emin misiniz?')) {
       setDocuments(documents.filter(d => d.id !== id));
       toast.success('Döküman silindi');
     }
