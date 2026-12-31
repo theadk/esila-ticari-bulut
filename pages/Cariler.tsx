@@ -3768,30 +3768,12 @@ export const Cariler: React.FC = () => {
           description={`${paytrCustomerModal.companyName || paytrCustomerModal.name} cari bakiye tahsilatı`}
           amount={Math.max(0, Number(paytrCustomerModal.balance || 0))}
           allowEditAmount={true}
-          onPaymentSuccess={(info) => {
-            const txId = `PAYTR-CTX-${info.merchantOid}`.slice(0, 64);
-            setTransactions((prev: any) => {
-              const list = prev || [];
-              if (list.some((t: any) => t.id === txId)) return list;
-              return [
-                ...list,
-                {
-                  id: txId,
-                  customerId: paytrCustomerModal.id,
-                  date: new Date().toISOString().split('T')[0],
-                  type: 'Alacak' as const,
-                  amount: info.amount,
-                  description: `PayTR Online Tahsilat [${info.merchantOid}]`,
-                },
-              ];
-            });
-            setCustomers((prev: any) =>
-              (prev || []).map((c: any) =>
-                c.id === paytrCustomerModal.id
-                  ? { ...c, balance: Number((Number(c.balance || 0) - info.amount).toFixed(2)) }
-                  : c
-              )
-            );
+          onPaymentSuccess={() => {
+            // Backend PayTR callback already recorded the verified Tahsilat (-amount) & Kasa/Banka Gelir;
+            // refresh live accounting tables from server to avoid double-deduction or stale balances.
+            if (store.refreshAccounting) {
+              store.refreshAccounting();
+            }
           }}
         />
       )}

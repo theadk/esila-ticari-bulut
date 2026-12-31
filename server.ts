@@ -186,6 +186,8 @@ import {
   listPaytrPayments,
   findPaytrPaymentByOid,
   findPaytrPaymentByLinkId,
+  findPaytrPaymentForCallback,
+  attachPaytrAccountingStatus,
   generateMerchantOid,
   generatePublicLinkId,
   extractClientIpv4,
@@ -5200,13 +5202,14 @@ async function startServer() {
   app.get("/api/paytr/payments", async (req, res) => {
     try {
       const vkn = sanitizeTenantId(req.headers["x-tenant-id"] as string);
-      const payments = await listPaytrPayments(vkn, {
+      const rawPayments = await listPaytrPayments(vkn, {
         module: req.query.module ? String(req.query.module) : undefined,
         customerId: req.query.customerId ? String(req.query.customerId) : undefined,
         entityId: req.query.entityId ? String(req.query.entityId) : undefined,
         status: req.query.status ? String(req.query.status) : undefined,
         limit: req.query.limit ? Number(req.query.limit) : 100,
       });
+      const payments = await attachPaytrAccountingStatus(vkn, rawPayments);
       return res.json({ success: true, payments });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
@@ -5220,7 +5223,40 @@ async function startServer() {
       if (!payment || payment.vkn !== vkn) {
         return res.status(404).json({ success: false, error: "Ödeme kaydı bulunamadı." });
       }
-      return res.json({ success: true, payment });
+      const [enriched] = await attachPaytrAccountingStatus(vkn, [payment]);
+      return res.json({ success: true, payment: enriched });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: String(error?.message || error) });
+    }
+  });
+
+  // Idempotent accounting sync for PayTR-confirmed ('success') payments (posts missing Cari & Kasa/Banka entries)
+  app.post("/api/paytr/payments/:merchantOid/sync-accounting", async (req, res) => {
+    try {
+      const vkn = sanitizeTenantId(req.headers["x-tenant-id"] as string);
+      const payment = await findPaytrPaymentByOid(req.params.merchantOid);
+      if (!payment || payment.vkn !== vkn) {
+        return res.status(404).json({ success: false, error: "Ödeme kaydı bulunamadı." });
+      }
+      if (payment.status !== "success") {
+        return res.status(400).json({
+          success: false,
+          error: "Yalnızca PayTR tarafından çekimi onaylanmış (Ödendi) ödemeler cari ve kasaya işlenebilir.",
+        });
+      }
+      const cfg = await getPaytrConfig(vkn);
+      const accounting = await applyVerifiedPaytrPaymentEffects(
+        payment,
+        cfg,
+        payment.paidAmount > 0 ? payment.paidAmount : payment.amount
+      );
+      const [enriched] = await attachPaytrAccountingStatus(vkn, [payment]);
+      return res.json({
+        success: true,
+        payment: enriched,
+        accounting,
+        message: "Onaylı PayTR tahsilatı cari ve kasa kayıtlarına işlendi.",
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: String(error?.message || error) });
     }
@@ -5574,11 +5610,14 @@ async function startServer() {
     }
   });
 
-  // --- PayTR Server-to-Server Callback Webhook (Bildirim URL) ---
+  // --- PayTR Server-to-Server Callback Webhook (Bildirim URL: iFrame API + Link API) ---
   app.post("/api/paytr/callback", async (req, res) => {
     try {
       const body = req.body || {};
-      const merchantOid = String(body.merchant_oid || body.callback_id || "").trim();
+      const rawMerchantOid = String(body.merchant_oid || "").trim();
+      const rawCallbackId = String(body.callback_id || "").trim();
+      const rawPaytrLinkId = String(body.id || "").trim();
+      const lookupRef = rawCallbackId || rawMerchantOid || rawPaytrLinkId;
       const status = String(body.status || "").trim();
       const totalAmount = String(body.total_amount || "").trim();
       const receivedHash = String(body.hash || "").trim();
@@ -5586,16 +5625,24 @@ async function startServer() {
       const installmentCount = Number(body.installment_count || 0) || 0;
       const failedReason = String(body.failed_reason_msg || body.failed_reason_code || "").trim();
 
-      if (!merchantOid || !status || !totalAmount || !receivedHash) {
+      if (!lookupRef || !status || !totalAmount || !receivedHash) {
         return res.status(400).type("text/plain").send("PAYTR notification failed: missing parameters");
       }
 
-      const payment = await findPaytrPaymentByOid(merchantOid);
+      const payment = await findPaytrPaymentForCallback({
+        callbackId: rawCallbackId,
+        merchantOid: rawMerchantOid,
+        paytrLinkId: rawPaytrLinkId,
+      });
+
       if (!payment) {
         // Fallback: Check SaaS subscription / package checkout payments
         const saasPayments = getFallbackTable("payments") || [];
         const saasPayment = saasPayments.find(
-          (p: any) => p.merchant_oid === merchantOid || p.id === merchantOid
+          (p: any) =>
+            p.merchant_oid === rawMerchantOid ||
+            p.id === rawMerchantOid ||
+            (rawCallbackId && (p.merchant_oid === rawCallbackId || p.id === rawCallbackId))
         );
         if (!saasPayment) {
           return res.status(404).type("text/plain").send("PAYTR notification failed: unknown order");
@@ -5605,11 +5652,16 @@ async function startServer() {
         if (!merchantKey || !merchantSalt) {
           return res.status(503).type("text/plain").send("PAYTR notification failed: credentials not configured");
         }
-        const expectedSaasHash = crypto
-          .createHmac("sha256", merchantKey)
-          .update(`${merchantOid}${merchantSalt}${status}${totalAmount}`)
-          .digest("base64");
-        if (receivedHash !== expectedSaasHash) {
+        const isSaasHashValid = verifyPaytrCallbackHash({
+          merchantOid: rawMerchantOid,
+          callbackId: rawCallbackId || undefined,
+          merchantSalt,
+          merchantKey,
+          status,
+          totalAmount,
+          receivedHash,
+        });
+        if (!isSaasHashValid) {
           return res.status(403).type("text/plain").send("PAYTR notification failed: bad hash");
         }
         if (status === "success") {
@@ -5621,8 +5673,8 @@ async function startServer() {
           if (adminEmail) {
             await sendMail(
               adminEmail,
-              `PayTR Ödeme Onaylandı (${escapeHtml(merchantOid)})`,
-              `<p><strong>${escapeHtml(merchantOid)}</strong> numaralı PayTR ödemesi (${(Number(totalAmount || 0) / 100).toLocaleString("tr-TR")} ₺) başarıyla onaylandı.</p>`
+              `PayTR Ödeme Onaylandı (${escapeHtml(lookupRef)})`,
+              `<p><strong>${escapeHtml(lookupRef)}</strong> numaralı PayTR ödemesi (${(Number(totalAmount || 0) / 100).toLocaleString("tr-TR")} ₺) başarıyla onaylandı.</p>`
             ).catch(() => {});
           }
         } else {
@@ -5635,7 +5687,8 @@ async function startServer() {
 
       const cfg = await getPaytrConfig(payment.vkn);
       const isValidHash = verifyPaytrCallbackHash({
-        merchantOid: String(body.merchant_oid || merchantOid),
+        merchantOid: rawMerchantOid,
+        callbackId: rawCallbackId || undefined,
         merchantSalt: cfg.merchantSalt,
         merchantKey: cfg.merchantKey,
         status,
@@ -5647,19 +5700,26 @@ async function startServer() {
         return res.status(403).type("text/plain").send("PAYTR notification failed: bad hash");
       }
 
-      // Idempotency: if already settled as success, reply OK immediately without double-posting
-      if (payment.status === "success") {
-        return res.status(200).type("text/plain").send("OK");
-      }
-
       const nowIso = new Date().toISOString();
       const paidAmountTry = Number(totalAmount) / 100;
+      const effectivePaidAmount =
+        Number.isFinite(paidAmountTry) && paidAmountTry > 0
+          ? paidAmountTry
+          : payment.paidAmount > 0
+            ? payment.paidAmount
+            : payment.amount;
+
+      // Idempotency: if already settled as success, ensure Cari & Kasa entries exist (idempotent) and reply OK
+      if (payment.status === "success") {
+        await applyVerifiedPaytrPaymentEffects(payment, cfg, effectivePaidAmount);
+        return res.status(200).type("text/plain").send("OK");
+      }
 
       if (status === "success") {
         const updatedPayment: PaytrPaymentRecord = {
           ...payment,
           status: "success",
-          paidAmount: Number.isFinite(paidAmountTry) && paidAmountTry > 0 ? paidAmountTry : payment.amount,
+          paidAmount: effectivePaidAmount,
           paymentType,
           installmentCount,
           failedReason: "",

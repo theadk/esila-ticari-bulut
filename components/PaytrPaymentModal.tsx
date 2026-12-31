@@ -25,6 +25,7 @@ import {
   type PaytrBasketItemInput,
   type PaytrModule,
 } from '../lib/paytrClient';
+import { refreshAccountingFromServer } from '../lib/store';
 
 export interface PaytrPaymentModalProps {
   isOpen: boolean;
@@ -113,26 +114,50 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
     setLinkResult(null);
     setCopied(false);
     setCustomMessage('');
+    setSettledOid('');
   }, [isOpen, defaultTab, amount, title, customerEmail, customerPhone, entityId, customerId]);
+
+  const [settledOid, setSettledOid] = useState<string>('');
+  const settledOidRef = React.useRef<string>('');
+
+  useEffect(() => {
+    if (!isOpen) {
+      settledOidRef.current = '';
+    }
+  }, [isOpen]);
 
   // Listen for postMessage from /api/paytr/return/ok or /fail inside the PayTR iframe
   useEffect(() => {
     if (!isOpen || !iframeOid) return;
 
-    const handleMessage = (event: MessageEvent) => {
+    const handleMessage = async (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       const data = event.data;
       if (!data || data.type !== 'PAYTR_RESULT') return;
       if (data.merchantOid && data.merchantOid !== iframeOid) return;
 
       if (data.status === 'success') {
-        setIframeStatus('success');
-        toast.success('PayTR kart tahsilatı başarıyla tamamlandı!');
-        onPaymentSuccess?.({
-          merchantOid: iframeOid,
-          amount: Number(editableAmount) || amount,
-          method: 'paytr_iframe',
-        });
+        if (settledOidRef.current === iframeOid) return;
+        try {
+          const check = await fetchPaytrPaymentStatus(iframeOid);
+          if (check.success && check.payment?.status === 'success') {
+            if (settledOidRef.current === iframeOid) return;
+            settledOidRef.current = iframeOid;
+            await refreshAccountingFromServer();
+            setSettledOid(iframeOid);
+            setIframeStatus('success');
+            toast.success('PayTR kart tahsilatı onaylandı; cari ve kasa güncellendi!');
+            onPaymentSuccess?.({
+              merchantOid: iframeOid,
+              amount: check.payment.paidAmount || Number(editableAmount) || amount,
+              method: 'paytr_iframe',
+            });
+            return;
+          }
+        } catch {
+          // Keep polling until PayTR server-to-server callback settles the payment
+        }
+        toast('Ödeme alındı, PayTR çekim onayı bekleniyor...');
       } else if (data.status === 'failed') {
         setIframeStatus('failed');
         toast.error('PayTR kart ödemesi tamamlanamadı.');
@@ -147,14 +172,19 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const activeOid = activeTab === 'iframe' ? iframeOid : linkResult?.merchantOid;
-    if (!activeOid || iframeStatus === 'success') return;
+    if (!activeOid || iframeStatus === 'success' || settledOid === activeOid) return;
 
     const timer = setInterval(async () => {
+      if (settledOidRef.current === activeOid) return;
       try {
         const res = await fetchPaytrPaymentStatus(activeOid);
         if (res.success && res.payment?.status === 'success') {
+          if (settledOidRef.current === activeOid) return;
+          settledOidRef.current = activeOid;
+          await refreshAccountingFromServer();
+          setSettledOid(activeOid);
           setIframeStatus('success');
-          toast.success('PayTR ödemesi doğrulandı ve muhasebeleştirildi!');
+          toast.success('PayTR çekim onayı alındı; cari ve kasa otomatik işlendi!');
           onPaymentSuccess?.({
             merchantOid: activeOid,
             amount: res.payment.paidAmount || Number(editableAmount) || amount,
@@ -167,7 +197,7 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
     }, 3500);
 
     return () => clearInterval(timer);
-  }, [isOpen, activeTab, iframeOid, linkResult?.merchantOid, iframeStatus, editableAmount, amount, onPaymentSuccess]);
+  }, [isOpen, activeTab, iframeOid, linkResult?.merchantOid, iframeStatus, settledOid, editableAmount, amount, onPaymentSuccess]);
 
   if (!isOpen) return null;
 

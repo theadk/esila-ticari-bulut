@@ -784,20 +784,27 @@ export const HizliSatis: React.FC = () => {
       finalBalanceDelta += totalAmount;
       
       if (paymentMethod !== 'Cari' && paymentMethod !== 'Taksit') {
-        const tx1 = {
-          id: paytrMeta?.merchantOid
-            ? `PAYTR-CTX-${paytrMeta.merchantOid}`.slice(0, 64)
-            : `CTX-${Date.now()}`,
-          customerId: currentCustomer.id,
-          date: new Date().toISOString().split('T')[0],
-          type: 'Alacak' as const,
-          amount: totalAmount,
-          description: paytrMeta?.merchantOid
-            ? `Hızlı Satış Tahsilatı (PayTR) [${paytrMeta.merchantOid}]`
-            : `Hızlı Satış Tahsilatı (${paymentMethod})`
-        };
-        newTransactions.push(tx1);
-        finalBalanceDelta -= totalAmount;
+        const paytrCtxId = paytrMeta?.merchantOid
+          ? `PAYTR-CTX-${paytrMeta.merchantOid}`.slice(0, 64)
+          : `CTX-${Date.now()}`;
+        const alreadyPostedByPaytr = Boolean(
+          paytrMeta?.merchantOid &&
+          (store.transactions || []).some((t: any) => String(t.id) === paytrCtxId)
+        );
+        if (!alreadyPostedByPaytr) {
+          const tx1 = {
+            id: paytrCtxId,
+            customerId: currentCustomer.id,
+            date: new Date().toISOString().split('T')[0],
+            type: 'Tahsilat' as const,
+            amount: -Math.abs(totalAmount),
+            description: paytrMeta?.merchantOid
+              ? `Hızlı Satış Tahsilatı (PayTR) [${paytrMeta.merchantOid}]`
+              : `Hızlı Satış Tahsilatı (${paymentMethod})`
+          };
+          newTransactions.push(tx1);
+          finalBalanceDelta -= totalAmount;
+        }
       }
 
       let newInstallments: any[] = [];
@@ -830,7 +837,12 @@ export const HizliSatis: React.FC = () => {
       }
 
       
-      store.setTransactions((prev: any) => [...(prev || []), ...newTransactions]);
+      store.setTransactions((prev: any) => {
+        const list = prev || [];
+        const existingIds = new Set(list.map((t: any) => String(t.id)));
+        const uniqueNew = newTransactions.filter((t) => !existingIds.has(String(t.id)));
+        return [...list, ...uniqueNew];
+      });
       
       store.setCustomers((prev: any) => {
         const customersList = prev || [];

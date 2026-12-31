@@ -58,6 +58,21 @@ export interface PaytrPaymentRecord {
   createdAt: string;
   paidAt: string;
   updatedAt: string;
+  kasaPosted?: boolean;
+  cariPosted?: boolean;
+  kasaAccountId?: string;
+}
+
+export interface PaytrAccountingSyncResult {
+  kasaPosted: boolean;
+  kasaAlreadyPosted: boolean;
+  kasaAccountId: string;
+  cashTxId: string;
+  cariPosted: boolean;
+  cariAlreadyPosted: boolean;
+  customerId: string;
+  customerTxId: string;
+  amount: number;
 }
 
 const PAYTR_IFRAME_ENDPOINT = 'https://www.paytr.com/odeme/api/get-token';
@@ -369,6 +384,8 @@ export async function savePaytrPayment(record: PaytrPaymentRecord): Promise<Payt
           (id, vkn, linkId, merchantOid, module, entityId, customerId, customerName, customerEmail, customerPhone, customerAddress, title, description, amount, paidAmount, currency, status, paymentType, installmentCount, paytrToken, paytrLinkId, paytrLinkUrl, hostedLinkUrl, basketJson, failedReason, testMode, createdAt, paidAt, updatedAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
+          merchantOid = VALUES(merchantOid),
+          customerId = VALUES(customerId),
           status = VALUES(status),
           paidAmount = VALUES(paidAmount),
           paymentType = VALUES(paymentType),
@@ -538,6 +555,121 @@ export async function findPaytrPaymentByLinkId(linkId: string): Promise<PaytrPay
   const allFb = getFallbackTable('paytr_payments');
   const found = allFb.find((r: any) => String(r.linkId) === cleanId);
   return found ? normalizePaymentRow(found) : null;
+}
+
+/**
+ * Resolves a PayTR payment record from either PayTR Link API callbacks
+ * (which send our merchantOid inside `callback_id` and PayTR's link id inside `id`)
+ * or standard iFrame API callbacks (which send our merchantOid in `merchant_oid`).
+ */
+export async function findPaytrPaymentForCallback(params: {
+  callbackId?: string;
+  merchantOid?: string;
+  paytrLinkId?: string;
+}): Promise<PaytrPaymentRecord | null> {
+  const callbackId = String(params.callbackId || '').trim();
+  const merchantOid = String(params.merchantOid || '').trim();
+  const paytrLinkId = String(params.paytrLinkId || '').trim();
+
+  // 1. Link API sends our merchantOid in callback_id
+  if (callbackId) {
+    const byCallback = await findPaytrPaymentByOid(callbackId);
+    if (byCallback) return byCallback;
+  }
+
+  // 2. Standard iFrame API sends our merchantOid in merchant_oid
+  if (merchantOid && merchantOid !== callbackId) {
+    const byOid = await findPaytrPaymentByOid(merchantOid);
+    if (byOid) return byOid;
+  }
+
+  // 3. Fallback by PayTR's own link ID (paytrLinkId)
+  const linkLookupIds = [paytrLinkId, callbackId].filter(Boolean);
+  for (const lid of linkLookupIds) {
+    if (isMysqlActive()) {
+      try {
+        const pool = getPool();
+        const [rows]: any = await pool.query(
+          'SELECT * FROM paytr_payments WHERE paytrLinkId = ? LIMIT 1',
+          [lid]
+        );
+        if (Array.isArray(rows) && rows.length > 0) {
+          return normalizePaymentRow(rows[0]);
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    const allFb = getFallbackTable('paytr_payments');
+    const found = allFb.find((r: any) => String(r.paytrLinkId || '') === lid);
+    if (found) return normalizePaymentRow(found);
+  }
+
+  return null;
+}
+
+/**
+ * Enriches PayTR payment records with real-time Kasa & Cari posting flags
+ * derived from cash_transactions and customer_transactions.
+ */
+export async function attachPaytrAccountingStatus(
+  vkn: string,
+  payments: PaytrPaymentRecord[]
+): Promise<PaytrPaymentRecord[]> {
+  if (!Array.isArray(payments) || payments.length === 0) return payments;
+
+  const cashById = new Map<string, string>();
+  const ctxIds = new Set<string>();
+
+  if (isMysqlActive()) {
+    try {
+      const pool = getPool();
+      const [cashRows]: any = await pool.query(
+        `SELECT id, accountId FROM cash_transactions WHERE vkn = ? AND id LIKE 'PAYTR-CASH-%'`,
+        [vkn]
+      );
+      if (Array.isArray(cashRows)) {
+        for (const r of cashRows) {
+          cashById.set(String(r.id), String(r.accountId || 'KASA'));
+        }
+      }
+      const [ctxRows]: any = await pool.query(
+        `SELECT id FROM customer_transactions WHERE vkn = ? AND id LIKE 'PAYTR-CTX-%'`,
+        [vkn]
+      );
+      if (Array.isArray(ctxRows)) {
+        for (const r of ctxRows) {
+          ctxIds.add(String(r.id));
+        }
+      }
+    } catch {
+      // merge with fallback below
+    }
+  }
+
+  for (const r of getFallbackTable('cash_transactions', vkn)) {
+    const id = String(r?.id || '');
+    if (id.startsWith('PAYTR-CASH-') && !cashById.has(id)) {
+      cashById.set(id, String(r?.accountId || 'KASA'));
+    }
+  }
+  for (const r of getFallbackTable('customer_transactions', vkn)) {
+    const id = String(r?.id || '');
+    if (id.startsWith('PAYTR-CTX-')) {
+      ctxIds.add(id);
+    }
+  }
+
+  return payments.map((p) => {
+    const cashTxId = `PAYTR-CASH-${p.merchantOid}`.slice(0, 64);
+    const custTxId = `PAYTR-CTX-${p.merchantOid}`.slice(0, 64);
+    return {
+      ...p,
+      kasaPosted: cashById.has(cashTxId),
+      kasaAccountId: cashById.get(cashTxId) || '',
+      cariPosted: ctxIds.has(custTxId),
+    };
+  });
 }
 
 /**
@@ -780,49 +912,154 @@ export async function requestPaytrOfficialLink(params: {
 
 /**
  * Constant-time HMAC-SHA256 verification for PayTR server-to-server callback webhooks.
- * Formula: Base64(HMAC-SHA256(merchant_oid + merchant_salt + status + total_amount, merchant_key))
+ * Supports both:
+ *  - PayTR iFrame API: Base64(HMAC-SHA256(merchant_oid + merchant_salt + status + total_amount, merchant_key))
+ *  - PayTR Link API:   Base64(HMAC-SHA256(callback_id + merchant_oid + merchant_salt + status + total_amount, merchant_key))
  */
 export function verifyPaytrCallbackHash(params: {
   merchantOid: string;
+  callbackId?: string;
   merchantSalt: string;
   merchantKey: string;
   status: string;
   totalAmount: string;
   receivedHash: string;
 }): boolean {
-  const { merchantOid, merchantSalt, merchantKey, status, totalAmount, receivedHash } = params;
-  if (!merchantOid || !merchantSalt || !merchantKey || !status || !totalAmount || !receivedHash) {
+  const { merchantOid, callbackId, merchantSalt, merchantKey, status, totalAmount, receivedHash } = params;
+  if ((!merchantOid && !callbackId) || !merchantSalt || !merchantKey || !status || !totalAmount || !receivedHash) {
     return false;
   }
-  const expected = crypto
-    .createHmac('sha256', merchantKey)
-    .update(`${merchantOid}${merchantSalt}${status}${totalAmount}`)
-    .digest('base64');
 
-  const expectedBuf = Buffer.from(expected, 'utf8');
   const receivedBuf = Buffer.from(String(receivedHash).trim(), 'utf8');
-  if (expectedBuf.length !== receivedBuf.length) {
-    return false;
+  const candidates: string[] = [];
+
+  // PayTR Link API official callback signature: callback_id + merchant_oid + merchant_salt + status + total_amount
+  if (callbackId && merchantOid) {
+    candidates.push(`${callbackId}${merchantOid}${merchantSalt}${status}${totalAmount}`);
   }
-  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+  // PayTR iFrame API official callback signature: merchant_oid + merchant_salt + status + total_amount
+  if (merchantOid) {
+    candidates.push(`${merchantOid}${merchantSalt}${status}${totalAmount}`);
+  }
+  // Fallback when only callback_id is supplied without merchant_oid
+  if (callbackId && !merchantOid) {
+    candidates.push(`${callbackId}${merchantSalt}${status}${totalAmount}`);
+  }
+
+  for (const payload of candidates) {
+    const expected = crypto
+      .createHmac('sha256', merchantKey)
+      .update(payload)
+      .digest('base64');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    if (expectedBuf.length === receivedBuf.length && crypto.timingSafeEqual(expectedBuf, receivedBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeDigits(raw?: string): string {
+  return String(raw || '').replace(/\D+/g, '').slice(-10);
+}
+
+async function resolvePaytrCustomerId(payment: PaytrPaymentRecord): Promise<string> {
+  const vkn = payment.vkn;
+  const directId = String(payment.customerId || '').trim();
+  const email = String(payment.customerEmail || '').trim().toLowerCase();
+  const phoneDigits = normalizeDigits(payment.customerPhone);
+  const nameLower = String(payment.customerName || '').trim().toLowerCase();
+
+  if (isMysqlActive()) {
+    try {
+      const pool = getPool();
+      if (directId) {
+        const [rows]: any = await pool.query(
+          'SELECT id FROM customers WHERE id = ? AND vkn = ? LIMIT 1',
+          [directId, vkn]
+        );
+        if (Array.isArray(rows) && rows.length > 0) return String(rows[0].id);
+      }
+      if (email) {
+        const [rows]: any = await pool.query(
+          'SELECT id FROM customers WHERE vkn = ? AND LOWER(TRIM(email)) = ? LIMIT 2',
+          [vkn, email]
+        );
+        if (Array.isArray(rows) && rows.length === 1) return String(rows[0].id);
+      }
+      if (phoneDigits.length >= 10) {
+        const [rows]: any = await pool.query(
+          'SELECT id, phone FROM customers WHERE vkn = ? AND phone IS NOT NULL AND phone <> ""',
+          [vkn]
+        );
+        if (Array.isArray(rows)) {
+          const matches = rows.filter((r: any) => normalizeDigits(r.phone) === phoneDigits);
+          if (matches.length === 1) return String(matches[0].id);
+        }
+      }
+      if (nameLower && nameLower !== 'müşteri' && nameLower !== 'perakende müşteri') {
+        const [rows]: any = await pool.query(
+          'SELECT id FROM customers WHERE vkn = ? AND (LOWER(TRIM(companyName)) = ? OR LOWER(TRIM(name)) = ?) LIMIT 2',
+          [vkn, nameLower, nameLower]
+        );
+        if (Array.isArray(rows) && rows.length === 1) return String(rows[0].id);
+      }
+    } catch {
+      // fallback below
+    }
+  }
+
+  const fbCustomers = getFallbackTable('customers', vkn);
+  if (directId) {
+    const exact = fbCustomers.find((c: any) => String(c.id) === directId);
+    if (exact) return String(exact.id);
+    return directId;
+  }
+  if (email) {
+    const matches = fbCustomers.filter((c: any) => String(c.email || '').trim().toLowerCase() === email);
+    if (matches.length === 1) return String(matches[0].id);
+  }
+  if (phoneDigits.length >= 10) {
+    const matches = fbCustomers.filter((c: any) => normalizeDigits(c.phone) === phoneDigits);
+    if (matches.length === 1) return String(matches[0].id);
+  }
+  if (nameLower && nameLower !== 'müşteri' && nameLower !== 'perakende müşteri') {
+    const matches = fbCustomers.filter(
+      (c: any) =>
+        String(c.companyName || '').trim().toLowerCase() === nameLower ||
+        String(c.name || '').trim().toLowerCase() === nameLower
+    );
+    if (matches.length === 1) return String(matches[0].id);
+  }
+  return '';
 }
 
 /**
  * Applies accounting side-effects once a PayTR payment is verified as 'success':
- * 1. Cash register (Kasa) income transaction
- * 2. Customer ledger (Cari Alacak/Tahsilat) + Customer balance update
+ * 1. Cash / Bank register (Kasa / Banka) income transaction + bank_accounts balance update
+ * 2. Customer ledger (Cari Tahsilat, negative amount) + Customer balance update
  * 3. Proposal approval (if module === 'teklif')
  * 4. Service ticket payment note (if module === 'ariza')
+ *
+ * Fully idempotent: deterministic IDs (PAYTR-CASH-* and PAYTR-CTX-*) prevent double-posting
+ * across PayTR webhook retries and manual accounting syncs.
  */
 export async function applyVerifiedPaytrPaymentEffects(
   payment: PaytrPaymentRecord,
   config: PaytrConfigRecord,
   paidAmountTry: number
-): Promise<void> {
+): Promise<PaytrAccountingSyncResult> {
   const vkn = payment.vkn;
   const nowIso = new Date().toISOString();
-  const todayStr = nowIso.slice(0, 10);
-  const amount = paidAmountTry > 0 ? paidAmountTry : payment.amount;
+  const mysqlDatetime = nowIso.slice(0, 19).replace('T', ' ');
+  const amount = Number((paidAmountTry > 0 ? paidAmountTry : payment.amount).toFixed(2));
+  const resolvedCustomerId = await resolvePaytrCustomerId(payment);
+
+  // Persist resolved customerId back onto payment record if it was discovered via email/phone/name
+  if (resolvedCustomerId && resolvedCustomerId !== payment.customerId) {
+    payment.customerId = resolvedCustomerId;
+    await savePaytrPayment({ ...payment, customerId: resolvedCustomerId, updatedAt: nowIso }).catch(() => {});
+  }
 
   const moduleLabels: Record<PaytrModule, string> = {
     teklif: 'Teklif',
@@ -832,90 +1069,151 @@ export async function applyVerifiedPaytrPaymentEffects(
     genel: 'Online Tahsilat',
   };
   const label = moduleLabels[payment.module] || 'PayTR';
-  const refSuffix = payment.entityId ? ` #${payment.entityId}` : '';
-  const desc = `PayTR Online Tahsilat (${label}${refSuffix}) - ${payment.customerName || 'Müşteri'} [${payment.merchantOid}]`;
+  const refSuffix = payment.entityId && payment.module !== 'cari' ? ` #${payment.entityId}` : '';
+  const installmentNote = payment.installmentCount > 1 ? ` · ${payment.installmentCount} Taksit` : '';
+  const desc = `PayTR Tahsilat (${label}${refSuffix}${installmentNote}) - ${payment.customerName || 'Müşteri'} [${payment.merchantOid}]`;
 
-  // 1. Record Kasa (cash_transactions) income
+  // 1. Record Kasa / Banka (cash_transactions) income + update bank_accounts balance if a bank account is selected
+  const targetAccountId =
+    config.defaultCashAccountId && config.defaultCashAccountId !== 'default'
+      ? config.defaultCashAccountId
+      : 'KASA';
   const cashTxId = `PAYTR-CASH-${payment.merchantOid}`.slice(0, 64);
   const cashTxRow = {
     id: cashTxId,
     vkn,
-    date: nowIso,
+    date: mysqlDatetime,
     type: 'Gelir',
     amount,
     description: desc,
     category: 'PayTR Sanal POS',
-    paymentMethod: 'Kredi Kartı (PayTR)',
-    accountId: config.defaultCashAccountId || 'default',
-    customerId: payment.customerId || null,
-    customerName: payment.customerName || null,
+    documentNo: payment.merchantOid,
+    accountId: targetAccountId,
+    customerId: resolvedCustomerId || null,
   };
+
+  let kasaInsertedNow = false;
+  let kasaAlreadyPosted = false;
 
   if (isMysqlActive()) {
     try {
       const pool = getPool();
-      await pool.query(
-        `INSERT IGNORE INTO cash_transactions (id, vkn, date, type, amount, description, category, paymentMethod, accountId)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          cashTxRow.id,
-          vkn,
-          cashTxRow.date,
-          cashTxRow.type,
-          cashTxRow.amount,
-          cashTxRow.description,
-          cashTxRow.category,
-          cashTxRow.paymentMethod,
-          cashTxRow.accountId,
-        ]
+      const [existingCash]: any = await pool.query(
+        'SELECT id FROM cash_transactions WHERE id = ? AND vkn = ? LIMIT 1',
+        [cashTxId, vkn]
       );
+      if (Array.isArray(existingCash) && existingCash.length > 0) {
+        kasaAlreadyPosted = true;
+      } else {
+        const [insCash]: any = await pool.query(
+          `INSERT IGNORE INTO cash_transactions (id, vkn, date, type, amount, category, description, documentNo, accountId, customerId)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            cashTxRow.id,
+            vkn,
+            cashTxRow.date,
+            cashTxRow.type,
+            cashTxRow.amount,
+            cashTxRow.category,
+            cashTxRow.description,
+            cashTxRow.documentNo,
+            cashTxRow.accountId,
+            cashTxRow.customerId,
+          ]
+        );
+        if ((insCash?.affectedRows ?? 0) > 0) {
+          kasaInsertedNow = true;
+          if (targetAccountId !== 'KASA') {
+            await pool.query(
+              `UPDATE bank_accounts SET balance = COALESCE(balance, 0) + ? WHERE id = ? AND vkn = ?`,
+              [amount, targetAccountId, vkn]
+            );
+          }
+        } else {
+          kasaAlreadyPosted = true;
+        }
+      }
     } catch (err) {
       if (!isMysqlFailoverError(err)) {
         console.error('PayTR cash_transactions insert error:', err);
       }
     }
   }
+
   const existingCashFb = getFallbackTable('cash_transactions', vkn).some(
     (r: any) => String(r.id) === cashTxId
   );
   if (!existingCashFb) {
     insertFallbackRow('cash_transactions', cashTxRow);
+    if (!isMysqlActive()) {
+      kasaInsertedNow = true;
+    }
+    if (targetAccountId !== 'KASA') {
+      const bankFb = getFallbackTable('bank_accounts', vkn).find(
+        (b: any) => String(b.id) === String(targetAccountId)
+      );
+      if (bankFb) {
+        updateFallbackRow('bank_accounts', bankFb.id, vkn, {
+          ...bankFb,
+          balance: Number(((Number(bankFb.balance) || 0) + amount).toFixed(2)),
+        });
+      }
+    }
+  } else if (!isMysqlActive()) {
+    kasaAlreadyPosted = true;
   }
 
-  // 2. Customer ledger transaction + balance update (if linked to a Cari)
-  if (payment.customerId) {
-    const custTxId = `PAYTR-CTX-${payment.merchantOid}`.slice(0, 64);
+  // 2. Customer ledger transaction (Cari Tahsilat) + balance update
+  const custTxId = `PAYTR-CTX-${payment.merchantOid}`.slice(0, 64);
+  let cariInsertedNow = false;
+  let cariAlreadyPosted = false;
+
+  if (resolvedCustomerId) {
+    // Esila Ticari Cari convention: Tahsilat uses type='Tahsilat' and negative amount (-Math.abs(amount)), reducing customer.balance
     const custTxRow = {
       id: custTxId,
       vkn,
-      customerId: payment.customerId,
-      date: todayStr,
-      type: 'Alacak',
-      amount,
+      customerId: resolvedCustomerId,
+      date: mysqlDatetime,
+      type: 'Tahsilat',
+      amount: -Math.abs(amount),
       description: desc,
+      documentNo: payment.merchantOid,
     };
 
     if (isMysqlActive()) {
       try {
         const pool = getPool();
-        const [insRes]: any = await pool.query(
-          `INSERT IGNORE INTO customer_transactions (id, vkn, customerId, date, type, amount, description)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [
-            custTxRow.id,
-            vkn,
-            custTxRow.customerId,
-            custTxRow.date,
-            custTxRow.type,
-            custTxRow.amount,
-            custTxRow.description,
-          ]
+        const [existingCtx]: any = await pool.query(
+          'SELECT id FROM customer_transactions WHERE id = ? AND vkn = ? LIMIT 1',
+          [custTxId, vkn]
         );
-        if (insRes?.affectedRows > 0) {
-          await pool.query(
-            `UPDATE customers SET balance = COALESCE(balance, 0) - ? WHERE id = ? AND vkn = ?`,
-            [amount, payment.customerId, vkn]
+        if (Array.isArray(existingCtx) && existingCtx.length > 0) {
+          cariAlreadyPosted = true;
+        } else {
+          const [insRes]: any = await pool.query(
+            `INSERT IGNORE INTO customer_transactions (id, vkn, customerId, date, type, amount, description, documentNo)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              custTxRow.id,
+              vkn,
+              custTxRow.customerId,
+              custTxRow.date,
+              custTxRow.type,
+              custTxRow.amount,
+              custTxRow.description,
+              custTxRow.documentNo,
+            ]
           );
+          if ((insRes?.affectedRows ?? 0) > 0) {
+            cariInsertedNow = true;
+            await pool.query(
+              `UPDATE customers SET balance = COALESCE(balance, 0) - ? WHERE id = ? AND vkn = ?`,
+              [amount, resolvedCustomerId, vkn]
+            );
+          } else {
+            cariAlreadyPosted = true;
+          }
         }
       } catch (err) {
         if (!isMysqlFailoverError(err)) {
@@ -929,8 +1227,11 @@ export async function applyVerifiedPaytrPaymentEffects(
     );
     if (!existingCtxFb) {
       insertFallbackRow('customer_transactions', custTxRow);
+      if (!isMysqlActive()) {
+        cariInsertedNow = true;
+      }
       const custFb = getFallbackTable('customers', vkn).find(
-        (c: any) => String(c.id) === String(payment.customerId)
+        (c: any) => String(c.id) === String(resolvedCustomerId)
       );
       if (custFb) {
         updateFallbackRow(
@@ -940,6 +1241,8 @@ export async function applyVerifiedPaytrPaymentEffects(
           { ...custFb, balance: Number(((Number(custFb.balance) || 0) - amount).toFixed(2)) }
         );
       }
+    } else if (!isMysqlActive()) {
+      cariAlreadyPosted = true;
     }
   }
 
@@ -950,7 +1253,7 @@ export async function applyVerifiedPaytrPaymentEffects(
         const pool = getPool();
         await pool.query(
           `UPDATE proposals SET status = 'Onaylandı', updatedAt = ? WHERE id = ? AND vkn = ? AND status = 'Bekliyor'`,
-          [nowIso, payment.entityId, vkn]
+          [mysqlDatetime, payment.entityId, vkn]
         );
       } catch (err) {
         if (!isMysqlFailoverError(err)) {
@@ -999,4 +1302,16 @@ export async function applyVerifiedPaytrPaymentEffects(
       updateFallbackRow('service_tickets', tktFb.id, vkn, { ...tktFb, resolutionNotes: nextNotes });
     }
   }
+
+  return {
+    kasaPosted: kasaInsertedNow || kasaAlreadyPosted,
+    kasaAlreadyPosted,
+    kasaAccountId: targetAccountId,
+    cashTxId,
+    cariPosted: cariInsertedNow || cariAlreadyPosted,
+    cariAlreadyPosted,
+    customerId: resolvedCustomerId,
+    customerTxId: resolvedCustomerId ? custTxId : '',
+    amount,
+  };
 }

@@ -18,9 +18,11 @@ import {
   fetchPaytrConfig,
   fetchPaytrPayments,
   savePaytrConfigClient,
+  syncPaytrPaymentAccounting,
   testPaytrConnectionClient,
   type PaytrPaymentItem,
 } from '../lib/paytrClient';
+import { refreshAccountingFromServer } from '../lib/store';
 
 interface PaytrSettingsPanelProps {
   cashAccounts?: Array<{ id: string; name: string }>;
@@ -52,6 +54,7 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
 
   const [recentPayments, setRecentPayments] = useState<PaytrPaymentItem[]>([]);
   const [loadingPayments, setLoadingPayments] = useState(false);
+  const [syncingOid, setSyncingOid] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -163,6 +166,35 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
     }
   };
 
+  const handleSyncAccounting = async (payment: PaytrPaymentItem) => {
+    setSyncingOid(payment.merchantOid);
+    try {
+      const res = await syncPaytrPaymentAccounting(payment.merchantOid);
+      if (res.success) {
+        if (res.payment) {
+          setRecentPayments((prev) =>
+            prev.map((item) => (item.merchantOid === payment.merchantOid ? res.payment! : item))
+          );
+        }
+        await refreshAccountingFromServer();
+        const kasaTxt = res.accounting?.kasaPosted ? 'Kasa/Banka' : '';
+        const cariTxt = res.accounting?.cariPosted ? 'Cari' : '';
+        const parts = [cariTxt, kasaTxt].filter(Boolean).join(' ve ');
+        toast.success(
+          parts
+            ? `PayTR tahsilatı ${parts} kayıtlarına işlendi.`
+            : res.message || 'Tahsilat kayıtları güncellendi.'
+        );
+      } else {
+        toast.error(res.error || 'Cari ve kasa aktarımı yapılamadı.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Aktarım sırasında hata oluştu.');
+    } finally {
+      setSyncingOid(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="py-10 text-center text-sm text-slate-500">PayTR ayarları yükleniyor...</div>
@@ -195,6 +227,27 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
           />
           <span className="text-sm font-semibold text-slate-800">PayTR Aktif</span>
         </label>
+      </div>
+
+      {/* PayTR Merchant Application Banner */}
+      <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="text-sm font-bold text-slate-900">
+            Henüz PayTR Sanal POS hesabınız yok mu?
+          </div>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Ücretsiz üye işyeri başvurusu yaparak Mağaza No, Parola ve Gizli Anahtar bilgilerinizi hemen alabilirsiniz.
+          </p>
+        </div>
+        <a
+          href="https://www.paytr.com/uye-isyeri-olun/d7ecaf090c6db23e46bdb97c3ca82b27de77f629877ebdf15b553da3fe454ff1"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-colors shrink-0"
+        >
+          <ExternalLink className="w-4 h-4" />
+          PayTR Üye İşyeri Başvurusu Yap
+        </a>
       </div>
 
       {/* Credentials Form */}
@@ -453,11 +506,15 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
                   <th className="px-4 py-2.5 font-semibold">Müşteri</th>
                   <th className="px-4 py-2.5 font-semibold text-right">Tutar</th>
                   <th className="px-4 py-2.5 font-semibold">Durum</th>
-                  <th className="px-4 py-2.5 font-semibold text-right">Bağlantı</th>
+                  <th className="px-4 py-2.5 font-semibold">Cari / Kasa</th>
+                  <th className="px-4 py-2.5 font-semibold text-right">İşlem</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {recentPayments.map((p) => (
+                {recentPayments.map((p) => {
+                  const needsAccountingSync =
+                    p.status === 'success' && (!p.kasaPosted || (Boolean(p.customerId) && !p.cariPosted));
+                  return (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap tabular-nums">
                       {new Date(p.createdAt).toLocaleString('tr-TR', {
@@ -477,7 +534,7 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
                       <div className="text-[11px] text-slate-500 truncate max-w-[200px]">{p.title}</div>
                     </td>
                     <td className="px-4 py-2.5 text-right font-bold tabular-nums text-slate-900">
-                      {(p.amount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}{' '}
+                      {(p.paidAmount > 0 ? p.paidAmount : p.amount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}{' '}
                       {p.currency === 'TL' ? '₺' : p.currency}
                     </td>
                     <td className="px-4 py-2.5">
@@ -495,22 +552,66 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {(p.paytrLinkUrl || p.hostedLinkUrl) && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await copyToClipboard(p.paytrLinkUrl || p.hostedLinkUrl);
-                            toast.success('Ödeme linki kopyalandı.');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
-                        >
-                          <ExternalLink className="w-3 h-3" /> Linki Kopyala
-                        </button>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {p.status === 'success' ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                              p.kasaPosted
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-700 border border-amber-200'
+                            }`}
+                          >
+                            {p.kasaPosted ? 'Kasa ✓' : 'Kasa Bekliyor'}
+                          </span>
+                          {p.customerId ? (
+                            <span
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                                p.cariPosted
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+                              }`}
+                            >
+                              {p.cariPosted ? 'Cari ✓' : 'Cari Bekliyor'}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Cari yok</span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Onay bekleniyor</span>
                       )}
                     </td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {needsAccountingSync && (
+                          <button
+                            type="button"
+                            disabled={syncingOid === p.merchantOid}
+                            onClick={() => handleSyncAccounting(p)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${syncingOid === p.merchantOid ? 'animate-spin' : ''}`} />
+                            Cari &amp; Kasaya İşle
+                          </button>
+                        )}
+                        {(p.paytrLinkUrl || p.hostedLinkUrl) && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await copyToClipboard(p.paytrLinkUrl || p.hostedLinkUrl);
+                              toast.success('Ödeme linki kopyalandı.');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+                          >
+                            <ExternalLink className="w-3 h-3" /> Linki Kopyala
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -51,6 +51,21 @@ export interface PaytrPaymentItem {
   testMode: boolean;
   createdAt: string;
   paidAt: string;
+  kasaPosted?: boolean;
+  cariPosted?: boolean;
+  kasaAccountId?: string;
+}
+
+export interface PaytrAccountingSyncResult {
+  kasaPosted: boolean;
+  kasaAlreadyPosted: boolean;
+  kasaAccountId: string;
+  cashTxId: string;
+  cariPosted: boolean;
+  cariAlreadyPosted: boolean;
+  customerId: string;
+  customerTxId: string;
+  amount: number;
 }
 
 export async function fetchPaytrConfig(): Promise<{
@@ -214,5 +229,21 @@ export async function fetchPaytrPaymentStatus(
   merchantOid: string
 ): Promise<{ success: boolean; payment?: PaytrPaymentItem; error?: string }> {
   const res = await apiFetch(`/api/paytr/payments/${encodeURIComponent(merchantOid)}`);
+  return res.json();
+}
+
+export async function syncPaytrPaymentAccounting(
+  merchantOid: string
+): Promise<{
+  success: boolean;
+  payment?: PaytrPaymentItem;
+  accounting?: PaytrAccountingSyncResult;
+  message?: string;
+  error?: string;
+}> {
+  const res = await apiFetch(`/api/paytr/payments/${encodeURIComponent(merchantOid)}/sync-accounting`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
   return res.json();
 }

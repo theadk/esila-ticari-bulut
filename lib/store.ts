@@ -608,6 +608,48 @@ export const refreshProposalsFromServer = async () => {
   }
 };
 
+export const refreshAccountingFromServer = async () => {
+  try {
+    invalidateApiCache();
+    const [custRes, ctxRes, cashRes, bankRes] = await Promise.all([
+      apiFetch('/api/customers'),
+      apiFetch('/api/customer_transactions'),
+      apiFetch('/api/cash_transactions'),
+      apiFetch('/api/bank_accounts'),
+    ]);
+
+    if (custRes.ok) {
+      const data = await custRes.json();
+      if (Array.isArray(data)) {
+        globalCustomers = data
+          .map((d: any) => normalizeCustomerRecord(d))
+          .filter((c: Customer) => !pendingCustomerDeletes.has(String(c.id)));
+      }
+    }
+    if (ctxRes.ok) {
+      const data = await ctxRes.json();
+      if (Array.isArray(data)) {
+        globalTransactions = data.map((d: any) => ({ ...d, amount: Number(d.amount) || 0 }));
+      }
+    }
+    if (cashRes.ok) {
+      const data = await cashRes.json();
+      if (Array.isArray(data)) {
+        globalCashTransactions = data.map((d: any) => ({ ...d, amount: Number(d.amount) || 0 }));
+      }
+    }
+    if (bankRes.ok) {
+      const data = await bankRes.json();
+      if (Array.isArray(data)) {
+        globalBankAccounts = data.map((b: any) => ({ ...b, balance: Number(b.balance) || 0 }));
+      }
+    }
+    emit();
+  } catch (e) {
+    console.error('refreshAccountingFromServer error:', e);
+  }
+};
+
 export async function initializeStore(force = false): Promise<any> {
   const currentTenantId = typeof window !== 'undefined' ? (localStorage.getItem('esila_tenant_id') || '1111111111') : '1111111111';
   const isTenantSwitch = Boolean(lastBootstrappedTenantId && lastBootstrappedTenantId !== currentTenantId);
@@ -1052,6 +1094,7 @@ export const useAppStore = () => {
     },
     get proposals() { return globalProposals; },
     refreshProposals: refreshProposalsFromServer,
+    refreshAccounting: refreshAccountingFromServer,
     setProposals(updater: any) {
       const old = [...globalProposals];
       globalProposals = typeof updater === 'function' ? updater(globalProposals) : updater;
