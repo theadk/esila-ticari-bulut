@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import fs from 'fs';
 import { notifyAdminDbDisconnect } from './mailer.js';
 import { ALLOWED_TABLES, isValidSqlIdentifier } from './security.js';
+import { resolveExternalXml } from './fallbackDb.js';
 
 let pool: mysql.Pool | null = null;
 let isDummyPool = false;
@@ -204,7 +205,7 @@ export function ensureAutoReconnect() {
     const targetUrl = (configuredDatabaseUrl || process.env.DATABASE_URL || '').trim();
     if (!targetUrl || !targetUrl.startsWith('mysql')) return;
     if (isReconnecting) return;
-    if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql') && !isDummyPool && !lastDbError) {
+    if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mysql') && !isDummyPool && mysqlInitialized && !lastDbError) {
       return;
     }
     isReconnecting = true;
@@ -212,13 +213,7 @@ export function ensureAutoReconnect() {
       const check = await testMysqlConnection(targetUrl);
       if (check.success) {
         await resetPool(targetUrl);
-        try {
-          await syncMissingDataToMysql(getPool());
-        } catch {
-          // ignore sync errors
-        }
-        mysqlInitialized = true;
-        lastDbError = null;
+        await initDb();
         console.log('Connected to live MySQL successfully.');
       }
     } finally {
@@ -282,7 +277,10 @@ export function getPool() {
           const startTime = Date.now();
           try {
             const res = await originalQuery(...args);
-            lastDbError = null;
+            if (!isDummyPool) {
+              mysqlInitialized = true;
+              lastDbError = null;
+            }
             return res;
           } catch (error: any) {
             const isConnectionError = error.code === 'ETIMEDOUT' || 
@@ -413,6 +411,11 @@ export async function initDb() {
 
   const client = getPool();
   try {
+    // 0. Verify live MySQL connectivity immediately so MySQL is marked active before DDL/migrations run
+    await client.query('SELECT 1');
+    mysqlInitialized = true;
+    lastDbError = null;
+
     // 1. Create migrations tracking table
     await client.query(`
       CREATE TABLE IF NOT EXISTS _migrations (
@@ -644,6 +647,64 @@ export async function initDb() {
               if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
                 console.warn('030_add_tenant_contact_columns skipped:', e?.message);
               }
+            }
+          }
+        }
+      },
+      {
+        name: '032_relax_enums_and_user_username_index',
+        up: async () => {
+          const alterStatements = [
+            "ALTER TABLE tenants MODIFY COLUMN package VARCHAR(100) DEFAULT 'Yıllık';",
+            "ALTER TABLE tenants MODIFY COLUMN status VARCHAR(50) DEFAULT 'Bekliyor';",
+            "ALTER TABLE users MODIFY COLUMN role VARCHAR(50) DEFAULT 'Kullanıcı';",
+            "ALTER TABLE users MODIFY COLUMN status VARCHAR(50) DEFAULT 'Aktif';",
+            "ALTER TABLE cash_transactions MODIFY COLUMN type VARCHAR(50);",
+            "ALTER TABLE personnel MODIFY COLUMN employmentStatus VARCHAR(50);",
+            "ALTER TABLE personnel_records MODIFY COLUMN type VARCHAR(50);",
+            "ALTER TABLE email_logs MODIFY COLUMN status VARCHAR(50);"
+          ];
+          for (const stmt of alterStatements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146 && e?.code !== 'ER_BAD_FIELD_ERROR' && e?.errno !== 1054) {
+                console.warn('032_relax_enums_and_user_username_index alter skipped:', e?.message);
+              }
+            }
+          }
+          // Drop single-column global UNIQUE index on users(username) so multiple tenants can share usernames like 'admin'
+          try {
+            const [idxRows]: any = await client.query('SHOW INDEX FROM users');
+            if (Array.isArray(idxRows)) {
+              const colsByKey = new Map<string, { nonUnique: number; cols: string[] }>();
+              for (const r of idxRows) {
+                const keyName = String(r.Key_name || '');
+                if (!keyName || keyName === 'PRIMARY') continue;
+                const entry = colsByKey.get(keyName) || { nonUnique: Number(r.Non_unique), cols: [] };
+                entry.cols.push(String(r.Column_name || '').toLowerCase());
+                colsByKey.set(keyName, entry);
+              }
+              for (const [keyName, info] of colsByKey.entries()) {
+                if (info.nonUnique === 0 && info.cols.length === 1 && info.cols[0] === 'username' && isValidSqlIdentifier(keyName)) {
+                  try {
+                    await client.query(`ALTER TABLE users DROP INDEX \`${keyName}\``);
+                  } catch (dropErr: any) {
+                    console.warn(`Could not drop global users username index ${keyName}:`, dropErr?.message);
+                  }
+                }
+              }
+            }
+            try {
+              await client.query('CREATE INDEX idx_users_vkn_username ON users (vkn, username)');
+            } catch (idxErr: any) {
+              if (idxErr?.errno !== 1061 && idxErr?.code !== 'ER_DUP_KEYNAME') {
+                console.warn('idx_users_vkn_username creation skipped:', idxErr?.message);
+              }
+            }
+          } catch (e: any) {
+            if (e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+              console.warn('032_relax_enums_and_user_username_index index check skipped:', e?.message);
             }
           }
         }
@@ -1617,12 +1678,14 @@ export async function initDb() {
         console.log(`Running migration: ${migration.name}`);
         try {
           await migration.up();
-          await client.query('INSERT INTO _migrations (name) VALUES (?)', [migration.name]);
+          await client.query('INSERT IGNORE INTO _migrations (name) VALUES (?)', [migration.name]);
           console.log(`Migration completed: ${migration.name}`);
-        } catch (error) {
-          console.error(`Migration failed: ${migration.name}`, error);
-          // If a migration fails, we stop the sequence to avoid cascading issues.
-          throw error; 
+        } catch (error: any) {
+          console.error(`Migration failed: ${migration.name}`, error?.message || error);
+          // Only abort & fail over on actual MySQL connection errors; NEVER disable MySQL for non-fatal schema warnings
+          if (isMysqlFailoverError(error)) {
+            throw error;
+          }
         }
       }
     }
@@ -2042,100 +2105,277 @@ export async function initDb() {
       console.error('CREATE job_applications or new tables:', e.message);
     }
 
-    // Ensure all tenants and their records from backup.json exist in MySQL (INSERT IGNORE)
-    await syncMissingDataToMysql(client);
-
-    console.log("Database initialized successfully (185.81.155.36:3306 / esilayaz_esilaticari).");
+    const activeOpts = parseMysqlConnectionOptions();
     mysqlInitialized = true;
     lastDbError = null;
+    console.log(`Database initialized successfully (${activeOpts.host}:${activeOpts.port} / ${activeOpts.database}).`);
+
+    // Ensure all tenants and their records from local_db.json / backup.json exist in MySQL
+    const syncSummary = await syncMissingDataToMysql(client, { overwriteExisting: false });
+    if (syncSummary.totalSynced > 0 || syncSummary.totalFailed > 0) {
+      console.log(
+        `[MySQL Sync] ${syncSummary.sourceFile || 'local_db.json'} -> MySQL tamamlandı: ${syncSummary.totalSynced} kayıt aktarıldı, ${syncSummary.totalFailed} hata.`
+      );
+    }
   } catch (err: any) {
-    mysqlInitialized = false;
-    lastDbError = {
-      code: err?.code,
-      message: err?.message || String(err),
-      timestamp: new Date().toISOString(),
-      hint: buildErrorHint(err),
-    };
-    process.env.DATABASE_URL = '';
-    console.log('Active mirror of esilayaz_esilaticari loaded while 185.81.155.36:3306 reconnects:', err?.message || err);
-    notifyAdminDbDisconnect(err, 'Veritabanı Başlangıç Kurulumu (initDb)').catch(() => {});
-    ensureAutoReconnect();
+    if (isMysqlFailoverError(err)) {
+      mysqlInitialized = false;
+      lastDbError = {
+        code: err?.code,
+        message: err?.message || String(err),
+        timestamp: new Date().toISOString(),
+        hint: buildErrorHint(err),
+      };
+      process.env.DATABASE_URL = '';
+      console.log('MySQL connection unavailable; switched to local_db.json mirror while auto-reconnect retries:', err?.message || err);
+      notifyAdminDbDisconnect(err, 'Veritabanı Başlangıç Kurulumu (initDb)').catch(() => {});
+      ensureAutoReconnect();
+    } else {
+      console.error('initDb non-connection warning (keeping active MySQL connection):', err?.message || err);
+    }
   }
 }
 
-async function syncMissingDataToMysql(client: mysql.Pool) {
+function normalizeValueForMysqlColumn(rawVal: any, colTypeRaw: string): any {
+  const colType = String(colTypeRaw || '').toLowerCase();
+  if (rawVal === undefined || rawVal === null) return null;
+
+  if (typeof rawVal === 'object') {
+    if (rawVal instanceof Date) {
+      if (Number.isNaN(rawVal.getTime())) return null;
+      const iso = rawVal.toISOString();
+      return colType === 'date' ? iso.slice(0, 10) : iso.slice(0, 19).replace('T', ' ');
+    }
+    return JSON.stringify(rawVal);
+  }
+
+  if (colType.includes('datetime') || colType.includes('timestamp')) {
+    const str = String(rawVal).trim();
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(str)) return str.slice(0, 19);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return `${str} 00:00:00`;
+    const parsed = new Date(str);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 19).replace('T', ' ');
+    }
+    return null;
+  }
+
+  if (colType === 'date') {
+    const str = String(rawVal).trim();
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+    const parsed = new Date(str);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 10);
+    }
+    return null;
+  }
+
+  if (colType.startsWith('tinyint(1)') || colType === 'bit(1)' || colType === 'boolean') {
+    if (typeof rawVal === 'boolean') return rawVal ? 1 : 0;
+    if (typeof rawVal === 'number') return rawVal ? 1 : 0;
+    const s = String(rawVal).trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes' || s === 'evet') return 1;
+    if (s === 'false' || s === '0' || s === 'no' || s === 'hayır' || s === '') return 0;
+    return Number(rawVal) ? 1 : 0;
+  }
+
+  if (
+    colType.startsWith('int') ||
+    colType.startsWith('bigint') ||
+    colType.startsWith('smallint') ||
+    colType.startsWith('mediumint') ||
+    colType.startsWith('tinyint') ||
+    colType.startsWith('decimal') ||
+    colType.startsWith('float') ||
+    colType.startsWith('double') ||
+    colType.startsWith('numeric')
+  ) {
+    if (typeof rawVal === 'boolean') return rawVal ? 1 : 0;
+    if (rawVal === '') return null;
+    const n = Number(rawVal);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  if (typeof rawVal === 'boolean') {
+    return rawVal ? 1 : 0;
+  }
+
+  return rawVal;
+}
+
+export interface SyncToMysqlReport {
+  success: boolean;
+  sourceFile: string | null;
+  totalSynced: number;
+  totalFailed: number;
+  tables: Record<string, { total: number; synced: number; failed: number; sampleError?: string }>;
+  error?: string;
+}
+
+export async function syncMissingDataToMysql(
+  client: mysql.Pool,
+  options?: { overwriteExisting?: boolean }
+): Promise<SyncToMysqlReport> {
+  const report: SyncToMysqlReport = {
+    success: false,
+    sourceFile: null,
+    totalSynced: 0,
+    totalFailed: 0,
+    tables: {},
+  };
+
   try {
-    const backupFile = fs.existsSync('local_db.json') ? 'local_db.json' : fs.existsSync('backup.json') ? 'backup.json' : null;
-    if (!backupFile) return;
+    const backupFile = fs.existsSync('local_db.json')
+      ? 'local_db.json'
+      : fs.existsSync('backup.json')
+        ? 'backup.json'
+        : null;
+    if (!backupFile) {
+      report.success = true;
+      return report;
+    }
+    report.sourceFile = backupFile;
+
     const raw = fs.readFileSync(backupFile, 'utf8');
     const data = JSON.parse(raw);
-    if (!data || typeof data !== 'object') return;
+    if (!data || typeof data !== 'object') {
+      report.success = true;
+      return report;
+    }
+
+    const overwriteExisting = Boolean(options?.overwriteExisting);
 
     // Priority order: tenants and users first, then all remaining allowed tables in local_db.json
     const allKeys = Object.keys(data);
-    const orderedTables = [
+    const priorityTables = [
       'tenants',
       'users',
       'settings',
+      'license_packages',
+      'superadmin_auth',
       'categories',
       'brands',
       'warehouses',
       'customers',
       'products',
-      ...allKeys.filter(
-        (k) =>
-          !['tenants', 'users', 'settings', 'categories', 'brands', 'warehouses', 'customers', 'products'].includes(k)
-      ),
+    ];
+    const orderedTables = [
+      ...priorityTables,
+      ...allKeys.filter((k) => !priorityTables.includes(k)),
     ];
 
-    for (const table of orderedTables) {
-      if (!ALLOWED_TABLES.has(table) || !isValidSqlIdentifier(table)) continue;
-      const rows = Array.isArray(data[table]) ? data[table] : [];
-      if (rows.length === 0) continue;
+    const SYNC_EXTRA_TABLES = new Set([
+      'license_packages',
+      'superadmin_auth',
+      'verification_logs',
+      'paytr_configs',
+      'paytr_payments',
+    ]);
 
-      let validCols: Set<string>;
+    const conn = await client.getConnection();
+    try {
       try {
-        const [colRows]: any = await client.query(`SHOW COLUMNS FROM \`${table}\``);
-        validCols = new Set((colRows || []).map((c: any) => String(c.Field)));
+        await conn.query('SET FOREIGN_KEY_CHECKS = 0');
       } catch {
-        // Table does not exist in MySQL yet; skip safely
-        continue;
+        // ignore if restricted
       }
-      if (validCols.size === 0) continue;
 
-      for (const row of rows) {
-        if (!row || typeof row !== 'object') continue;
-        if (table === 'tenants' && !row.vkn) continue;
-        if (table !== 'tenants' && !row.id && table !== 'settings') continue;
+      for (const table of orderedTables) {
+        if ((!ALLOWED_TABLES.has(table) && !SYNC_EXTRA_TABLES.has(table)) || !isValidSqlIdentifier(table)) continue;
+        const rows = Array.isArray(data[table]) ? data[table] : [];
+        if (rows.length === 0) continue;
 
-        const cols: string[] = [];
-        const vals: any[] = [];
-        for (const [k, rawVal] of Object.entries(row)) {
-          if (!validCols.has(k) || !isValidSqlIdentifier(k)) continue;
-          if (rawVal === undefined) continue;
-          cols.push(`\`${k}\``);
-          if (rawVal !== null && typeof rawVal === 'object') {
-            vals.push(JSON.stringify(rawVal));
-          } else if (typeof rawVal === 'boolean') {
-            vals.push(rawVal ? 1 : 0);
-          } else {
-            vals.push(rawVal);
+        const colTypeMap = new Map<string, string>();
+        const colCaseMap = new Map<string, string>();
+        try {
+          const [colRows]: any = await conn.query(`SHOW COLUMNS FROM \`${table}\``);
+          for (const c of colRows || []) {
+            const fieldName = String(c.Field);
+            colTypeMap.set(fieldName, String(c.Type || ''));
+            colCaseMap.set(fieldName.toLowerCase(), fieldName);
+          }
+        } catch {
+          // Table does not exist in MySQL yet; skip safely
+          continue;
+        }
+        if (colTypeMap.size === 0) continue;
+
+        const tableStat: { total: number; synced: number; failed: number; sampleError?: string } = {
+          total: rows.length,
+          synced: 0,
+          failed: 0,
+        };
+
+        for (const rawRow of rows) {
+          if (!rawRow || typeof rawRow !== 'object') continue;
+          const row = resolveExternalXml(rawRow);
+          if (table === 'tenants' && !row.vkn) continue;
+          if (table === 'paytr_configs' && !row.vkn) continue;
+          if (table !== 'tenants' && table !== 'paytr_configs' && !row.id && table !== 'settings') continue;
+
+          const colMap = new Map<string, any>();
+          for (const [k, rawVal] of Object.entries(row)) {
+            if (rawVal === undefined) continue;
+            const exactCol = colTypeMap.has(k) ? k : colCaseMap.get(k.toLowerCase());
+            if (!exactCol || !isValidSqlIdentifier(exactCol)) continue;
+            const colType = colTypeMap.get(exactCol) || '';
+            colMap.set(exactCol, normalizeValueForMysqlColumn(rawVal, colType));
+          }
+
+          if (colMap.size === 0) continue;
+
+          const colNames = Array.from(colMap.keys());
+          const vals = colNames.map((c) => colMap.get(c));
+          const colsSql = colNames.map((c) => `\`${c}\``).join(', ');
+          const placeholders = colNames.map(() => '?').join(', ');
+
+          const sql = overwriteExisting
+            ? `INSERT INTO \`${table}\` (${colsSql}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${
+                colNames
+                  .filter((c) => c !== 'id' && !((table === 'tenants' || table === 'paytr_configs') && c === 'vkn'))
+                  .map((c) => `\`${c}\` = VALUES(\`${c}\`)`)
+                  .join(', ') || `\`${colNames[0]}\` = VALUES(\`${colNames[0]}\`)`
+              }`
+            : `INSERT IGNORE INTO \`${table}\` (${colsSql}) VALUES (${placeholders})`;
+
+          try {
+            const [result]: any = await conn.query(sql, vals);
+            if ((result?.affectedRows ?? 0) > 0) {
+              tableStat.synced += 1;
+              report.totalSynced += 1;
+            }
+          } catch (rowErr: any) {
+            tableStat.failed += 1;
+            report.totalFailed += 1;
+            if (!tableStat.sampleError) {
+              tableStat.sampleError = rowErr?.message || String(rowErr);
+            }
           }
         }
-        if (cols.length === 0) continue;
 
-        const placeholders = cols.map(() => '?').join(', ');
-        try {
-          await client.query(
-            `INSERT IGNORE INTO \`${table}\` (${cols.join(', ')}) VALUES (${placeholders})`,
-            vals
+        report.tables[table] = tableStat;
+        if (tableStat.failed > 0) {
+          console.warn(
+            `[MySQL Sync] Tablo ${table}: ${tableStat.synced}/${tableStat.total} aktarıldı, ${tableStat.failed} hata. İlk hata: ${tableStat.sampleError}`
           );
-        } catch {
-          // ignore individual row errors during failover catch-up
         }
       }
+    } finally {
+      try {
+        await conn.query('SET FOREIGN_KEY_CHECKS = 1');
+      } catch {
+        // ignore
+      }
+      conn.release();
     }
-  } catch (err) {
-    console.warn('syncMissingDataToMysql warning:', err);
+
+    report.success = true;
+    return report;
+  } catch (err: any) {
+    console.warn('syncMissingDataToMysql warning:', err?.message || err);
+    report.error = err?.message || String(err);
+    return report;
   }
 }

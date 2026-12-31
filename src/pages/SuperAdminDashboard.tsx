@@ -742,6 +742,47 @@ export const SuperAdminDashboard: React.FC<{
     });
   };
 
+  const [isSyncingLocalToMysql, setIsSyncingLocalToMysql] = useState(false);
+  const [lastLocalSyncSummary, setLastLocalSyncSummary] = useState<string | null>(null);
+
+  const handleSyncLocalToMysql = (overwriteExisting: boolean) => {
+    setConfirmDialog({
+      title: overwriteExisting
+        ? 'local_db.json Verilerini MySQL Üzerine Yazarak Aktar'
+        : 'local_db.json Eksik Kayıtlarını MySQL Veritabanına Aktar',
+      message: overwriteExisting
+        ? 'Sunucudaki local_db.json dosyasındaki tüm firmalar, kullanıcılar ve tablolar aktif MySQL veritabanına aktarılacak; aynı ID’ye sahip mevcut kayıtlar local_db.json ile güncellenecektir.'
+        : 'Sunucudaki local_db.json dosyasındaki yalnızca MySQL’de eksik olan firmalar, kullanıcılar ve tüm tablo kayıtları güvenle MySQL’e aktarılacaktır.',
+      confirmLabel: 'MySQL’e Aktar',
+      tone: 'indigo',
+      onConfirm: async () => {
+        setIsSyncingLocalToMysql(true);
+        setLastLocalSyncSummary(null);
+        try {
+          const res = await adminFetch('/api/admin/sync-local-to-mysql', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ overwriteExisting }),
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            toast.success(data.message || 'MySQL aktarımı tamamlandı.');
+            setLastLocalSyncSummary(data.message || 'Aktarım tamamlandı.');
+            refreshAll();
+          } else {
+            const errMsg = data.error || data.message || 'MySQL aktarımı başarısız oldu.';
+            toast.error(errMsg);
+            setLastLocalSyncSummary(`Hata: ${errMsg}`);
+          }
+        } catch (e: any) {
+          toast.error('Bağlantı hatası: ' + (e?.message || ''));
+        } finally {
+          setIsSyncingLocalToMysql(false);
+        }
+      },
+    });
+  };
+
   const handleClearLogs = async () => {
     try {
       const res = await adminFetch('/api/admin/clear-logs', { method: 'POST' });
@@ -2368,6 +2409,43 @@ export const SuperAdminDashboard: React.FC<{
                 >
                   <Upload size={15} /> Son Gece Yedeğini Geri Yükle
                 </button>
+              </div>
+
+              <div className="border border-emerald-200 rounded-xl p-5 bg-emerald-50/40 flex flex-col justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2.5 text-emerald-900 mb-2">
+                    <Database size={20} />
+                    <h3 className="font-bold text-base">local_db.json → MySQL Aktar</h3>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Sunucudaki <code className="bg-white px-1 rounded">local_db.json</code> dosyasında birikmiş tüm firmaları,
+                    kullanıcıları ve kayıtları aktif MySQL veritabanına kayıpsız aktarır. Aktarım sonrası yeni kurulumda
+                    <code className="bg-white px-1 rounded">local_db.json</code> dosyasına bağımlılık kalmaz.
+                  </p>
+                  {lastLocalSyncSummary && (
+                    <div className="mt-2.5 text-xs font-medium text-emerald-800 bg-white border border-emerald-200 rounded-lg px-3 py-2">
+                      {lastLocalSyncSummary}
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={isSyncingLocalToMysql}
+                    onClick={() => handleSyncLocalToMysql(false)}
+                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Database size={14} /> {isSyncingLocalToMysql ? 'Aktarılıyor...' : 'Eksikleri Aktar'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSyncingLocalToMysql}
+                    onClick={() => handleSyncLocalToMysql(true)}
+                    className="py-2.5 px-3 border border-emerald-300 bg-white hover:bg-emerald-50 disabled:opacity-50 text-emerald-800 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Upload size={14} /> Tam Eşitle (Güncelle)
+                  </button>
+                </div>
               </div>
 
               <div className="border border-slate-200 rounded-xl p-5 bg-slate-50/40 flex flex-col justify-between gap-4">

@@ -6,10 +6,10 @@ CREATE TABLE IF NOT EXISTS tenants (
     name VARCHAR(255),
     email VARCHAR(255),
     modules JSON,
-    status ENUM('Bekliyor', 'Aktif', 'Pasif') DEFAULT 'Bekliyor',
+    status VARCHAR(50) DEFAULT 'Bekliyor',
     activationToken VARCHAR(255),
     isEsilaCustomer BOOLEAN DEFAULT FALSE,
-    package ENUM('Aylık', 'Yıllık', 'Sınırsız') DEFAULT 'Yıllık',
+    package VARCHAR(100) DEFAULT 'Yıllık',
     expirationDate DATETIME,
     sector VARCHAR(255),
     smsLimit INT DEFAULT 0,
@@ -24,13 +24,14 @@ CREATE TABLE IF NOT EXISTS users (
 
     id VARCHAR(255) PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
-    username VARCHAR(100) UNIQUE NOT NULL,
+    username VARCHAR(100) NOT NULL,
     email VARCHAR(255),
     passwordHash VARCHAR(255) NOT NULL,
-    role ENUM('Admin', 'Kullanıcı') DEFAULT 'Kullanıcı',
-    status ENUM('Aktif', 'Pasif') DEFAULT 'Aktif',
+    role VARCHAR(50) DEFAULT 'Kullanıcı',
+    status VARCHAR(50) DEFAULT 'Aktif',
     permissions JSON,
-    assignedWarehouse VARCHAR(50)
+    assignedWarehouse VARCHAR(50),
+    INDEX idx_users_vkn_username (vkn, username)
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -153,7 +154,7 @@ CREATE TABLE IF NOT EXISTS cash_transactions (
     vkn VARCHAR(50),
     id VARCHAR(255) PRIMARY KEY,
     date DATETIME,
-    type ENUM('Gelir', 'Gider'),
+    type VARCHAR(50),
     amount DECIMAL(15,2),
     category VARCHAR(255),
     description TEXT,
@@ -178,7 +179,7 @@ CREATE TABLE IF NOT EXISTS personnel (
     position VARCHAR(255),
     startDate DATE,
     endDate DATE,
-    employmentStatus ENUM('Aktif', 'Ayrıldı', 'İzinde'),
+    employmentStatus VARCHAR(50),
     salary DECIMAL(15,2),
     iban VARCHAR(50),
     socialSecurityNo VARCHAR(50),
@@ -195,7 +196,7 @@ CREATE TABLE IF NOT EXISTS personnel_records (
     id VARCHAR(255) PRIMARY KEY,
     personnelId VARCHAR(255),
     date DATETIME,
-    type ENUM('Maaş', 'Avans', 'Prim', 'Kesinti', 'Diğer'),
+    type VARCHAR(50),
     description TEXT,
     amount DECIMAL(15,2),
     FOREIGN KEY (personnelId) REFERENCES personnel(id) ON DELETE CASCADE
@@ -336,7 +337,7 @@ CREATE TABLE IF NOT EXISTS email_logs (
     vkn VARCHAR(50),
     recipient VARCHAR(255),
     subject VARCHAR(255),
-    status ENUM('Başarılı', 'Başarısız'),
+    status VARCHAR(50),
     errorMessage TEXT,
     date DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -1063,6 +1064,3 @@ CREATE TABLE IF NOT EXISTS enpara_mt940_transactions (
     UNIQUE KEY uniq_enp_tx_vkn_fp (vkn, fingerprint),
     INDEX idx_enp_tx_vkn_date (vkn, valueDate)
 );
-
-
-

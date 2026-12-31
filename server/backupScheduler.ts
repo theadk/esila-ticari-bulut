@@ -10,10 +10,15 @@ const BACKUPS_DIR = path.join(process.cwd(), 'backups');
 
 const tables = [
   "settings", "categories", "brands", "products", "warehouses", "stock_transfers",
-  "customers", "customer_transactions", "cash_transactions", "personnel", "personnel_records", 
-  "orders", "proposals", "reconciliations", "service_tickets", "e_invoices", 
-  "email_logs", "reminder_notes", "job_applications"
-]; // Notice users and tenants could be handled, but user is per-tenant, so let's include 'users' too.
+  "customers", "customer_transactions", "cash_transactions", "bank_accounts",
+  "boms", "work_orders", "personnel", "personnel_records", "payroll_approvals",
+  "orders", "proposals", "reconciliations", "service_tickets",
+  "e_invoices", "e_despatches", "e_producer_receipts",
+  "email_logs", "reminder_notes", "job_applications",
+  "purchase_requests", "cheque_notes", "notifications", "campaigns",
+  "meeting_notes", "attendance", "salary_adjustments", "personnel_tasks",
+  "documents", "waybills", "personnel_kpis"
+];
 
 const ALL_TABLES = ["users", ...tables];
 
@@ -40,8 +45,9 @@ async function runBackup() {
             }
         }
 
-        if (!tenants || tenants.length < 5) {
-            console.warn('[Backup] Firma sayısı beklenenden az olduğu için mevcut yedeklerin üzerine yazılması engellendi.');
+        const hasExistingGlobalBackup = fs.existsSync(path.join(process.cwd(), 'backup.json'));
+        if (!tenants || tenants.length === 0 || (!isMySQL && tenants.length <= 1 && hasExistingGlobalBackup)) {
+            console.warn('[Backup] Yedeklenecek yeterli firma bulunamadı veya yerel yedek koruma kuralı devrede; mevcut yedek korundu.');
             return;
         }
 

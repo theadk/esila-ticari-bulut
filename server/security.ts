@@ -397,6 +397,7 @@ const BLOCKED_PATH_PATTERNS = [
   /^\/\.env/i,
   /^\/\.git/i,
   /\/local_db\.json$/i,
+  /\/local_db_xml(?:\/|$)/i,
   /\/backup\.json$/i,
   /^\/backups\//i,
   /\/server\.ts$/i,

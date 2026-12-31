@@ -965,4 +965,3 @@ export interface InvoiceTemplateConfig {
   supportLine: string;
   footerText: string;
 }
-

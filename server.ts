@@ -1,3 +1,4 @@
+import "./server/loadEnv.js";
 import express from "express";
 import crypto from 'crypto';
 
@@ -28,14 +29,9 @@ function generateSecurePassword() {
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import { fileURLToPath } from "url";
-import { config as dotenvConfig } from "dotenv";
 import fs from "fs";
 
-if (fs.existsSync(".env")) {
-  dotenvConfig({ override: true });
-}
-
-import { getPool, initDb, getConfiguredDatabaseUrl, getLastDbError, resetPool, testMysqlConnection, isMysqlConnected, isMysqlFailoverError } from "./server/db.js";
+import { getPool, initDb, getConfiguredDatabaseUrl, getLastDbError, resetPool, testMysqlConnection, isMysqlConnected, isMysqlFailoverError, syncMissingDataToMysql } from "./server/db.js";
 import cors from "cors";
 import { sendMail, notifyAdminDbDisconnect, getDbAlertStatus, getAdminNotificationEmails } from "./server/mailer.js";
 import { startMailScheduler } from "./server/mailScheduler.js";
@@ -299,15 +295,16 @@ function updateEnvFileDatabaseUrl(newUrl: string) {
 }
 
 async function startServer() {
-  // Run remote MySQL initialization asynchronously so port 3000 binds immediately
-  initDb()
+  // Wait briefly (up to 8s) for initial MySQL connection & migration setup before serving requests
+  const initPromise = initDb()
     .then(() => {
-      console.log("Database initialized successfully.");
+      console.log("Database initialization routine finished.");
     })
     .catch((error) => {
       console.error("Failed to initialize database:", error);
       notifyAdminDbDisconnect(error, "Sunucu Başlangıcı (startServer)").catch(console.error);
     });
+  await Promise.race([initPromise, new Promise((resolve) => setTimeout(resolve, 8000))]);
   startMailScheduler();
   startBackupScheduler();
 
@@ -837,6 +834,44 @@ async function startServer() {
       res.status(500).json({
         success: false,
         message: String(error?.message || error),
+      });
+    }
+  });
+
+  app.post("/api/admin/sync-local-to-mysql", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const targetUrl = getConfiguredDatabaseUrl() || process.env.DATABASE_URL || "";
+      if (!targetUrl || !targetUrl.startsWith("mysql")) {
+        return res.status(400).json({
+          success: false,
+          error: "Aktif bir MySQL bağlantı adresi (DATABASE_URL) yapılandırılmamış.",
+        });
+      }
+      const connTest = await testMysqlConnection(targetUrl);
+      if (!connTest.success) {
+        return res.status(503).json({
+          success: false,
+          error: `MySQL sunucusuna bağlanılamadı: ${connTest.message}`,
+          hint: connTest.hint,
+        });
+      }
+      if (!isMysqlConnected()) {
+        await resetPool(targetUrl);
+        await initDb();
+      }
+      const overwriteExisting = Boolean(req.body?.overwriteExisting);
+      const report = await syncMissingDataToMysql(getPool(), { overwriteExisting });
+      return res.json({
+        success: report.success,
+        message: report.success
+          ? `${report.sourceFile || "local_db.json"} dosyasından MySQL'e ${report.totalSynced} kayıt aktarıldı (${report.totalFailed} hata).`
+          : `Aktarım tamamlanamadı: ${report.error || "Bilinmeyen hata"}`,
+        report,
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        error: error?.message || String(error),
       });
     }
   });
@@ -6565,10 +6600,15 @@ async function startServer() {
       const pool = getPool();
       await pool.query("DELETE FROM products WHERE id = ? AND vkn = ?", [
         id,
-        (req.headers["x-tenant-id"] as string) || "1111111111",
+        vkn,
       ]);
+      try { deleteFallbackRow("products", id, vkn); } catch {}
       res.json({ success: true });
-    } catch (e) {
+    } catch (e: any) {
+      if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(e)) {
+        deleteFallbackRow("products", id, vkn);
+        return res.json({ success: true });
+      }
       res.status(500).json({ error: String(e) });
     }
   });
@@ -6688,10 +6728,15 @@ async function startServer() {
       const pool = getPool();
       await pool.query("DELETE FROM categories WHERE id = ? AND vkn = ?", [
         id,
-        (req.headers["x-tenant-id"] as string) || "1111111111",
+        vkn,
       ]);
+      try { deleteFallbackRow("categories", id, vkn); } catch {}
       res.json({ success: true });
-    } catch (err) {
+    } catch (err: any) {
+      if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(err)) {
+        deleteFallbackRow("categories", id, vkn);
+        return res.json({ success: true });
+      }
       res.status(500).json({ error: String(err) });
     }
   });
@@ -6784,10 +6829,15 @@ async function startServer() {
       const pool = getPool();
       await pool.query("DELETE FROM brands WHERE id = ? AND vkn = ?", [
         req.params.id,
-        (req.headers["x-tenant-id"] as string) || "1111111111",
+        vkn,
       ]);
+      try { deleteFallbackRow("brands", req.params.id, vkn); } catch {}
       res.json({ success: true });
-    } catch (err) {
+    } catch (err: any) {
+      if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(err)) {
+        deleteFallbackRow("brands", req.params.id, vkn);
+        return res.json({ success: true });
+      }
       res.status(500).json({ error: String(err) });
     }
   });
@@ -7152,8 +7202,63 @@ async function startServer() {
         }
       }
       
+      try {
+        deleteFallbackRow("warehouses", req.params.id, vkn);
+        if (oldName) {
+          const fbProducts = getFallbackTable("products", vkn);
+          for (const p of fbProducts) {
+            let changed = false;
+            const nextProd = { ...p };
+            if (nextProd.warehouse === oldName) {
+              nextProd.warehouse = "";
+              changed = true;
+            }
+            if (Array.isArray(nextProd.warehouseStocks)) {
+              const filtered = nextProd.warehouseStocks.filter(
+                (ws: any) => ws.warehouseId !== oldName && ws.warehouseId !== req.params.id
+              );
+              if (filtered.length !== nextProd.warehouseStocks.length) {
+                nextProd.warehouseStocks = filtered;
+                nextProd.stock = filtered.reduce((sum: number, w: any) => sum + (Number(w.stock) || 0), 0);
+                changed = true;
+              }
+            }
+            if (changed) updateFallbackRow("products", nextProd.id, vkn, nextProd);
+          }
+        }
+      } catch {}
+
       res.json({ success: true });
-    } catch (err) {
+    } catch (err: any) {
+      if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(err)) {
+        const oldWhs = getFallbackTable("warehouses", vkn);
+        const oldWh = oldWhs.find((w: any) => w.id === req.params.id);
+        const oldName = oldWh?.name;
+        deleteFallbackRow("warehouses", req.params.id, vkn);
+        if (oldName) {
+          const fbProducts = getFallbackTable("products", vkn);
+          for (const p of fbProducts) {
+            let changed = false;
+            const nextProd = { ...p };
+            if (nextProd.warehouse === oldName) {
+              nextProd.warehouse = "";
+              changed = true;
+            }
+            if (Array.isArray(nextProd.warehouseStocks)) {
+              const filtered = nextProd.warehouseStocks.filter(
+                (ws: any) => ws.warehouseId !== oldName && ws.warehouseId !== req.params.id
+              );
+              if (filtered.length !== nextProd.warehouseStocks.length) {
+                nextProd.warehouseStocks = filtered;
+                nextProd.stock = filtered.reduce((sum: number, w: any) => sum + (Number(w.stock) || 0), 0);
+                changed = true;
+              }
+            }
+            if (changed) updateFallbackRow("products", nextProd.id, vkn, nextProd);
+          }
+        }
+        return res.json({ success: true });
+      }
       res.status(500).json({ error: String(err) });
     }
   });
@@ -7690,8 +7795,13 @@ async function startServer() {
         req.params.id,
         vkn,
       ]);
+      try { deleteFallbackRow("reconciliations", req.params.id, vkn); } catch {}
       res.json({ success: true });
-    } catch (e) {
+    } catch (e: any) {
+      if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(e)) {
+        deleteFallbackRow("reconciliations", req.params.id, vkn);
+        return res.json({ success: true });
+      }
       res.status(500).json({ error: String(e) });
     }
   });
@@ -7832,9 +7942,30 @@ async function startServer() {
         return res.json(resData);
       }
       const pool = getPool();
-      const [rows]: any = await pool.query(
-        "SELECT t.*, u.passwordHash as password, s.phone, s.address FROM tenants t LEFT JOIN users u ON t.vkn = u.vkn AND u.role = 'Admin' LEFT JOIN settings s ON t.vkn = s.vkn GROUP BY t.vkn",
-      );
+      let rows: any[] = [];
+      try {
+        const [r]: any = await pool.query(
+          `SELECT t.*,
+             (SELECT u.passwordHash FROM users u WHERE u.vkn = t.vkn AND u.role = 'Admin' LIMIT 1) AS password,
+             COALESCE((SELECT s.phone FROM settings s WHERE s.vkn = t.vkn LIMIT 1), t.phone) AS phone,
+             COALESCE((SELECT s.address FROM settings s WHERE s.vkn = t.vkn LIMIT 1), t.address) AS address
+           FROM tenants t`
+        );
+        rows = Array.isArray(r) ? r : [];
+      } catch (qErr: any) {
+        if (qErr?.code === "ER_BAD_FIELD_ERROR" || qErr?.errno === 1054) {
+          const [r]: any = await pool.query(
+            `SELECT t.*,
+               (SELECT u.passwordHash FROM users u WHERE u.vkn = t.vkn AND u.role = 'Admin' LIMIT 1) AS password,
+               (SELECT s.phone FROM settings s WHERE s.vkn = t.vkn LIMIT 1) AS phone,
+               (SELECT s.address FROM settings s WHERE s.vkn = t.vkn LIMIT 1) AS address
+             FROM tenants t`
+          );
+          rows = Array.isArray(r) ? r : [];
+        } else {
+          throw qErr;
+        }
+      }
       const list = (Array.isArray(rows) ? rows : []).map((r: any) => ({
         ...r,
         isEsilaCustomer: Boolean(r.isEsilaCustomer),
@@ -9693,8 +9824,14 @@ async function startServer() {
       // Optional: Delete from other tables where vkn = vkn ? Cascade delete handles it usually, or we can manually delete
       await pool.query("DELETE FROM users WHERE vkn = ?", [vkn]);
       await pool.query("DELETE FROM settings WHERE vkn = ?", [vkn]);
+      try { deleteFallbackRow("tenants", vkn, vkn); } catch {}
       res.json({ success: true });
-    } catch (e) {
+    } catch (e: any) {
+      const targetVkn = String(req.params.vkn || "");
+      if (targetVkn && (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(e))) {
+        deleteFallbackRow("tenants", targetVkn, targetVkn);
+        return res.json({ success: true });
+      }
       res.status(500).json({ error: String(e) });
     }
   });
@@ -10668,8 +10805,17 @@ async function startServer() {
           recordId,
           vkn,
         ]);
+        try { deleteFallbackRow(table, recordId, vkn); } catch {}
         res.json({ success: true });
-      } catch (e) {
+      } catch (e: any) {
+        if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith("mysql") || isMysqlFailoverError(e)) {
+          const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+          const recordId = sanitizeRecordId(req.params.id);
+          if (recordId) {
+            deleteFallbackRow(table, recordId, vkn);
+          }
+          return res.json({ success: true });
+        }
         res.status(500).json({ error: String(e) });
       }
     });
