@@ -11,8 +11,12 @@ import {
   Phone,
   Mail,
   User,
+  Landmark,
+  Copy,
+  Check,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { PaytrSuccessReceipt } from '../components/PaytrSuccessReceipt';
 
 interface PublicPaymentViewProps {
   linkId: string;
@@ -23,14 +27,18 @@ interface PublicPaymentData {
   linkId: string;
   merchantOid: string;
   module: string;
+  entityId?: string;
   title: string;
   description?: string;
   customerName?: string;
   customerEmail?: string;
   customerPhone?: string;
   amount: number;
+  paidAmount?: number;
   currency: string;
   status: string;
+  paymentType?: string;
+  installmentCount?: number;
   paidAt?: string | null;
   basket?: Array<{ name: string; price: number; quantity: number }>;
   companyName?: string;
@@ -38,6 +46,8 @@ interface PublicPaymentData {
   companyPhone?: string;
   companyEmail?: string;
   companyAddress?: string;
+  companyBankName?: string;
+  companyIban?: string;
   paytrEnabled?: boolean;
   testMode?: boolean;
   maxInstallment?: number;
@@ -64,6 +74,7 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
   const [iframeUrl, setIframeUrl] = useState('');
   const [paytrError, setPaytrError] = useState('');
   const [paidSuccess, setPaidSuccess] = useState(false);
+  const [copiedIban, setCopiedIban] = useState(false);
 
   const loadPayment = async () => {
     setLoading(true);
@@ -82,6 +93,8 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
         companyPhone: data.company?.phone || data.payment.companyPhone || '',
         companyEmail: data.company?.email || data.payment.companyEmail || '',
         companyAddress: data.company?.address || data.payment.companyAddress || '',
+        companyBankName: data.company?.bankName || '',
+        companyIban: data.company?.iban || '',
         paytrEnabled: data.paytrReady !== false,
         testMode: Boolean(data.testMode),
       };
@@ -103,6 +116,32 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
     loadPayment();
   }, [linkId]);
 
+  const refreshPaymentQuietly = async () => {
+    try {
+      const res = await fetch(`/api/paytr/public/link/${encodeURIComponent(linkId)}`);
+      const data = await res.json();
+      if (res.ok && data?.success && data?.payment) {
+        setPayment((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...data.payment,
+                companyName: data.company?.companyName || prev.companyName,
+                companyLogo: data.company?.companyLogo || prev.companyLogo,
+                companyPhone: data.company?.phone || prev.companyPhone,
+                companyEmail: data.company?.email || prev.companyEmail,
+                companyAddress: data.company?.address || prev.companyAddress,
+                companyBankName: data.company?.bankName || prev.companyBankName,
+                companyIban: data.company?.iban || prev.companyIban,
+              }
+            : prev
+        );
+      }
+    } catch {
+      // ignore background refresh error
+    }
+  };
+
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -111,14 +150,30 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
       if (msg.status === 'success') {
         setPaidSuccess(true);
         setIframeUrl('');
+        setPayment((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'success',
+                merchantOid: msg.merchantOid || prev.merchantOid,
+                paidAmount: msg.amount ? Number(msg.amount) : prev.paidAmount || prev.amount,
+                paidAt: msg.paidAt || prev.paidAt || new Date().toISOString(),
+                paymentType: msg.paymentType || prev.paymentType,
+                installmentCount: msg.installmentCount ?? prev.installmentCount,
+              }
+            : prev
+        );
         toast.success('Ödemeniz PayTR 3D Secure ile başarıyla tamamlandı!');
-      } else if (msg.status === 'fail') {
+        setTimeout(() => {
+          refreshPaymentQuietly();
+        }, 1200);
+      } else if (msg.status === 'fail' || msg.status === 'failed') {
         setPaytrError('Ödeme işlemi başarısız oldu veya iptal edildi. Kart bilgilerinizi kontrol ederek tekrar deneyebilirsiniz.');
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [linkId]);
 
   const handleStartPaytr = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,6 +266,34 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
           </div>
         </div>
 
+        {paidSuccess || payment.status === 'success' ? (
+          <div className="max-w-3xl mx-auto">
+            <PaytrSuccessReceipt
+              amount={Number(payment.paidAmount && payment.paidAmount > 0 ? payment.paidAmount : payment.amount || 0)}
+              currency={payment.currency}
+              merchantOid={payment.merchantOid}
+              paidAt={payment.paidAt}
+              title={payment.title || 'Online Ödeme'}
+              description={payment.description}
+              moduleLabel={MODULE_LABELS[payment.module] || 'Online Ödeme'}
+              entityRef={payment.entityId}
+              customerName={payerName || payment.customerName}
+              customerEmail={payerEmail || payment.customerEmail}
+              customerPhone={payerPhone || payment.customerPhone}
+              companyName={payment.companyName}
+              companyLogo={payment.companyLogo}
+              companyPhone={payment.companyPhone}
+              companyEmail={payment.companyEmail}
+              paymentType={payment.paymentType}
+              installmentCount={payment.installmentCount}
+              testMode={payment.testMode}
+              basket={payment.basket}
+              accountingSummary={{
+                note: 'Cari ve kasa kayıtları otomatik güncellendi',
+              }}
+            />
+          </div>
+        ) : (
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           {/* Left: Payment Summary */}
           <div className="lg:col-span-2 space-y-4">
@@ -232,7 +315,7 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
                         <span className="text-slate-700 truncate">
                           {item.name} <span className="text-slate-400">×{item.quantity}</span>
                         </span>
-                        <span className="font-medium text-slate-900 shrink-0">
+                        <span className="font-medium text-slate-900 shrink-0 tabular-nums">
                           {Number((item.price || 0) * (item.quantity || 1)).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {currencyLabel}
                         </span>
                       </div>
@@ -244,12 +327,41 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
               <div className="border-t border-slate-200 pt-4">
                 <div className="flex items-baseline justify-between">
                   <span className="text-sm font-semibold text-slate-600">Ödenecek Tutar</span>
-                  <span className="text-2xl font-extrabold text-indigo-700">
+                  <span className="text-2xl font-extrabold text-indigo-700 tabular-nums">
                     {Number(payment.amount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {currencyLabel}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1 font-mono">Referans: {payment.merchantOid}</p>
               </div>
+
+              {String(payment.companyIban || '').trim() && (
+                <div className="border-t border-slate-100 pt-4 space-y-1.5">
+                  <p className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+                    <Landmark size={13} className="text-emerald-600" />
+                    Banka / Havale - EFT Bilgileri
+                  </p>
+                  {payment.companyBankName && (
+                    <p className="text-xs text-slate-600">{payment.companyBankName}</p>
+                  )}
+                  <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                    <span className="text-xs font-mono font-semibold text-slate-800 break-all">
+                      {payment.companyIban}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(String(payment.companyIban).replace(/\s+/g, '')).catch(() => {});
+                        setCopiedIban(true);
+                        toast.success('IBAN kopyalandı.');
+                        setTimeout(() => setCopiedIban(false), 2000);
+                      }}
+                      className="text-xs text-emerald-700 hover:text-emerald-800 font-semibold inline-flex items-center gap-1 shrink-0"
+                    >
+                      {copiedIban ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {(payment.companyPhone || payment.companyEmail) && (
                 <div className="border-t border-slate-100 pt-4 text-xs text-slate-500 space-y-1">
@@ -264,30 +376,7 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
           {/* Right: PayTR Checkout Area */}
           <div className="lg:col-span-3">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-6">
-              {paidSuccess || payment.status === 'success' ? (
-                <div className="py-10 text-center space-y-4">
-                  <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                    <CheckCircle2 size={36} />
-                  </div>
-                  <div>
-                    <h3 className="text-2xl font-bold text-slate-900">Ödeme Başarıyla Tamamlandı</h3>
-                    <p className="text-sm text-slate-600 mt-2 max-w-md mx-auto">
-                      <strong>
-                        {Number(payment.amount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {currencyLabel}
-                      </strong>{' '}
-                      tutarındaki ödemeniz PayTR 3D Secure ile güvenli şekilde alınmıştır.
-                    </p>
-                    {payment.paidAt && (
-                      <p className="text-xs text-slate-400 mt-2">
-                        İşlem Tarihi: {new Date(payment.paidAt).toLocaleString('tr-TR')}
-                      </p>
-                    )}
-                  </div>
-                  <div className="inline-flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-4 py-2 rounded-xl">
-                    <ShieldCheck size={15} /> Cari ve kasa kayıtları otomatik güncellenmiştir.
-                  </div>
-                </div>
-              ) : iframeUrl ? (
+              {iframeUrl ? (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between bg-indigo-50 border border-indigo-100 px-4 py-2.5 rounded-xl text-xs text-indigo-800">
                     <span className="font-semibold flex items-center gap-1.5">
@@ -401,6 +490,7 @@ export const PublicPaymentView: React.FC<PublicPaymentViewProps> = ({ linkId }) 
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

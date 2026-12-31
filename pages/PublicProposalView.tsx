@@ -3,6 +3,7 @@ import { useAppStore } from '../lib/store';
 import { Proposal, ProposalStatus } from '../types';
 import { CheckCircle, XCircle, CreditCard, Landmark, FileText, ShieldCheck, Loader2, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { PaytrSuccessReceipt } from '../components/PaytrSuccessReceipt';
 
 interface Props {
   id: string;
@@ -23,6 +24,14 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
   const [paytrIframeUrl, setPaytrIframeUrl] = useState('');
   const [paytrError, setPaytrError] = useState('');
   const [paytrPaid, setPaytrPaid] = useState(false);
+  const [paytrReceiptInfo, setPaytrReceiptInfo] = useState<{
+    merchantOid?: string;
+    paidAt?: string;
+    amount?: number;
+    currency?: string;
+    paymentType?: string;
+    installmentCount?: number;
+  } | null>(null);
 
   const [publicCompanyInfo, setPublicCompanyInfo] = useState<{
     companyName?: string;
@@ -78,8 +87,16 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
       if (data.status === 'success') {
         setPaytrPaid(true);
         setPaytrIframeUrl('');
+        setPaytrReceiptInfo((prev) => ({
+          merchantOid: data.merchantOid || prev?.merchantOid,
+          paidAt: data.paidAt || new Date().toISOString(),
+          amount: data.amount ? Number(data.amount) : prev?.amount,
+          currency: data.currency || prev?.currency,
+          paymentType: data.paymentType || prev?.paymentType,
+          installmentCount: data.installmentCount ?? prev?.installmentCount,
+        }));
         toast.success('Ödemeniz PayTR üzerinden başarıyla alındı!');
-      } else if (data.status === 'fail') {
+      } else if (data.status === 'fail' || data.status === 'failed') {
         setPaytrError('Ödeme işlemi tamamlanamadı veya iptal edildi. Tekrar deneyebilirsiniz.');
       }
     };
@@ -111,6 +128,9 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
         return;
       }
       setPaytrIframeUrl(data.iframeUrl);
+      if (data.merchantOid) {
+        setPaytrReceiptInfo({ merchantOid: data.merchantOid });
+      }
     } catch {
       setPaytrError('PayTR sunucusuna bağlanırken bir hata oluştu.');
     } finally {
@@ -317,13 +337,25 @@ export const PublicProposalView: React.FC<Props> = ({ id, tenantId }) => {
                </div>
 
                {paytrPaid ? (
-                 <div className="bg-emerald-50 border border-emerald-200 p-6 rounded-xl text-center space-y-2">
-                   <CheckCircle size={40} className="text-emerald-600 mx-auto" />
-                   <h4 className="font-bold text-emerald-900 text-lg">Ödeme Alındı</h4>
-                   <p className="text-sm text-emerald-700">
-                     {(proposal.total || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL tutarındaki teklif ödemeniz PayTR 3D Secure ile başarıyla tamamlandı.
-                   </p>
-                 </div>
+                 <PaytrSuccessReceipt
+                   compact
+                   amount={Number(paytrReceiptInfo?.amount || proposal.total || 0)}
+                   currency={paytrReceiptInfo?.currency || proposal.currency || 'TL'}
+                   merchantOid={paytrReceiptInfo?.merchantOid}
+                   paidAt={paytrReceiptInfo?.paidAt}
+                   title={`Teklif #${proposal.id} Ödemesi`}
+                   moduleLabel="Teklif Ödemesi"
+                   entityRef={proposal.id}
+                   customerName={payerName || proposal.customerName}
+                   customerEmail={payerEmail}
+                   customerPhone={payerPhone}
+                   companyName={publicCompanyInfo?.companyName || store.settings?.companyName}
+                   paymentType={paytrReceiptInfo?.paymentType}
+                   installmentCount={paytrReceiptInfo?.installmentCount}
+                   accountingSummary={{
+                     note: 'Teklif ödemeniz onaylandı ve kayıtlara işlendi',
+                   }}
+                 />
                ) : (
                  <div className="pt-2">
                     <h3 className="font-bold text-gray-800 mb-3">Ödeme Yöntemi Seçin</h3>

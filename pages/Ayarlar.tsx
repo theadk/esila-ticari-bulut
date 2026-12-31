@@ -11,6 +11,7 @@ import { WhatsAppSettingsPanel } from './WhatsAppBusiness';
 import { PaytrSettingsPanel } from '../components/PaytrSettingsPanel';
 import { sanitizeClientRichHtml } from '../lib/securityGuard';
 import { sendSMS, checkSmsBalance } from '../src/utils/smsRequest';
+import { hasPermission, isAdminUser } from '../lib/permissions';
 import toast from 'react-hot-toast';
 import { confirmAction } from '../lib/confirmDialog';
 
@@ -898,21 +899,48 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
     }
   };
 
-  const tabs = [
-    { id: 'genel', label: 'Genel', icon: SettingsIcon },
-    { id: 'eposta', label: 'E-Posta (SMTP)', icon: Mail },
-    { id: 'sablonlar', label: 'E-Posta Şablonları', icon: Mail },
-    { id: 'sms', label: 'SMS', icon: MessageSquare },
-    { id: 'whatsapp', label: 'WhatsApp Business', icon: MessageCircle },
-    { id: 'yazici', label: 'Yazıcı & Çıktı', icon: Printer },
-    { id: 'numaralandirma', label: 'Numaralandırma', icon: Hash },
-    { id: 'kullanicilar', label: 'Kullanıcılar', icon: Users },
-    { id: 'efatura', label: 'E-Fatura', icon: FileText },
-    { id: 'paytr', label: 'PayTR Sanal POS', icon: CreditCard },
-    { id: 'yedekleme', label: 'Yedekleme & Kurtarma', icon: Database },
-    { id: 'sistem', label: 'Sistem Durumu', icon: Activity },
-    { id: 'kilavuz', label: 'Kullanım Kılavuzu', icon: BookOpen },
-    ];
+  const currentUserId =
+    typeof window !== 'undefined' ? localStorage.getItem('esila_user_id') || '' : '';
+  const currentUser = (() => {
+    const found = (store.users || []).find((u) => u.id === currentUserId);
+    if (found) return found;
+    try {
+      const raw = typeof window !== 'undefined' ? localStorage.getItem('esila_current_user') : null;
+      return raw ? JSON.parse(raw) : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  const isAdmin = isAdminUser(currentUser);
+  const canViewSettings = isAdmin || hasPermission(currentUser, 'ayarlar', 'view');
+  const canEditSettings = isAdmin || hasPermission(currentUser, 'ayarlar', 'edit');
+  const canViewPaytr = isAdmin || hasPermission(currentUser, 'paytr', 'view');
+  const canEditPaytr = isAdmin || hasPermission(currentUser, 'paytr', 'edit');
+
+  const allTabs = [
+    { id: 'genel', label: 'Genel', icon: SettingsIcon, visible: canViewSettings },
+    { id: 'eposta', label: 'E-Posta (SMTP)', icon: Mail, visible: canViewSettings },
+    { id: 'sablonlar', label: 'E-Posta Şablonları', icon: Mail, visible: canViewSettings },
+    { id: 'sms', label: 'SMS', icon: MessageSquare, visible: canViewSettings },
+    { id: 'whatsapp', label: 'WhatsApp Business', icon: MessageCircle, visible: canViewSettings },
+    { id: 'yazici', label: 'Yazıcı & Çıktı', icon: Printer, visible: canViewSettings },
+    { id: 'numaralandirma', label: 'Numaralandırma', icon: Hash, visible: canViewSettings },
+    { id: 'kullanicilar', label: 'Kullanıcılar', icon: Users, visible: isAdmin || canEditSettings },
+    { id: 'efatura', label: 'E-Fatura', icon: FileText, visible: canViewSettings },
+    { id: 'paytr', label: 'PayTR Sanal POS', icon: CreditCard, visible: canViewPaytr },
+    { id: 'yedekleme', label: 'Yedekleme & Kurtarma', icon: Database, visible: isAdmin || canEditSettings },
+    { id: 'sistem', label: 'Sistem Durumu', icon: Activity, visible: isAdmin || canEditSettings },
+    { id: 'kilavuz', label: 'Kullanım Kılavuzu', icon: BookOpen, visible: canViewSettings || canViewPaytr },
+  ];
+
+  const tabs = allTabs.filter((t) => t.visible);
+
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((t) => t.id === activeTab)) {
+      setActiveTab(tabs[0].id);
+    }
+  }, [activeTab, canViewSettings, canEditSettings, canViewPaytr, isAdmin]);
 
   return (
     <div className="shrink-0 lg:shrink lg:flex-1 bg-white rounded-xl shadow-sm border border-gray-100 lg:min-h-[600px] flex flex-col lg:flex-row lg:overflow-hidden">
@@ -1026,7 +1054,7 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
 
       {/* Settings Content */}
       <div className="flex-1 min-w-0 p-4 sm:p-6 lg:overflow-y-auto">
-        <div className={`w-full ${['kilavuz', 'yazici', 'efatura', 'paytr', 'sistem'].includes(activeTab) ? 'max-w-full' : 'max-w-full sm:max-w-3xl'}`}>
+        <div className={`w-full ${['kilavuz', 'yazici', 'efatura', 'paytr', 'sistem', 'kullanicilar'].includes(activeTab) ? 'max-w-full' : 'max-w-full sm:max-w-3xl'}`}>
           {activeTab === 'genel' && (
             <div className="space-y-6 animate-fade-in">
               {tenantInfo && (
@@ -1688,9 +1716,10 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
             </div>
           )}
 
-          {activeTab === 'paytr' && (
+          {activeTab === 'paytr' && canViewPaytr && (
             <div className="animate-fade-in">
               <PaytrSettingsPanel
+                canEdit={canEditPaytr}
                 cashAccounts={[
                   { id: 'KASA', name: 'Ana Kasa (Nakit / POS)' },
                   ...(store.bankAccounts || []).map((b: any) => ({
@@ -2575,12 +2604,19 @@ const uploadImageToServer = async (base64String: string): Promise<string> => {
             </div>
           )}
 
-          {!['yazici', 'kilavuz', 'sistem', 'kullanicilar'].includes(activeTab) && (
-            <div className="pt-6 mt-6 border-t flex justify-end">
+          {!['yazici', 'kilavuz', 'sistem', 'kullanicilar', 'paytr'].includes(activeTab) && (
+            <div className="pt-6 mt-6 border-t flex items-center justify-between gap-3">
+              {!canEditSettings ? (
+                <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                  Salt okunur görünüm — Ayarları kaydetmek için düzenleme yetkisi gerekir.
+                </span>
+              ) : (
+                <span />
+              )}
               <button
                 onClick={handleSave}
-                disabled={isSavingSettings}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-6 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm"
+                disabled={isSavingSettings || !canEditSettings}
+                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm"
               >
                 <Save size={18} />
                 <span>{isSavingSettings ? 'Kaydediliyor...' : 'Ayarları Kaydet'}</span>

@@ -386,6 +386,7 @@ export interface UserPermissions {
   whatsapp?: PermissionSet;
   terminal: PermissionSet;
   dokumanlar?: PermissionSet;
+  paytr?: PermissionSet;
   ayarlar?: PermissionSet;
 }
 

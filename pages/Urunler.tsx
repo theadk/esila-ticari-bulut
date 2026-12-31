@@ -10,6 +10,7 @@ import { Pagination } from '../components/Pagination';
 import { AdsManager } from '../components/AdsManager';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { ProductFormModal } from '../components/ProductFormModal';
+import { BulkBarcodePrintModal } from '../components/BulkBarcodePrintModal';
 import { QRCodeSVG } from 'qrcode.react';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
 import { foldTurkishToAscii, compactTurkishAlnum, turkishIncludes } from '../lib/turkishText';
@@ -452,249 +453,25 @@ export const Urunler: React.FC = () => {
   };
 
   const handlePrintBarcode = (product: Product) => {
-    if (!product.barcode) {
-      toast.error("Bu ürünün barkodu bulunmuyor. Öncelikle barkod ekleyin.");
-      return;
-    }
-    
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-        toast.error("Pop-up engelleyiciyi kapatıp tekrar deneyin.");
-        return;
-    }
-
-    const isQR = store.settings?.barcode_type === 'QR';
-    
-    const htmlContent = `
-      <html>
-        <head>
-          <title>${product.name} - Barkod</title>
-          ${isQR ? '<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>' : '<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>'}
-          <style>
-            @media print {
-              @page { margin: 0; size: auto; }
-              body { margin: 0; }
-            }
-            body { 
-              font-family: Arial, sans-serif; 
-              display: flex; 
-              justify-content: center; 
-              align-items: center; 
-              height: 100vh; 
-              margin: 0; 
-              background: #fff;
-            }
-            .label {
-              width: 50mm;
-              height: 30mm;
-              display: flex;
-              flex-direction: column;
-              align-items: center;
-              justify-content: center;
-              text-align: center;
-              padding: 2mm;
-              box-sizing: border-box;
-            }
-            .product-name {
-              font-size: 10px;
-              font-weight: bold;
-              white-space: nowrap;
-              overflow: hidden;
-              text-overflow: ellipsis;
-              width: 100%;
-              margin-bottom: 2px;
-            }
-            .product-code {
-              font-size: 8px;
-              color: #555;
-              margin-bottom: 2px;
-            }
-            .price {
-              font-size: 12px;
-              font-weight: bold;
-              margin-top: 2px;
-            }
-            .barcode-container {
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              margin: 2px 0;
-            }
-            svg {
-              max-width: 100%;
-              height: 15mm;
-            }
-          </style>
-        </head>
-        <body>
-          <div class="label">
-            <div class="product-name">${product.name}</div>
-            <div class="product-code">Stok: ${product.code}</div>
-            <div class="barcode-container">
-              ${isQR ? '<div id="barcode"></div>' : '<svg id="barcode"></svg>'}
-            </div>
-            ${isQR ? `<div class="product-code mt-1">${product.barcode}</div>` : ''}
-            <div class="price">${Number(product.price || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL</div>
-          </div>
-          <script>
-            try {
-              ${isQR ? `
-                new QRCode(document.getElementById("barcode"), {
-                  text: "${product.barcode}",
-                  width: 50,
-                  height: 50,
-                  colorDark : "#000000",
-                  colorLight : "#ffffff",
-                  correctLevel : QRCode.CorrectLevel.L
-                });
-              ` : `
-                JsBarcode("#barcode", "${product.barcode}", {
-                  format: "CODE128",
-                  width: 1.5,
-                  height: 40,
-                  displayValue: true,
-                  fontSize: 12,
-                  margin: 0
-                });
-              `}
-            } catch(e) { console.error(e); }
-            setTimeout(() => {
-              window.print();
-              window.close();
-            }, 500);
-          </script>
-        </body>
-      </html>
-    `;
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
+    setBarcodePrintOptions([{ product, count: 1 }]);
+    setIsBarcodePrintModalOpen(true);
   };
 
-  const handleBulkPrintBarcode = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-        toast.error("Pop-up engelleyiciyi kapatıp tekrar deneyin.");
-        return;
+  const handleOpenBulkBarcodePrint = () => {
+    const sourceProducts =
+      selectedProductIds.length > 0
+        ? selectedProductIds
+            .map((id) => products.find((prod) => prod.id === id))
+            .filter((p): p is Product => Boolean(p))
+        : filteredProducts;
+
+    if (sourceProducts.length === 0) {
+      toast.error('Barkod yazdırmak için listede ürün bulunmuyor.');
+      return;
     }
 
-    const isQR = store.settings?.barcode_type === 'QR';
-
-    const labelsHtml = barcodePrintOptions.flatMap(opt => {
-      // Repeat the label 'count' times
-      return Array.from({ length: opt.count }).map((_, idx) => `
-        <div class="label" style="page-break-after: always;">
-          <div class="product-name">${opt.product.name}</div>
-          <div class="product-code">Stok: ${opt.product.code}</div>
-          <div class="barcode-container">
-            ${isQR ? `<div id="barcode-${opt.product.id}-${idx}"></div>` : `<svg id="barcode-${opt.product.id}-${idx}"></svg>`}
-          </div>
-          ${isQR ? `<div class="product-code mt-1">${opt.product.barcode || '0000000'}</div>` : ''}
-          <div class="price">${Number(opt.product.price || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL</div>
-        </div>
-      `);
-    }).join('');
-
-    const scriptHtml = barcodePrintOptions.flatMap(opt => {
-      return Array.from({ length: opt.count }).map((_, idx) => `
-        try {
-          ${isQR ? `
-            new QRCode(document.getElementById("barcode-${opt.product.id}-${idx}"), {
-              text: "${opt.product.barcode || '0000000'}",
-              width: 45,
-              height: 45,
-              colorDark : "#000000",
-              colorLight : "#ffffff",
-              correctLevel : QRCode.CorrectLevel.L
-            });
-          ` : `
-            JsBarcode("#barcode-${opt.product.id}-${idx}", "${opt.product.barcode || '0000000'}", {
-              format: "CODE128",
-              width: 1.5,
-              height: 35,
-              displayValue: true,
-              fontSize: 12,
-              margin: 0
-            });
-          `}
-        } catch(e) { console.error(e); }
-      `);
-    }).join('');
-
-    const htmlContent = `
-      <html>
-        <head>
-          <title>Toplu Barkod Yazdır</title>
-          ${isQR ? '<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>' : '<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>'}
-          <style>
-            @media print {
-              @page { margin: 0; size: 50mm 30mm; }
-              body { margin: 0; padding: 0; }
-              .label { page-break-after: always; }
-              .label:last-child { page-break-after: auto; }
-            }
-            body { 
-              font-family: Arial, sans-serif; 
-              margin: 0; 
-              background: #fff;
-            }
-            .label {
-              width: 50mm;
-              height: 30mm;
-              display: flex;
-              flex-direction: column;
-              align-items: center;
-              justify-content: center;
-              text-align: center;
-              padding: 2mm;
-              box-sizing: border-box;
-              margin: 0 auto;
-            }
-            .product-name {
-              font-size: 10px;
-              font-weight: bold;
-              white-space: nowrap;
-              overflow: hidden;
-              text-overflow: ellipsis;
-              width: 100%;
-              margin-bottom: 2px;
-            }
-            .product-code {
-              font-size: 8px;
-              color: #555;
-              margin-bottom: 2px;
-            }
-            .price {
-              font-size: 11px;
-              font-weight: bold;
-              margin-top: 2px;
-            }
-            .barcode-container {
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              margin: 2px 0;
-            }
-            svg {
-              max-width: 100%;
-              height: 12mm;
-            }
-          </style>
-        </head>
-        <body>
-          ${labelsHtml || '<div style="padding: 20px;">Geçerli barkod bulunamadı. Lütfen ürünlere barkod ekleyin.</div>'}
-          <script>
-            ${scriptHtml}
-            setTimeout(() => {
-              window.print();
-              // window.close();
-            }, 800);
-          </script>
-        </body>
-      </html>
-    `;
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    setIsBarcodePrintModalOpen(false);
+    setBarcodePrintOptions(sourceProducts.map((product) => ({ product, count: 1 })));
+    setIsBarcodePrintModalOpen(true);
   };
 
   const getProductTotalStock = (p: Product) => {
@@ -1155,22 +932,27 @@ const handleSaveBrand = async (e: React.FormEvent) => {
                  <Filter size={18} />
                  <span>Filtrele</span>
               </button>
-              {selectedProductIds.length > 0 && (
-                <button 
-                  onClick={() => {
-                    const options = selectedProductIds.map(id => {
-                      const p = products.find(prod => prod.id === id);
-                      return p ? { product: p, count: 1 } : null;
-                    }).filter(Boolean) as {product: Product, count: number}[];
-                    setBarcodePrintOptions(options);
-                    setIsBarcodePrintModalOpen(true);
-                  }}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm"
-                >
-                  <Printer size={18} />
-                  <span>Seçilenleri Yazdır ({selectedProductIds.length})</span>
-                </button>
-              )}
+              <button 
+                type="button"
+                onClick={handleOpenBulkBarcodePrint}
+                className={`${
+                  selectedProductIds.length > 0
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-600 shadow-sm'
+                    : 'bg-white border border-gray-300 text-gray-700 hover:bg-gray-50'
+                } px-4 py-2 rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap`}
+                title={
+                  selectedProductIds.length > 0
+                    ? `Seçili ${selectedProductIds.length} ürün için barkod etiketi yazdır`
+                    : 'Toplu barkod etiketi yazdırma ve şablon seçimi'
+                }
+              >
+                <Printer size={18} />
+                <span>
+                  {selectedProductIds.length > 0
+                    ? `Barkod Yazdır (${selectedProductIds.length})`
+                    : 'Toplu Barkod'}
+                </span>
+              </button>
               {selectedProductIds.length > 0 && canDelete && (
                 <button 
                   onClick={async () => {
@@ -1393,6 +1175,40 @@ const handleSaveBrand = async (e: React.FormEvent) => {
           </div>
         )}
         
+        {selectedProductIds.length > 0 && (
+          <div className="px-6 py-2.5 bg-emerald-50/70 border-b border-emerald-200/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-emerald-950 tabular-nums">
+              <span className="font-semibold">
+                {selectedProductIds.length} ürün seçildi
+              </span>
+              {selectedProductIds.length < filteredProducts.length && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedProductIds(filteredProducts.map((p) => p.id))}
+                  className="text-emerald-700 hover:text-emerald-900 font-medium underline"
+                >
+                  Tüm filtrelenenleri seç ({filteredProducts.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedProductIds([])}
+                className="text-slate-600 hover:text-slate-900 underline"
+              >
+                Seçimi temizle
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenBulkBarcodePrint}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Printer size={14} />
+              <span>Barkod Şablonu Seç &amp; Yazdır</span>
+            </button>
+          </div>
+        )}
+
         <table className="w-full text-left">
           <thead className="bg-gray-50 text-gray-600 font-medium">
             <tr>
@@ -2149,75 +1965,16 @@ const handleSaveBrand = async (e: React.FormEvent) => {
         </div>
       )}
 
-      {/* Bulk Barcode Print Modal */}
-      {isBarcodePrintModalOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 animate-fade-in text-left">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b bg-gray-50 flex justify-between items-center shrink-0">
-              <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
-                <Printer size={20} className="text-blue-600" />
-                Toplu Barkod Yazdır
-              </h3>
-              <button 
-                onClick={() => setIsBarcodePrintModalOpen(false)}
-                className="text-gray-500 hover:text-red-500 transition-colors"
-              >
-                <X size={24} />
-              </button>
-            </div>
-            
-            <div className="p-3 sm:p-4 overflow-y-auto" style={{ maxHeight: 'calc(90vh - 140px)' }}>
-              <p className="text-gray-600 mb-4 text-sm">Aşağıdaki ürünler için yazdırılacak barkod etiketi sayısını belirleyebilirsiniz.</p>
-              
-              <div className="space-y-3">
-                {barcodePrintOptions.map((opt, index) => (
-                  <div key={opt.product.id} className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-3 border rounded-lg hover:bg-gray-50 gap-3">
-                    <div className="flex-1 overflow-hidden">
-                      <div className="font-medium text-gray-800 truncate" title={opt.product.name}>{opt.product.name}</div>
-                      <div className="text-xs text-gray-500 flex gap-2">
-                        <span>Kodu: {opt.product.code}</span>
-                        <span>Barkod: {opt.product.barcode || '-'}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <label className="text-xs text-gray-500 font-medium">Adet:</label>
-                      <input 
-                        type="number" 
-                        min="0"
-                        max="100"
-                        className="w-16 border rounded px-2 py-1 text-center"
-                        value={opt.count}
-                        onChange={(e) => {
-                          const newOpts = [...barcodePrintOptions];
-                          newOpts[index].count = Number(e.target.value) || 0;
-                          setBarcodePrintOptions(newOpts);
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-            
-            <div className="p-4 border-t bg-gray-50 flex justify-end gap-3 shrink-0">
-              <button 
-                onClick={() => setIsBarcodePrintModalOpen(false)}
-                className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors font-medium"
-              >
-                İptal
-              </button>
-              <button 
-                onClick={handleBulkPrintBarcode}
-                disabled={barcodePrintOptions.every(o => o.count === 0)}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors font-medium flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Printer size={18} />
-                Yazdır ({barcodePrintOptions.reduce((acc, curr) => acc + curr.count, 0)})
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Bulk Barcode Print Studio Modal */}
+      <BulkBarcodePrintModal
+        isOpen={isBarcodePrintModalOpen}
+        onClose={() => setIsBarcodePrintModalOpen(false)}
+        initialItems={barcodePrintOptions}
+        allProducts={products}
+        companyName={store.settings?.companyName || ''}
+        defaultBarcodeType={store.settings?.barcode_type === 'QR' ? 'QR' : '1D'}
+        getProductStock={getProductTotalStock}
+      />
 
       {isPriceRevisionModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">

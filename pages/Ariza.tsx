@@ -22,12 +22,15 @@ import {
   MicOff,
   MessageCircle,
   CreditCard,
-  ShoppingCart
+  ShoppingCart,
+  Landmark,
+  Check
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { Pagination } from "../components/Pagination";
 import { WhatsAppSendModal } from "../components/WhatsAppSendModal";
 import { PaytrPaymentModal } from "../components/PaytrPaymentModal";
+import { ServiceTicketFormModal } from "../components/ServiceTicketFormModal";
 import { buildArizaWhatsAppMessage } from "../lib/whatsapp";
 import {
   ServiceTicket,
@@ -63,8 +66,10 @@ import { useSpeechRecognition } from '../lib/useSpeechRecognition';
 const INITIAL_FORM: Partial<ServiceTicket> = {
   customerId: "",
   deviceType: "",
+  deviceInfo: "",
   serialNumber: "",
   issueDescription: "",
+  priority: "Normal",
   personnelId: "",
   materialsUsed: [],
   laborFee: 0,
@@ -93,9 +98,28 @@ export const Ariza: React.FC = () => {
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
   const [paytrTicketModal, setPaytrTicketModal] = useState<ServiceTicket | null>(null);
+  const [copiedCompanyIban, setCopiedCompanyIban] = useState(false);
   const [activeTab, setActiveTab] = useState<
     "all" | "maintenance" | "checklist"
   >("all");
+
+  // Automatically resolve company Bank / IBAN from Firma Ayarları, falling back to the first company bank account with IBAN
+  const resolvedCompanyBank = (() => {
+    const settingsIban = String(store.settings?.iban || "").trim();
+    const settingsBank = String(store.settings?.bankName || "").trim();
+    const companyName = String(store.settings?.companyName || "").trim();
+    if (settingsIban) {
+      return { companyName, bankName: settingsBank, iban: settingsIban };
+    }
+    const fallbackBank = (store.bankAccounts || []).find(
+      (b) => String(b?.iban || "").trim().length > 0
+    );
+    return {
+      companyName,
+      bankName: settingsBank || String(fallbackBank?.bankName || fallbackBank?.accountName || "").trim(),
+      iban: String(fallbackBank?.iban || "").trim(),
+    };
+  })();
 
   const [formData, setFormData] =
     useState<Partial<ServiceTicket>>(INITIAL_FORM);
@@ -391,8 +415,10 @@ export const Ariza: React.FC = () => {
               ? `${assignedPersonnel.firstName} ${assignedPersonnel.lastName}`
               : "",
             deviceType: formData.deviceType || "",
+            deviceInfo: formData.deviceInfo || "",
             serialNumber: formData.serialNumber,
             issueDescription: formData.issueDescription || "",
+            priority: formData.priority || t.priority || "Normal",
             maintenancePeriodMonths: formData.maintenancePeriodMonths,
             nextMaintenanceDate,
           };
@@ -424,8 +450,10 @@ export const Ariza: React.FC = () => {
           ? `${assignedPersonnel.firstName} ${assignedPersonnel.lastName}`
           : "",
         deviceType: formData.deviceType,
+        deviceInfo: formData.deviceInfo || "",
         serialNumber: formData.serialNumber,
         issueDescription: formData.issueDescription,
+        priority: formData.priority || "Normal",
         maintenancePeriodMonths: formData.maintenancePeriodMonths,
         nextMaintenanceDate,
         status: ServiceTicketStatus.PENDING,
@@ -482,8 +510,10 @@ export const Ariza: React.FC = () => {
       id: ticket.id,
       customerId: ticket.customerId,
       deviceType: ticket.deviceType,
+      deviceInfo: ticket.deviceInfo || "",
       serialNumber: ticket.serialNumber || "",
       issueDescription: ticket.issueDescription,
+      priority: ticket.priority || "Normal",
       personnelId: ticket.personnelId || "",
       maintenancePeriodMonths: ticket.maintenancePeriodMonths,
     });
@@ -1130,6 +1160,28 @@ export const Ariza: React.FC = () => {
     `
       : "";
 
+    const escHtml = (v: unknown) =>
+      String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const companyIban = resolvedCompanyBank.iban;
+    const companyBankName = resolvedCompanyBank.bankName;
+    const companyOwner = resolvedCompanyBank.companyName;
+    const ibanHtml = companyIban
+      ? `
+      <div class="desc" style="margin-top: 12px; page-break-inside: avoid;">
+        <div class="desc-title">Banka / Havale - EFT Bilgileri:</div>
+        ${companyOwner ? `<div style="font-size: ${isA4 ? "11px" : "10px"}; color: #374151;"><strong>Hesap Sahibi:</strong> ${escHtml(companyOwner)}</div>` : ""}
+        ${companyBankName ? `<div style="font-size: ${isA4 ? "11px" : "10px"}; color: #374151;"><strong>Banka:</strong> ${escHtml(companyBankName)}</div>` : ""}
+        <div style="font-family: monospace; font-weight: bold; font-size: ${isA4 ? "12px" : "11px"}; color: #111827; margin-top: 2px;">IBAN: ${escHtml(companyIban)}</div>
+      </div>
+    `
+      : "";
+
     const qrCodeHtml = `
       <div style="text-align: center; margin-top: 20px;">
         <img src="https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${qrUrl}" alt="QR Kod" style="width: 100px; height: 100px;" />
@@ -1269,6 +1321,7 @@ export const Ariza: React.FC = () => {
               : ""
           }
           
+          ${ibanHtml}
           <div class="signatures">
             <div class="signature-box">
               <strong>Müşteri</strong>
@@ -1559,6 +1612,23 @@ export const Ariza: React.FC = () => {
                   <p>KDV: ${vatAmount.toLocaleString("tr-TR")} ₺</p>
                   <h3>Genel Toplam: ${fakeTarget.totalCost.toLocaleString("tr-TR")} ₺</h3>
                 </div>
+                ${(() => {
+                  const esc = (v: unknown) =>
+                    String(v ?? "")
+                      .replace(/&/g, "&amp;")
+                      .replace(/</g, "&lt;")
+                      .replace(/>/g, "&gt;")
+                      .replace(/"/g, "&quot;")
+                      .replace(/'/g, "&#39;");
+                  const ibanVal = resolvedCompanyBank.iban;
+                  if (!ibanVal) return "";
+                  return `<div style="margin-top: 16px; padding: 10px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; font-size: 11px;">
+                    <div style="font-weight: bold; margin-bottom: 4px;">BANKA / HAVALE - EFT BİLGİLERİ</div>
+                    ${resolvedCompanyBank.companyName ? `<div><strong>Hesap Sahibi:</strong> ${esc(resolvedCompanyBank.companyName)}</div>` : ""}
+                    ${resolvedCompanyBank.bankName ? `<div><strong>Banka:</strong> ${esc(resolvedCompanyBank.bankName)}</div>` : ""}
+                    <div style="font-family: monospace; font-weight: bold; margin-top: 2px;">IBAN: ${esc(ibanVal)}</div>
+                  </div>`;
+                })()}
               </body>
             </html>
           `;
@@ -2012,178 +2082,23 @@ export const Ariza: React.FC = () => {
         )}
       </div>
 
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-gray-500/75 flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-xl overflow-hidden">
-            <div className="p-6 border-b border-gray-100 flex justify-between items-center bg-gray-50">
-              <h3 className="text-lg font-bold text-gray-800 flex items-center gap-2">
-                <Wrench className="text-emerald-600" size={24} />
-                {formData.id ? "Arıza Kaydını Düzenle" : "Yeni Arıza Kaydı"}
-              </h3>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600"
-              >
-                <XCircle size={24} />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Müşteri Seçin *
-                </label>
-                <select
-                  value={formData.customerId}
-                  onChange={(e) =>
-                    setFormData({ ...formData, customerId: e.target.value })
-                  }
-                  className="w-full p-2.5 rounded-lg border border-gray-200 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-                  required
-                >
-                  <option value="">Arama / Seçim Yapın</option>
-                  {getActiveCustomers(customers).map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.companyName ? `(${c.companyName})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Atanacak Personel
-                </label>
-                <select
-                  value={formData.personnelId}
-                  onChange={(e) =>
-                    setFormData({ ...formData, personnelId: e.target.value })
-                  }
-                  className="w-full p-2.5 rounded-lg border border-gray-200 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-                >
-                  <option value="">Personel Seçin (Opsiyonel)</option>
-                  {personnel.filter(p => p.employmentStatus === 'Aktif').map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Cihaz / Makine Türü *
-                  </label>
-                  <input
-                    type="text"
-                    className="w-full p-2.5 rounded-lg border border-gray-200 focus:border-emerald-500 outline-none"
-                    value={formData.deviceType}
-                    onChange={(e) =>
-                      setFormData({ ...formData, deviceType: e.target.value })
-                    }
-                    placeholder="Örn: CNC Torna, Lazer Yazıcı"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Seri Numarası
-                  </label>
-                  <input
-                    type="text"
-                    list="serial-number-list"
-                    className="w-full p-2.5 rounded-lg border border-gray-200 focus:border-emerald-500 outline-none"
-                    value={formData.serialNumber}
-                    onChange={(e) =>
-                      setFormData({ ...formData, serialNumber: e.target.value })
-                    }
-                    placeholder="Seri veya Model No Seçin/Yazın"
-                  />
-                  <datalist id="serial-number-list">
-                    {Array.from(new Set([
-                      ...store.serviceTickets.map(t => t.serialNumber).filter(Boolean),
-                      ...store.personnel.flatMap(p => p.fixtures?.map(f => f.serialNumber) || []).filter(Boolean)
-                    ])).map(sn => (
-                      <option key={sn} value={sn}>{sn}</option>
-                    ))}
-                  </datalist>
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label className="block text-sm font-medium text-gray-700">
-                    Arıza / Şikayet Açıklaması *
-                  </label>
-                  {supported && (
-                    <button
-                      type="button"
-                      onClick={() => startListening('issueDescription', (text) => setFormData(prev => ({ ...prev, issueDescription: prev.issueDescription ? `${prev.issueDescription} ${text}` : text })))}
-                      className={`p-1.5 rounded-full flex items-center justify-center transition-colors ${
-                        isListening && activeSpeechField === 'issueDescription' ? 'bg-red-100 text-red-600 animate-pulse' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                      }`}
-                      title={isListening && activeSpeechField === 'issueDescription' ? 'Dinlemeyi Durdur' : 'Sesle Yazdır'}
-                    >
-                      {isListening && activeSpeechField === 'issueDescription' ? <MicOff size={16} /> : <Mic size={16} />}
-                    </button>
-                  )}
-                </div>
-                <textarea
-                  className="w-full p-2.5 rounded-lg border border-gray-200 focus:border-emerald-500 outline-none min-h-[100px]"
-                  value={formData.issueDescription}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      issueDescription: e.target.value,
-                    })
-                  }
-                  placeholder="Müşterinin belirttiği arıza durumu..."
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Periyodik Bakım Süresi (Ay)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  className="w-full p-2.5 rounded-lg border border-gray-200 focus:border-emerald-500 outline-none"
-                  value={formData.maintenancePeriodMonths || ""}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      maintenancePeriodMonths:
-                        Number(e.target.value) || undefined,
-                    })
-                  }
-                  placeholder="Bakım Yok"
-                />
-              </div>
-            </div>
-
-            <div className="p-6 border-t border-gray-100 bg-gray-50 flex justify-end gap-3">
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded-lg transition-colors font-medium"
-              >
-                İptal
-              </button>
-              <button
-                onClick={handleSaveTicket}
-                disabled={
-                  !formData.customerId ||
-                  !formData.deviceType ||
-                  !formData.issueDescription
-                }
-                className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors font-medium disabled:opacity-50"
-              >
-                {formData.id ? "Güncelle" : "Kaydı Oluştur"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ServiceTicketFormModal
+        key={`${isModalOpen ? "open" : "closed"}-${formData.id || "new"}`}
+        isOpen={isModalOpen}
+        formData={formData}
+        setFormData={setFormData}
+        customers={customers}
+        personnel={personnel}
+        serviceTickets={serviceTickets}
+        companyName={store.settings?.companyName}
+        nextTicketCode={`${store.settings.prefix_service || "SRV"}-${store.settings.next_service_id || 1001}`}
+        speechSupported={supported}
+        isListening={isListening}
+        activeSpeechField={activeSpeechField}
+        onStartListening={startListening}
+        onClose={() => setIsModalOpen(false)}
+        onSave={handleSaveTicket}
+      />
 
       {isDetailModalOpen && selectedTicket && (
         <div className="fixed inset-0 bg-gray-500/75 flex items-center justify-center p-4 z-50 animate-fade-in">
@@ -2326,6 +2241,43 @@ export const Ariza: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                {resolvedCompanyBank.iban && (
+                  <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold text-emerald-900 uppercase tracking-wide flex items-center gap-1.5">
+                        <Landmark size={14} className="text-emerald-600 shrink-0" />
+                        Firma Banka / IBAN
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await copyToClipboard(resolvedCompanyBank.iban.replace(/\s+/g, ""));
+                          setCopiedCompanyIban(true);
+                          toast.success("Firma IBAN numarası kopyalandı.");
+                          setTimeout(() => setCopiedCompanyIban(false), 2000);
+                        }}
+                        className="px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-emerald-300 rounded-lg inline-flex items-center gap-1 transition-colors"
+                      >
+                        {copiedCompanyIban ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                        {copiedCompanyIban ? "Kopyalandı" : "Kopyala"}
+                      </button>
+                    </div>
+                    {resolvedCompanyBank.companyName && (
+                      <p className="text-xs text-gray-700 truncate">
+                        <span className="text-gray-500">Alıcı:</span> {resolvedCompanyBank.companyName}
+                      </p>
+                    )}
+                    {resolvedCompanyBank.bankName && (
+                      <p className="text-xs text-gray-700 truncate">
+                        <span className="text-gray-500">Banka:</span> {resolvedCompanyBank.bankName}
+                      </p>
+                    )}
+                    <p className="text-xs font-mono font-bold text-emerald-900 break-all">
+                      {resolvedCompanyBank.iban}
+                    </p>
+                  </div>
+                )}
 
                 <div>
                   <h4 className="font-semibold text-gray-700 border-b pb-2 mb-3">
@@ -2878,16 +2830,22 @@ export const Ariza: React.FC = () => {
             description={`${paytrTicketModal.customerName} - ${paytrTicketModal.deviceType} arıza / servis tahsilatı`}
             amount={Number(paytrTicketModal.totalCost || 0)}
             allowEditAmount={true}
-            basket={[
-              ...(paytrTicketModal.materialsUsed || []).map((m) => ({
-                name: m.productName || "Servis Malzemesi",
-                price: Number(m.unitPrice || 0),
-                quantity: Math.max(1, Number(m.quantity || 1)),
-              })),
-              ...(Number(paytrTicketModal.laborFee || 0) > 0
-                ? [{ name: "İşçilik / Servis Ücreti", price: Number(paytrTicketModal.laborFee), quantity: 1 }]
-                : []),
-            ]}
+            basket={(() => {
+              const taxMult = 1 + (Number(paytrTicketModal.taxRate ?? 20) / 100);
+              const items = [
+                ...(paytrTicketModal.materialsUsed || []).map((m) => ({
+                  name: m.productName || "Servis Malzemesi",
+                  price: Number((Number(m.unitPrice || 0) * taxMult).toFixed(2)),
+                  quantity: Math.max(1, Number(m.quantity || 1)),
+                })),
+                ...(Number(paytrTicketModal.laborFee || 0) > 0
+                  ? [{ name: "İşçilik / Servis Ücreti", price: Number((Number(paytrTicketModal.laborFee) * taxMult).toFixed(2)), quantity: 1 }]
+                  : []),
+              ];
+              return items.length > 0
+                ? items
+                : [{ name: `Servis / Arıza #${shortId}`, price: Number(paytrTicketModal.totalCost || 0), quantity: 1 }];
+            })()}
             onPaymentSuccess={(info) => {
               setIsPaid(true);
               const noteLine = `[PayTR Ödeme Alındı: ${info.amount.toFixed(2)} TL - ${info.merchantOid}]`;

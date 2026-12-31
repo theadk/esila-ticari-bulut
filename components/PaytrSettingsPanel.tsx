@@ -23,12 +23,21 @@ import {
   type PaytrPaymentItem,
 } from '../lib/paytrClient';
 import { refreshAccountingFromServer } from '../lib/store';
+import { hasPermission, isAdminUser } from '../lib/permissions';
 
 interface PaytrSettingsPanelProps {
   cashAccounts?: Array<{ id: string; name: string }>;
+  canEdit?: boolean;
 }
 
-export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAccounts = [] }) => {
+export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({
+  cashAccounts = [],
+  canEdit,
+}) => {
+  const effectiveCanEdit =
+    typeof canEdit === 'boolean'
+      ? canEdit
+      : isAdminUser() || hasPermission(undefined, 'paytr', 'edit');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -105,6 +114,10 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
   }, []);
 
   const handleSave = async () => {
+    if (!effectiveCanEdit) {
+      toast.error('PayTR mağaza ayarlarını değiştirmek için düzenleme yetkisi gerekir.');
+      return;
+    }
     setSaving(true);
     try {
       const res = await savePaytrConfigClient({
@@ -140,6 +153,10 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
   };
 
   const handleTest = async () => {
+    if (!effectiveCanEdit) {
+      toast.error('PayTR bağlantı testi için düzenleme yetkisi gerekir.');
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     try {
@@ -452,26 +469,34 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
-         
-          <button
-            type="button"
-            onClick={handleTest}
-            disabled={testing}
-            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors"
-          >
-            <RefreshCw className={`w-4 h-4 ${testing ? 'animate-spin' : ''}`} />
-            {testing ? 'Test Ediliyor...' : 'PayTR Bağlantısını Test Et'}
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 shadow-sm transition-colors"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Kaydediliyor...' : 'PayTR Ayarlarını Kaydet'}
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
+          {!effectiveCanEdit ? (
+            <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+              Salt okunur görünüm — PayTR ayarlarını düzenleme yetkiniz yok.
+            </span>
+          ) : (
+            <span />
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={handleTest}
+              disabled={testing || !effectiveCanEdit}
+              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 transition-colors"
+            >
+              <RefreshCw className={`w-4 h-4 ${testing ? 'animate-spin' : ''}`} />
+              {testing ? 'Test Ediliyor...' : 'PayTR Bağlantısını Test Et'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving || !effectiveCanEdit}
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 shadow-sm transition-colors"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Kaydediliyor...' : 'PayTR Ayarlarını Kaydet'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -543,9 +568,19 @@ export const PaytrSettingsPanel: React.FC<PaytrSettingsPanelProps> = ({ cashAcco
                           <CheckCircle2 className="w-3 h-3" /> Ödendi
                         </span>
                       ) : p.status === 'failed' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-100 text-red-700 font-semibold">
-                          <AlertCircle className="w-3 h-3" /> Başarısız
-                        </span>
+                        <div className="space-y-1 max-w-[260px]">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-100 text-red-700 font-semibold">
+                            <AlertCircle className="w-3 h-3" /> Başarısız
+                          </span>
+                          {p.failedReason && (
+                            <p
+                              className="text-[11px] leading-snug text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1 break-words line-clamp-3"
+                              title={p.failedReason}
+                            >
+                              {p.failedReason}
+                            </p>
+                          )}
+                        </div>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
                           <Clock className="w-3 h-3" /> Bekliyor

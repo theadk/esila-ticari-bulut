@@ -24,8 +24,10 @@ import {
   sendPaytrPaymentLink,
   type PaytrBasketItemInput,
   type PaytrModule,
+  type PaytrPaymentItem,
 } from '../lib/paytrClient';
 import { refreshAccountingFromServer } from '../lib/store';
+import { PaytrSuccessReceipt } from './PaytrSuccessReceipt';
 
 export interface PaytrPaymentModalProps {
   isOpen: boolean;
@@ -82,6 +84,13 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
   const [iframeUrl, setIframeUrl] = useState<string>('');
   const [iframeOid, setIframeOid] = useState<string>('');
   const [iframeError, setIframeError] = useState<string>('');
+  const [iframeErrorMeta, setIframeErrorMeta] = useState<{
+    errorCode?: string;
+    merchantOid?: string;
+    stage?: string;
+    testMode?: boolean;
+    httpStatus?: number;
+  } | null>(null);
   const [iframeStatus, setIframeStatus] = useState<'idle' | 'pending' | 'success' | 'failed'>('idle');
   const [isTestMode, setIsTestMode] = useState<boolean>(true);
 
@@ -110,14 +119,17 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
     setIframeUrl('');
     setIframeOid('');
     setIframeError('');
+    setIframeErrorMeta(null);
     setIframeStatus('idle');
     setLinkResult(null);
     setCopied(false);
     setCustomMessage('');
     setSettledOid('');
+    setSettledPayment(null);
   }, [isOpen, defaultTab, amount, title, customerEmail, customerPhone, entityId, customerId]);
 
   const [settledOid, setSettledOid] = useState<string>('');
+  const [settledPayment, setSettledPayment] = useState<PaytrPaymentItem | null>(null);
   const settledOidRef = React.useRef<string>('');
 
   useEffect(() => {
@@ -145,6 +157,7 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
             settledOidRef.current = iframeOid;
             await refreshAccountingFromServer();
             setSettledOid(iframeOid);
+            setSettledPayment(check.payment);
             setIframeStatus('success');
             toast.success('PayTR kart tahsilatı onaylandı; cari ve kasa güncellendi!');
             onPaymentSuccess?.({
@@ -183,6 +196,7 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
           settledOidRef.current = activeOid;
           await refreshAccountingFromServer();
           setSettledOid(activeOid);
+          setSettledPayment(res.payment);
           setIframeStatus('success');
           toast.success('PayTR çekim onayı alındı; cari ve kasa otomatik işlendi!');
           onPaymentSuccess?.({
@@ -210,6 +224,7 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
     }
     setIsLoadingIframe(true);
     setIframeError('');
+    setIframeErrorMeta(null);
     setIframeStatus('pending');
     try {
       const res = await createPaytrIframe({
@@ -233,6 +248,13 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
 
       if (!res.success || !res.iframeUrl) {
         setIframeError(res.error || 'PayTR ödeme formu başlatılamadı.');
+        setIframeErrorMeta({
+          errorCode: res.errorCode,
+          merchantOid: res.merchantOid,
+          stage: res.diagnostics?.stage,
+          testMode: res.diagnostics?.testMode,
+          httpStatus: res.diagnostics?.httpStatus,
+        });
         setIframeStatus('idle');
         return;
       }
@@ -242,6 +264,7 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
       setIsTestMode(Boolean(res.testMode));
     } catch (err: any) {
       setIframeError(err?.message || 'PayTR servisine bağlanılamadı.');
+      setIframeErrorMeta({ errorCode: 'NETWORK_ERROR' });
       setIframeStatus('idle');
     } finally {
       setIsLoadingIframe(false);
@@ -427,18 +450,44 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {iframeStatus === 'success' && (
-            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3 text-emerald-900">
-              <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
-              <div>
-                <div className="font-bold text-sm">PayTR Tahsilatı Onaylandı</div>
-                <p className="text-xs text-emerald-700 mt-0.5">
-                  Ödeme başarıyla alındı. Kasa ve cari hesap hareketleri otomatik güncellendi.
-                </p>
-              </div>
-            </div>
-          )}
-
+          {iframeStatus === 'success' ? (
+            <PaytrSuccessReceipt
+              compact
+              amount={
+                settledPayment?.paidAmount && settledPayment.paidAmount > 0
+                  ? settledPayment.paidAmount
+                  : parsedAmount || amount
+              }
+              currency={settledPayment?.currency || currency}
+              merchantOid={settledPayment?.merchantOid || settledOid || iframeOid || linkResult?.merchantOid}
+              paidAt={settledPayment?.paidAt || new Date().toISOString()}
+              title={settledPayment?.title || editableTitle || title}
+              description={settledPayment?.description || description}
+              moduleLabel={moduleLabels[module]}
+              entityRef={settledPayment?.entityId || entityId}
+              customerName={settledPayment?.customerName || customerName}
+              customerEmail={settledPayment?.customerEmail || editableEmail}
+              customerPhone={settledPayment?.customerPhone || editablePhone}
+              paymentType={settledPayment?.paymentType}
+              installmentCount={settledPayment?.installmentCount}
+              testMode={settledPayment?.testMode ?? isTestMode}
+              basket={
+                basket && basket.length > 0 && Math.abs(parsedAmount - amount) < 0.01
+                  ? basket
+                  : undefined
+              }
+              accountingSummary={{
+                kasaPosted: settledPayment?.kasaPosted ?? true,
+                cariPosted: settledPayment?.cariPosted ?? Boolean(customerId),
+                note: 'Cari ve kasa kayıtları otomatik güncellendi',
+              }}
+              primaryAction={{
+                label: 'Tamam',
+                onClick: onClose,
+              }}
+            />
+          ) : (
+          <>
           {/* Shared Editable Details (Amount / Customer Contact / Installment) */}
           {!iframeUrl && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
@@ -522,9 +571,21 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
               {iframeError && (
                 <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <div>
+                  <div className="space-y-1 min-w-0">
                     <div className="font-bold">PayTR Ödeme Başlatılamadı</div>
-                    <p className="mt-0.5">{iframeError}</p>
+                    <p>{iframeError}</p>
+                    {iframeErrorMeta && (iframeErrorMeta.errorCode || iframeErrorMeta.merchantOid) && (
+                      <p className="text-[11px] font-mono text-red-700/80 break-all">
+                        {[
+                          iframeErrorMeta.errorCode ? `Kod: ${iframeErrorMeta.errorCode}` : '',
+                          iframeErrorMeta.merchantOid ? `Ref: ${iframeErrorMeta.merchantOid}` : '',
+                          iframeErrorMeta.testMode !== undefined ? `Mod: ${iframeErrorMeta.testMode ? 'Test' : 'Canlı'}` : '',
+                          iframeErrorMeta.httpStatus ? `HTTP: ${iframeErrorMeta.httpStatus}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -725,6 +786,8 @@ export const PaytrPaymentModal: React.FC<PaytrPaymentModalProps> = ({
                 </div>
               )}
             </div>
+          )}
+          </>
           )}
         </div>
 

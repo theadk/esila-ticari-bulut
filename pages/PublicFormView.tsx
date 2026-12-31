@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldAlert, ShieldCheck, Mail, Smartphone, FileText, CheckCircle, Package, ArrowRight, Printer, QrCode, XCircle, CreditCard, Loader2, AlertCircle } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, Mail, Smartphone, FileText, CheckCircle, Package, ArrowRight, Printer, QrCode, XCircle, CreditCard, Loader2, AlertCircle, Landmark, Copy, Check } from 'lucide-react';
 import { QRCodeSVG } from "qrcode.react";
+import { PaytrSuccessReceipt } from '../components/PaytrSuccessReceipt';
 
 interface PublicFormProps {
   id?: string;
@@ -16,14 +17,37 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
   const [sentTo, setSentTo] = useState('');
   const [error, setError] = useState('');
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
+  const [copiedIban, setCopiedIban] = useState(false);
 
   // PayTR online payment state for service tickets
   const [paytrLoading, setPaytrLoading] = useState(false);
   const [paytrIframeUrl, setPaytrIframeUrl] = useState('');
   const [paytrError, setPaytrError] = useState('');
+  const [paytrErrorMeta, setPaytrErrorMeta] = useState<{
+    errorCode?: string;
+    merchantOid?: string;
+    testMode?: boolean;
+    httpStatus?: number;
+  } | null>(null);
   const [paytrPaid, setPaytrPaid] = useState(false);
+  const [paytrReceiptInfo, setPaytrReceiptInfo] = useState<{
+    merchantOid?: string;
+    paidAt?: string;
+    amount?: number;
+    currency?: string;
+    paymentType?: string;
+    installmentCount?: number;
+  } | null>(null);
 
-  const [data, setData] = useState<{ record: any, customer: any, settings: any, products: any[], type?: string } | null>(null);
+  const [data, setData] = useState<{
+    record: any;
+    customer: any;
+    settings: any;
+    products: any[];
+    type?: string;
+    tenantId?: string;
+    paytrReady?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -33,7 +57,15 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
       if (msg.status === 'success') {
         setPaytrPaid(true);
         setPaytrIframeUrl('');
-      } else if (msg.status === 'fail') {
+        setPaytrReceiptInfo((prev) => ({
+          merchantOid: msg.merchantOid || prev?.merchantOid,
+          paidAt: msg.paidAt || new Date().toISOString(),
+          amount: msg.amount ? Number(msg.amount) : prev?.amount,
+          currency: msg.currency || prev?.currency || 'TL',
+          paymentType: msg.paymentType || prev?.paymentType,
+          installmentCount: msg.installmentCount ?? prev?.installmentCount,
+        }));
+      } else if (msg.status === 'fail' || msg.status === 'failed') {
         setPaytrError('Ödeme tamamlanamadı veya iptal edildi. Lütfen tekrar deneyin.');
       }
     };
@@ -45,8 +77,10 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
     if (!data?.record?.id) return;
     setPaytrLoading(true);
     setPaytrError('');
+    setPaytrErrorMeta(null);
     try {
-      const effectiveTenant = tenantId || data.record.vkn || '1111111111';
+      const effectiveTenant =
+        data.tenantId || tenantId || data.settings?.vkn || data.record.vkn || '1111111111';
       const res = await fetch(`/api/paytr/public/ticket/${encodeURIComponent(data.record.id)}/iframe`, {
         method: 'POST',
         headers: {
@@ -63,11 +97,21 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
       const result = await res.json();
       if (!res.ok || !result?.success || !result?.iframeUrl) {
         setPaytrError(result?.error || 'PayTR ödeme sayfası başlatılamadı.');
+        setPaytrErrorMeta({
+          errorCode: result?.errorCode,
+          merchantOid: result?.merchantOid,
+          testMode: result?.diagnostics?.testMode,
+          httpStatus: result?.diagnostics?.httpStatus,
+        });
         return;
       }
       setPaytrIframeUrl(result.iframeUrl);
+      if (result.merchantOid) {
+        setPaytrReceiptInfo({ merchantOid: result.merchantOid });
+      }
     } catch {
       setPaytrError('PayTR sunucusuna bağlanırken hata oluştu.');
+      setPaytrErrorMeta({ errorCode: 'NETWORK_ERROR' });
     } finally {
       setPaytrLoading(false);
     }
@@ -103,7 +147,9 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
         customer: result.customer,
         settings: result.settings,
         products: result.products || [],
-        type: result.type
+        type: result.type,
+        tenantId: result.t || result.settings?.vkn || safeRecord.vkn || tenantId,
+        paytrReady: result.paytrReady,
       });
       setStep('success');
     } catch (err: any) {
@@ -157,7 +203,9 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
         record: safeRecord,
         customer: result.customer,
         settings: result.settings,
-        products: result.products || []
+        products: result.products || [],
+        tenantId: result.t || result.settings?.vkn || safeRecord.vkn || tenantId,
+        paytrReady: result.paytrReady,
       });
       setStep('success');
     } catch (err: any) {
@@ -404,76 +452,148 @@ export const PublicFormView: React.FC<PublicFormProps> = ({ id, type, tenantId, 
              </div>
 
              {/* PayTR Online Payment Section for Service Tickets */}
-             {isTicket && Number(data.record.totalAmount || data.record.totalCost || 0) > 0 && (
+             {isTicket && Number(data.record.totalAmount || data.record.totalCost || 0) > 0 && data.paytrReady !== false && (
                <div className="mt-8 print:hidden">
-                 <div className="bg-gradient-to-br from-indigo-50 to-blue-50 border border-indigo-200 rounded-2xl p-6">
-                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                     <div className="flex items-start gap-3">
-                       <div className="p-2.5 bg-indigo-600 text-white rounded-xl shrink-0">
-                         <CreditCard size={22} />
+                   {paytrPaid ? (
+                     <PaytrSuccessReceipt
+                       amount={Number(paytrReceiptInfo?.amount || data.record.totalAmount || data.record.totalCost || 0)}
+                       currency={paytrReceiptInfo?.currency || 'TL'}
+                       merchantOid={paytrReceiptInfo?.merchantOid}
+                       paidAt={paytrReceiptInfo?.paidAt}
+                       title={`Arıza / Servis #${data.record.ticketNumber || data.record.id} Ödemesi`}
+                       description={`${data.record.device?.brand || data.record.deviceType || 'Cihaz'} teknik servis bedeli`}
+                       moduleLabel="Teknik Servis / Arıza Ödemesi"
+                       entityRef={String(data.record.ticketNumber || data.record.id)}
+                       customerName={data.customer?.name || data.record.customerName}
+                       customerEmail={data.customer?.email}
+                       customerPhone={data.customer?.phone}
+                       companyName={data.settings?.companyName}
+                       companyLogo={data.settings?.companyLogo}
+                       companyPhone={data.settings?.phone}
+                       companyEmail={data.settings?.email}
+                       paymentType={paytrReceiptInfo?.paymentType}
+                       installmentCount={paytrReceiptInfo?.installmentCount}
+                       accountingSummary={{
+                         note: 'Servis ödemeniz onaylandı ve firma kayıtlarına işlendi',
+                       }}
+                     />
+                   ) : (
+                     <div className="bg-gradient-to-br from-indigo-50 to-blue-50 border border-indigo-200 rounded-2xl p-6">
+                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                         <div className="flex items-start gap-3">
+                           <div className="p-2.5 bg-indigo-600 text-white rounded-xl shrink-0">
+                             <CreditCard size={22} />
+                           </div>
+                           <div>
+                             <h3 className="font-bold text-gray-900 text-lg">PayTR ile Online Ödeme</h3>
+                             <p className="text-sm text-gray-600 mt-0.5 flex items-center gap-1.5">
+                               <ShieldCheck size={15} className="text-indigo-600" />
+                               Servis bedelinizi 3D Secure Kredi / Banka Kartı ile güvenle ödeyebilirsiniz.
+                             </p>
+                           </div>
+                         </div>
+                         {!paytrIframeUrl && (
+                           <button
+                             type="button"
+                             onClick={handleStartTicketPaytr}
+                             disabled={paytrLoading}
+                             className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-sm transition-colors shrink-0"
+                           >
+                             {paytrLoading ? <Loader2 size={18} className="animate-spin" /> : <CreditCard size={18} />}
+                             {paytrLoading
+                               ? 'PayTR Hazırlanıyor...'
+                               : `${Number(data.record.totalAmount || data.record.totalCost).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL Öde`}
+                           </button>
+                         )}
                        </div>
-                       <div>
-                         <h3 className="font-bold text-gray-900 text-lg">PayTR ile Online Ödeme</h3>
-                         <p className="text-sm text-gray-600 mt-0.5 flex items-center gap-1.5">
-                           <ShieldCheck size={15} className="text-indigo-600" />
-                           Servis bedelinizi 3D Secure Kredi / Banka Kartı ile güvenle ödeyebilirsiniz.
+
+                       {paytrError && (
+                         <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-start gap-2">
+                           <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                           <div className="space-y-0.5 min-w-0">
+                             <div>{paytrError}</div>
+                             {paytrErrorMeta && (paytrErrorMeta.errorCode || paytrErrorMeta.merchantOid) && (
+                               <div className="text-[11px] font-mono text-red-700/80 break-all">
+                                 {[
+                                   paytrErrorMeta.errorCode ? `Kod: ${paytrErrorMeta.errorCode}` : '',
+                                   paytrErrorMeta.merchantOid ? `Ref: ${paytrErrorMeta.merchantOid}` : '',
+                                   paytrErrorMeta.testMode !== undefined ? `Mod: ${paytrErrorMeta.testMode ? 'Test' : 'Canlı'}` : '',
+                                   paytrErrorMeta.httpStatus ? `HTTP: ${paytrErrorMeta.httpStatus}` : '',
+                                 ]
+                                   .filter(Boolean)
+                                   .join(' · ')}
+                               </div>
+                             )}
+                           </div>
+                         </div>
+                       )}
+
+                       {paytrIframeUrl && (
+                         <div className="mt-4 bg-white rounded-xl border border-indigo-200 overflow-hidden">
+                           <div className="px-4 py-2.5 bg-indigo-600 text-white text-xs font-medium flex items-center justify-between">
+                             <span className="flex items-center gap-1.5">
+                               <ShieldCheck size={14} /> PayTR 256-Bit SSL Güvenli Ödeme Ekranı
+                             </span>
+                             <button
+                               type="button"
+                               onClick={() => setPaytrIframeUrl('')}
+                               className="underline hover:opacity-90"
+                             >
+                               Kapat
+                             </button>
+                           </div>
+                           <iframe
+                             src={paytrIframeUrl}
+                             title="PayTR Servis Ödeme"
+                             className="w-full h-[520px] border-0 bg-white"
+                             allow="payment *"
+                           />
+                         </div>
+                       )}
+                     </div>
+                   )}
+               </div>
+             )}
+
+             {/* Company Bank / IBAN Information (visible on screen & print when configured in Company Settings) */}
+             {String(data.settings?.iban || '').trim() && (
+               <div className="mt-6 bg-emerald-50/70 border border-emerald-200 rounded-2xl p-5">
+                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                   <div className="flex items-start gap-3">
+                     <div className="p-2.5 bg-emerald-600 text-white rounded-xl shrink-0 print:hidden">
+                       <Landmark size={20} />
+                     </div>
+                     <div className="space-y-1">
+                       <h3 className="font-bold text-gray-900 text-sm uppercase tracking-wide">
+                         Banka / Havale - EFT Bilgileri
+                       </h3>
+                       {data.settings?.companyName && (
+                         <p className="text-xs text-gray-600">
+                           <span className="font-semibold text-gray-700">Alıcı / Firma:</span> {data.settings.companyName}
                          </p>
-                       </div>
+                       )}
+                       {data.settings?.bankName && (
+                         <p className="text-xs text-gray-600">
+                           <span className="font-semibold text-gray-700">Banka:</span> {data.settings.bankName}
+                         </p>
+                       )}
+                       <p className="text-sm font-mono font-bold text-emerald-900 tracking-wide">
+                         {data.settings.iban}
+                       </p>
                      </div>
-                     {!paytrPaid && !paytrIframeUrl && (
-                       <button
-                         type="button"
-                         onClick={handleStartTicketPaytr}
-                         disabled={paytrLoading}
-                         className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-sm transition-colors shrink-0"
-                       >
-                         {paytrLoading ? <Loader2 size={18} className="animate-spin" /> : <CreditCard size={18} />}
-                         {paytrLoading
-                           ? 'PayTR Hazırlanıyor...'
-                           : `${Number(data.record.totalAmount || data.record.totalCost).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL Öde`}
-                       </button>
-                     )}
                    </div>
-
-                   {paytrError && (
-                     <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">
-                       <AlertCircle size={16} className="shrink-0" />
-                       <span>{paytrError}</span>
-                     </div>
-                   )}
-
-                   {paytrPaid && (
-                     <div className="mt-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-3 text-emerald-800">
-                       <CheckCircle size={24} className="text-emerald-600 shrink-0" />
-                       <div>
-                         <p className="font-bold">Ödemeniz Alındı</p>
-                         <p className="text-sm">Servis formu ödemeniz PayTR 3D Secure ile başarıyla tamamlandı.</p>
-                       </div>
-                     </div>
-                   )}
-
-                   {paytrIframeUrl && !paytrPaid && (
-                     <div className="mt-4 bg-white rounded-xl border border-indigo-200 overflow-hidden">
-                       <div className="px-4 py-2.5 bg-indigo-600 text-white text-xs font-medium flex items-center justify-between">
-                         <span className="flex items-center gap-1.5">
-                           <ShieldCheck size={14} /> PayTR 256-Bit SSL Güvenli Ödeme Ekranı
-                         </span>
-                         <button
-                           type="button"
-                           onClick={() => setPaytrIframeUrl('')}
-                           className="underline hover:opacity-90"
-                         >
-                           Kapat
-                         </button>
-                       </div>
-                       <iframe
-                         src={paytrIframeUrl}
-                         title="PayTR Servis Ödeme"
-                         className="w-full h-[520px] border-0 bg-white"
-                         allow="payment *"
-                       />
-                     </div>
-                   )}
+                   <button
+                     type="button"
+                     onClick={() => {
+                       navigator.clipboard?.writeText(String(data.settings.iban).replace(/\s+/g, '')).catch(() => {});
+                       setCopiedIban(true);
+                       setTimeout(() => setCopiedIban(false), 2000);
+                     }}
+                     className="print:hidden px-4 py-2 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+                   >
+                     {copiedIban ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                     {copiedIban ? 'IBAN Kopyalandı' : 'IBAN Kopyala'}
+                   </button>
                  </div>
                </div>
              )}

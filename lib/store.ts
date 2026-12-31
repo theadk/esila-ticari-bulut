@@ -1092,6 +1092,10 @@ export const useAppStore = () => {
       syncArray('orders', old, globalOrders);
       emit();
     },
+    hydrateOrders(ordersList: Order[]) {
+      globalOrders = Array.isArray(ordersList) ? ordersList : [];
+      emit();
+    },
     get proposals() { return globalProposals; },
     refreshProposals: refreshProposalsFromServer,
     refreshAccounting: refreshAccountingFromServer,

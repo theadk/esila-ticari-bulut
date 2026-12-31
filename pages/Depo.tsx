@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter, ClipboardCheck, CheckCircle2, XCircle, Clock, RefreshCw, History, Calendar, Receipt } from 'lucide-react';
+import { Warehouse as WarehouseIcon, Package, Search, Box, ArrowRight, Plus, Minus, X, Edit2, Trash2, ArrowLeftRight, ScanBarcode, Truck, MapPin, Map as MapIcon, Navigation, Layers, CheckSquare, Camera, FileSpreadsheet, FileText, Filter, ClipboardCheck, CheckCircle2, XCircle, Clock, RefreshCw, History, Calendar, Receipt, Printer, AlertTriangle, Check } from 'lucide-react';
 import { Product, Warehouse, StockTransfer, OrderStatus, Order, EDespatch, WarehouseStockEntry } from '../types';
 import { api } from '../lib/api';
 import { Pagination } from '../components/Pagination';
@@ -14,6 +14,9 @@ import toast from 'react-hot-toast';
 import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
 import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
 import { IncomingDespatchReceiptModal, parseDespatchLinesFromXml } from '../components/IncomingDespatchReceiptModal';
+import { BulkBarcodePrintModal } from '../components/BulkBarcodePrintModal';
+import { BarcodePrintItem } from '../lib/barcodeLabelTemplates';
+import { HandheldTerminalView } from '../components/HandheldTerminalView';
 
 export const Depo: React.FC = () => {
   const store = useAppStore();
@@ -44,28 +47,33 @@ export const Depo: React.FC = () => {
   const [malKabulFilter, setMalKabulFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
   const [isSyncingInboxDespatches, setIsSyncingInboxDespatches] = useState(false);
   const [smartWarehouseView, setSmartWarehouseView] = useState<'barkod'|'sevkiyat'|'yerlesim'>('barkod');
+  const [smartWarehouseFilter, setSmartWarehouseFilter] = useState<string>('ALL');
   const [barcodeScan, setBarcodeScan] = useState('');
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
+  const [recentScannedIds, setRecentScannedIds] = useState<string[]>([]);
+  const [isSmartBarcodeScanning, setIsSmartBarcodeScanning] = useState(false);
+  const [quickStockQty, setQuickStockQty] = useState<string>('1');
+  const [quickStockWarehouse, setQuickStockWarehouse] = useState<string>('');
+  const [quickLocAisle, setQuickLocAisle] = useState<string>('A');
+  const [quickLocShelf, setQuickLocShelf] = useState<string>('1');
+  const [isSavingSmartOp, setIsSavingSmartOp] = useState<boolean>(false);
+  const [barcodePrintItems, setBarcodePrintItems] = useState<BarcodePrintItem[] | null>(null);
+
+  // Sevkiyat filtre & durum
+  const [shipmentSearch, setShipmentSearch] = useState<string>('');
+  const [shipmentStatusFilter, setShipmentStatusFilter] = useState<'ALL' | 'PENDING' | 'PREPARED' | 'SHIPPED'>('ALL');
+  const [isSavingShipment, setIsSavingShipment] = useState<boolean>(false);
+
+  // Raf ve Yerleşim etkileşim durumları
+  const [rackMapMode, setRackMapMode] = useState<'occupancy' | 'critical'>('occupancy');
+  const [selectedRack, setSelectedRack] = useState<{ aisle: string; shelf: string } | null>(null);
+  const [locationProductSearch, setLocationProductSearch] = useState<string>('');
+  const [smartRouteOrderId, setSmartRouteOrderId] = useState<string>('');
+
   const [transfers, setTransfers] = useState<StockTransfer[]>([]);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [transferForm, setTransferForm] = useState({ productId: '', sourceWarehouse: '', targetWarehouse: '', quantity: 1 });
   const [locationForm, setLocationForm] = useState({ productId: '', aisle: 'A', shelf: '1' });
-
-  // Akıllı Toplama Rotası State
-  const [pickingList, setPickingList] = useState([
-    { id: '1', name: 'Ürün XYZ', aisle: 'A', shelf: 3, qty: 2, picked: false },
-    { id: '2', name: 'Ürün ABC', aisle: 'C', shelf: 2, qty: 5, picked: false },
-    { id: '3', name: 'Kutu KMN', aisle: 'C', shelf: 5, qty: 1, picked: false },
-    { id: '4', name: 'Yedek Parça', aisle: 'B', shelf: 1, qty: 10, picked: false },
-    { id: '5', name: 'Kablo 2m', aisle: 'A', shelf: 1, qty: 3, picked: false },
-  ]);
-  const [isRouteOptimized, setIsRouteOptimized] = useState(false);
-  const [terminalMode, setTerminalMode] = useState<string | null>(null);
-  const [barcodeInput, setBarcodeInput] = useState('');
-  const [isScanning, setIsScanning] = useState(false);
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [terminalMessage, setTerminalMessage] = useState<{text: string, type: 'success' | 'error' | 'info'} | null>(null);
-  const [isCompletingPicking, setIsCompletingPicking] = useState(false);
 
   const [isShippingModalOpen, setIsShippingModalOpen] = useState(false);
   const [shippingForm, setShippingForm] = useState({ provider: 'Yurtiçi Kargo', trackingNumber: '' });
@@ -357,119 +365,94 @@ export const Depo: React.FC = () => {
     });
   };
 
-  const handleShipSubmit = (e: React.FormEvent) => {
+  const handleShipSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedOrderToShip) return;
-    
+    if (!canEdit) {
+      toast.error('Kargo işlemi için depo düzenleme yetkisi gereklidir.');
+      return;
+    }
+
+    const trimmedTracking = shippingForm.trackingNumber.trim();
+    if (!trimmedTracking) {
+      toast.error('Lütfen geçerli bir kargo takip numarası girin.');
+      return;
+    }
+
     const newOrder: Order = {
       ...selectedOrderToShip,
       status: OrderStatus.SHIPPED,
       cargoProvider: shippingForm.provider,
-      cargoTrackingNumber: shippingForm.trackingNumber
+      cargoTrackingNumber: trimmedTracking,
     };
-    
-    const updatedOrders = (store.orders || []).map(o => o.id === selectedOrderToShip.id ? newOrder : o);
-    store.setOrders?.(updatedOrders);
-    setIsShippingModalOpen(false);
-    setSelectedOrderToShip(null);
+
+    setIsSavingShipment(true);
+    try {
+      await api.updateOrder(selectedOrderToShip.id, newOrder);
+      const updatedOrders = (store.orders || []).map((o) =>
+        o.id === selectedOrderToShip.id ? newOrder : o
+      );
+      store.hydrateOrders?.(updatedOrders);
+      toast.success(`Sipariş #${selectedOrderToShip.id} kargo bilgileri veritabanına kaydedildi.`);
+      setIsShippingModalOpen(false);
+      setSelectedOrderToShip(null);
+      setShippingForm({ provider: 'Yurtiçi Kargo', trackingNumber: '' });
+    } catch (err: any) {
+      console.error('Order ship save failed:', err);
+      toast.error(err?.message || 'Kargo bilgileri veritabanına kaydedilemedi.');
+    } finally {
+      setIsSavingShipment(false);
+    }
+  };
+
+  const handleOrderStatusTransition = async (order: Order, nextStatus: OrderStatus) => {
+    if (!canEdit) {
+      toast.error('Sipariş durumu güncellemek için depo düzenleme yetkisi gereklidir.');
+      return;
+    }
+    const updatedOrder: Order = { ...order, status: nextStatus };
+    setIsSavingShipment(true);
+    try {
+      await api.updateOrder(order.id, updatedOrder);
+      const updatedOrders = (store.orders || []).map((o) =>
+        o.id === order.id ? updatedOrder : o
+      );
+      store.hydrateOrders?.(updatedOrders);
+      toast.success(`Sipariş #${order.id} durumu "${nextStatus}" olarak veritabanına kaydedildi.`);
+    } catch (err: any) {
+      console.error('Order status update failed:', err);
+      toast.error(err?.message || 'Sipariş durumu veritabanına kaydedilemedi.');
+    } finally {
+      setIsSavingShipment(false);
+    }
   };
 
   useEffect(() => {
-    if (isScanning && terminalMode) {
+    loadData();
+  }, []);
+
+  useEffect(() => {
+    if (isSmartBarcodeScanning) {
       const scanner = new Html5QrcodeScanner(
-        "depo-barcode-reader",
+        "smart-depo-barcode-reader",
         { fps: 10, qrbox: { width: 250, height: 250 }, rememberLastUsedCamera: true },
         false
       );
 
       scanner.render(
         (decodedText) => {
-          scanner.clear();
-          setIsScanning(false);
-          setBarcodeInput(decodedText);
-          handleTerminalScan(decodedText);
+          scanner.clear().catch(() => {});
+          setIsSmartBarcodeScanning(false);
+          lookupBarcodeProduct(decodedText);
         },
-        (error) => {}
+        () => {}
       );
 
       return () => {
-        scanner.clear().catch(e => console.error(e));
+        scanner.clear().catch(() => {});
       };
     }
-  }, [isScanning, terminalMode]);
-
-    const handleTerminalScan = (scannedCode: string) => {
-     setBarcodeInput('');
-     if (terminalMode === 'toplama' && selectedOrderId) {
-        const product = products.find(p => p.barcode === scannedCode || p.id === scannedCode || p.sku === scannedCode || (p.serials && p.serials.includes(scannedCode))) || store.products.find(p => p.barcode === scannedCode || p.id === scannedCode || p.sku === scannedCode || (p.serials && p.serials.includes(scannedCode)));
-        if (!product) {
-           setTerminalMessage({ text: 'Ürün sistemde bulunamadı!', type: 'error' });
-           try { const audio = new Audio('/error.mp3'); audio.play().catch(()=>{}); } catch (e) {}
-           return;
-        }
-
-        setPickingList(prev => {
-            const newList = [...prev];
-            const itemIndex = newList.findIndex(item => item.id === product.id && !item.picked);
-            if (itemIndex > -1) {
-                newList[itemIndex] = { ...newList[itemIndex], picked: true };
-                setTerminalMessage({ text: `${product.name} toplandı!`, type: 'success' });
-                try { const audio = new Audio('/success.mp3'); audio.play().catch(()=>{}); } catch (e) {}
-            } else {
-                setTerminalMessage({ text: 'Bu ürün siparişte yok veya zaten toplandı!', type: 'error' });
-                try { const audio = new Audio('/error.mp3'); audio.play().catch(()=>{}); } catch (e) {}
-            }
-            return newList;
-        });
-     } else {
-        toast.success(`${scannedCode} barkodu okundu!`);
-     }
-     setBarcodeInput('');
-  };
-
-  const optimizeRoute = () => {
-    const aisleOrder: Record<string, number> = { 'A': 0, 'B': 1, 'C': 2, 'D': 3 };
-    const sorted = [...pickingList].sort((a, b) => {
-      if (a.aisle !== b.aisle) {
-        return aisleOrder[a.aisle] - aisleOrder[b.aisle];
-      }
-      const isEvenAisle = aisleOrder[a.aisle] % 2 === 0;
-      return isEvenAisle ? a.shelf - b.shelf : b.shelf - a.shelf;
-    });
-    setPickingList(sorted);
-    setIsRouteOptimized(true);
-  };
-
-  const togglePicked = (id: string) => {
-    setPickingList(list => list.map(item => item.id === id ? { ...item, picked: !item.picked } : item));
-  };
-
-  const getAisleShelfCoords = (aisle: string, shelf: number) => {
-     // Aisle centers: A:75, B:225, C:375, D:525 (Approximate based on grid layout 600px width / 4)
-     const xMap: Record<string, number> = { 'A': 75, 'B': 225, 'C': 375, 'D': 525 };
-     // Shelf centers (1-5 top to bottom)
-     const yMap: Record<number, number> = { 1: 50, 2: 120, 3: 190, 4: 260, 5: 330 };
-     return { x: xMap[aisle] || 0, y: yMap[shelf] || 0 };
-  };
-
-  const generateDynamicPath = () => {
-    const unpicked = pickingList.filter(p => !p.picked);
-    if (unpicked.length === 0) return '';
-    let path = `M 40,380`; 
-    let currentX = 40;
-    let currentY = 380;
-    unpicked.forEach(item => {
-      const { x, y } = getAisleShelfCoords(item.aisle, item.shelf);
-      path += ` L ${x},${currentY} L ${x},${y}`;
-      currentX = x;
-      currentY = y;
-    });
-    return path;
-  };
-
-  useEffect(() => {
-    loadData();
-  }, []);
+  }, [isSmartBarcodeScanning, products]);
 
   const loadData = async () => {
     try {
@@ -495,11 +478,223 @@ export const Depo: React.FC = () => {
       setWarehouses(availableWhs);
       setProducts(prds);
       setTransfers(availableTrs);
+      store.hydrateProducts?.(prds);
+      store.hydrateWarehouses?.(whs);
       if (availableWhs.length > 0 && !activeWarehouse) {
         setActiveWarehouse(availableWhs[0].name);
       }
+      if (availableWhs.length > 0 && !quickStockWarehouse) {
+        setQuickStockWarehouse(availableWhs[0].name);
+      }
     } catch (error) {
       console.error(error);
+    }
+  };
+
+  const resolveWarehouseDisplayName = (whRef?: string) => {
+    if (!whRef) return 'Varsayılan Depo';
+    const match = (allWarehouses || []).find(
+      (w) => String(w.id) === String(whRef) || w.name === whRef
+    );
+    return match ? match.name : whRef;
+  };
+
+  const getProductAisleShelf = (product: Product, whFilter?: string): { aisle: string; shelf: string } => {
+    if (whFilter && whFilter !== 'ALL' && Array.isArray(product.warehouseStocks) && product.warehouseStocks.length > 0) {
+      const ws = product.warehouseStocks.find(
+        (item) => item.warehouseId === whFilter || resolveWarehouseDisplayName(item.warehouseId) === whFilter
+      );
+      if (ws?.aisle || ws?.shelf) {
+        return { aisle: String(ws.aisle || '').trim(), shelf: String(ws.shelf || '').trim() };
+      }
+    }
+    return {
+      aisle: String(product.aisle || '').trim(),
+      shelf: String(product.shelf || '').trim(),
+    };
+  };
+
+  const syncUpdatedProductState = (savedProduct: Product) => {
+    setProducts((prev) => {
+      const next = (prev || []).map((p) => (p.id === savedProduct.id ? savedProduct : p));
+      store.hydrateProducts?.(next);
+      return next;
+    });
+    setScannedProduct((prev) => (prev && prev.id === savedProduct.id ? savedProduct : prev));
+  };
+
+  const persistProductLocation = async (
+    prd: Product,
+    aisleVal: string,
+    shelfVal: string,
+    targetWhName?: string
+  ): Promise<boolean> => {
+    if (!canEdit) {
+      toast.error('Raf konumu düzenlemek için depo düzenleme yetkisi gereklidir.');
+      return false;
+    }
+    const cleanAisle = aisleVal.trim();
+    const cleanShelf = shelfVal.trim();
+    const effectiveWh =
+      targetWhName && targetWhName !== 'ALL'
+        ? targetWhName
+        : smartWarehouseFilter !== 'ALL'
+          ? smartWarehouseFilter
+          : activeWarehouse && activeWarehouse !== 'ALL'
+            ? activeWarehouse
+            : prd.warehouse || '';
+
+    let nextWarehouseStocks: NonNullable<Product['warehouseStocks']> = Array.isArray(prd.warehouseStocks)
+      ? prd.warehouseStocks.map((ws) => ({ ...ws }))
+      : [];
+
+    if (effectiveWh) {
+      const idx = nextWarehouseStocks.findIndex(
+        (ws) => ws.warehouseId === effectiveWh || resolveWarehouseDisplayName(ws.warehouseId) === effectiveWh
+      );
+      if (idx > -1) {
+        nextWarehouseStocks[idx] = {
+          ...nextWarehouseStocks[idx],
+          aisle: cleanAisle,
+          shelf: cleanShelf,
+        };
+      } else {
+        nextWarehouseStocks.push({
+          warehouseId: effectiveWh,
+          stock: prd.warehouse === effectiveWh ? Number(prd.stock) || 0 : 0,
+          aisle: cleanAisle,
+          shelf: cleanShelf,
+        });
+      }
+    } else if (!cleanAisle && !cleanShelf && nextWarehouseStocks.length > 0) {
+      nextWarehouseStocks = nextWarehouseStocks.map((ws) => ({ ...ws, aisle: '', shelf: '' }));
+    }
+
+    const updatedProduct: Product = {
+      ...prd,
+      aisle: cleanAisle,
+      shelf: cleanShelf,
+      warehouseStocks: nextWarehouseStocks,
+    };
+
+    setIsSavingSmartOp(true);
+    try {
+      const saved = await api.updateProduct(prd.id, updatedProduct);
+      const merged: Product = {
+        ...updatedProduct,
+        ...saved,
+        aisle: cleanAisle,
+        shelf: cleanShelf,
+        warehouseStocks: Array.isArray(saved?.warehouseStocks) ? saved.warehouseStocks : nextWarehouseStocks,
+      };
+      syncUpdatedProductState(merged);
+      toast.success(
+        cleanAisle && cleanShelf
+          ? `${prd.name} → ${cleanAisle}-${cleanShelf} konumuna kaydedildi.`
+          : `${prd.name} raf konumu kaldırıldı.`
+      );
+      return true;
+    } catch (error: any) {
+      console.error('Location update failed:', error);
+      toast.error(error?.message || 'Konum veritabanına kaydedilemedi.');
+      return false;
+    } finally {
+      setIsSavingSmartOp(false);
+    }
+  };
+
+  const handleQuickStockAdjust = async (direction: 'in' | 'out') => {
+    if (!scannedProduct) return;
+    if (!canEdit) {
+      toast.error('Stok güncellemek için depo düzenleme yetkisi gereklidir.');
+      return;
+    }
+    if (!isProductActive(scannedProduct)) {
+      toast.error(PASSIVE_PRODUCT_MESSAGE);
+      return;
+    }
+    const qty = Number(quickStockQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      toast.error('Lütfen sıfırdan büyük geçerli bir miktar girin.');
+      return;
+    }
+    const targetWh =
+      quickStockWarehouse ||
+      (smartWarehouseFilter !== 'ALL' ? smartWarehouseFilter : '') ||
+      (activeWarehouse && activeWarehouse !== 'ALL' ? activeWarehouse : '') ||
+      scannedProduct.warehouse ||
+      warehouses[0]?.name ||
+      'Ana Depo';
+
+    let nextWarehouseStocks: NonNullable<Product['warehouseStocks']> = Array.isArray(scannedProduct.warehouseStocks)
+      ? scannedProduct.warehouseStocks.map((ws) => ({ ...ws }))
+      : [];
+
+    if (nextWarehouseStocks.length === 0 && scannedProduct.warehouse) {
+      nextWarehouseStocks.push({
+        warehouseId: scannedProduct.warehouse,
+        stock: Number(scannedProduct.stock) || 0,
+        aisle: scannedProduct.aisle || '',
+        shelf: scannedProduct.shelf || '',
+      });
+    }
+
+    const idx = nextWarehouseStocks.findIndex(
+      (ws) => ws.warehouseId === targetWh || resolveWarehouseDisplayName(ws.warehouseId) === targetWh
+    );
+    const currentWhStock =
+      idx > -1
+        ? Number(nextWarehouseStocks[idx].stock) || 0
+        : scannedProduct.warehouse === targetWh
+          ? Number(scannedProduct.stock) || 0
+          : 0;
+
+    if (direction === 'out' && currentWhStock < qty) {
+      toast.error(`${targetWh} deposunda yeterli stok yok. Mevcut: ${currentWhStock}`);
+      return;
+    }
+
+    const delta = direction === 'in' ? qty : -qty;
+    if (idx > -1) {
+      nextWarehouseStocks[idx] = {
+        ...nextWarehouseStocks[idx],
+        stock: currentWhStock + delta,
+      };
+    } else {
+      nextWarehouseStocks.push({
+        warehouseId: targetWh,
+        stock: Math.max(0, currentWhStock + delta),
+        aisle: scannedProduct.aisle || '',
+        shelf: scannedProduct.shelf || '',
+      });
+    }
+
+    const nextTotalStock = nextWarehouseStocks.reduce((sum, ws) => sum + (Number(ws.stock) || 0), 0);
+    const updatedProduct: Product = {
+      ...scannedProduct,
+      warehouse: scannedProduct.warehouse || targetWh,
+      stock: nextTotalStock,
+      warehouseStocks: nextWarehouseStocks,
+    };
+
+    setIsSavingSmartOp(true);
+    try {
+      const saved = await api.updateProduct(scannedProduct.id, updatedProduct);
+      syncUpdatedProductState({
+        ...updatedProduct,
+        ...saved,
+        stock: nextTotalStock,
+        warehouseStocks: nextWarehouseStocks,
+      });
+      toast.success(
+        `${targetWh}: ${scannedProduct.name} için ${direction === 'in' ? '+' : '-'}${qty} ${scannedProduct.unit || 'Adet'} veritabanına işlendi.`
+      );
+      setQuickStockQty('1');
+    } catch (err: any) {
+      console.error('Quick stock adjust failed:', err);
+      toast.error(err?.message || 'Stok hareketi veritabanına kaydedilemedi.');
+    } finally {
+      setIsSavingSmartOp(false);
     }
   };
 
@@ -533,17 +728,7 @@ export const Depo: React.FC = () => {
     const prd = products.find(p => p.id === locationForm.productId);
     if (!prd) return;
 
-    try {
-      const updatedProduct = { ...prd, aisle: locationForm.aisle, shelf: locationForm.shelf };
-      await api.updateProduct(prd.id, updatedProduct);
-      
-      // Update local state directly for immediate feedback
-      setProducts((prev: any) => (prev || []).map(p => p.id === prd.id ? updatedProduct : p));
-      toast.success('Ürün konumu başarıyla güncellendi.');
-    } catch (error) {
-      console.error(error);
-      toast.error('Konum güncellenirken bir hata oluştu.');
-    }
+    await persistProductLocation(prd, locationForm.aisle, locationForm.shelf);
   };
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
@@ -595,23 +780,58 @@ export const Depo: React.FC = () => {
       await loadData();
       setIsTransferModalOpen(false);
       setTransferForm({ productId: '', sourceWarehouse: '', targetWarehouse: '', quantity: 1 });
-      toast.success('Stok transferi başarıyla gerçekleşti.');
-    } catch(err) {
-      toast.error('Stok transferi sırasında hata oluştu.');
+      toast.success('Stok transferi veritabanına başarıyla kaydedildi.');
+    } catch(err: any) {
+      toast.error(err?.message || 'Stok transferi sırasında hata oluştu.');
     }
+  };
+
+  const selectScannedProduct = (found: Product) => {
+    setScannedProduct(found);
+    setRecentScannedIds((prev) => [found.id, ...prev.filter((id) => id !== found.id)].slice(0, 6));
+    const loc = getProductAisleShelf(found, smartWarehouseFilter);
+    setQuickLocAisle(loc.aisle || 'A');
+    setQuickLocShelf(loc.shelf || '1');
+    const defaultWh =
+      (smartWarehouseFilter !== 'ALL' ? smartWarehouseFilter : '') ||
+      found.warehouse ||
+      (found.warehouseStocks?.[0]?.warehouseId ? resolveWarehouseDisplayName(found.warehouseStocks[0].warehouseId) : '') ||
+      warehouses[0]?.name ||
+      '';
+    if (defaultWh) setQuickStockWarehouse(defaultWh);
+  };
+
+  const lookupBarcodeProduct = (rawInput: string) => {
+    const q = rawInput.trim();
+    if (!q) return;
+    const qLower = q.toLocaleLowerCase('tr-TR');
+    const exact = products.find(
+      (p) =>
+        String(p.barcode || '').trim().toLocaleLowerCase('tr-TR') === qLower ||
+        String(p.code || '').trim().toLocaleLowerCase('tr-TR') === qLower ||
+        String(p.sku || '').trim().toLocaleLowerCase('tr-TR') === qLower ||
+        (Array.isArray(p.serials) && p.serials.some((s) => String(s).trim().toLocaleLowerCase('tr-TR') === qLower))
+    );
+    const partial =
+      exact ||
+      products.find(
+        (p) =>
+          String(p.name || '').toLocaleLowerCase('tr-TR').includes(qLower) ||
+          String(p.code || '').toLocaleLowerCase('tr-TR').includes(qLower) ||
+          String(p.barcode || '').toLocaleLowerCase('tr-TR').includes(qLower)
+      );
+    if (partial) {
+      selectScannedProduct(partial);
+    } else {
+      setScannedProduct(null);
+      toast.error('Bu barkod veya koda ait ürün bulunamadı.');
+    }
+    setBarcodeScan('');
   };
 
   const handleBarcodeScan = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!barcodeScan.trim()) return;
-    const found = products.find(p => p.barcode === barcodeScan.trim() || p.code === barcodeScan.trim());
-    if (found) {
-      setScannedProduct(found);
-    } else {
-      setScannedProduct(null);
-      toast.error('Bu barkoda ait ürün bulunamadı.');
-    }
-    setBarcodeScan('');
+    lookupBarcodeProduct(barcodeScan);
   };
 
   const openEditModal = (whStatName: string, e: React.MouseEvent) => {
@@ -1006,13 +1226,135 @@ export const Depo: React.FC = () => {
     [filteredTransfers]
   );
 
-  const shipmentOrders = useMemo(
-    () =>
-      (store.orders || []).filter(
-        (o) => o.status === OrderStatus.PREPARED || o.status === OrderStatus.SHIPPED
-      ),
-    [store.orders]
-  );
+  const shipmentOrders = useMemo(() => {
+    const q = shipmentSearch.trim().toLocaleLowerCase('tr-TR');
+    return (store.orders || [])
+      .filter((o) => {
+        if (shipmentStatusFilter === 'PENDING') return o.status === OrderStatus.PENDING;
+        if (shipmentStatusFilter === 'PREPARED') return o.status === OrderStatus.PREPARED;
+        if (shipmentStatusFilter === 'SHIPPED') return o.status === OrderStatus.SHIPPED;
+        return (
+          o.status === OrderStatus.PENDING ||
+          o.status === OrderStatus.PREPARED ||
+          o.status === OrderStatus.SHIPPED
+        );
+      })
+      .filter((o) => {
+        if (!q) return true;
+        return (
+          String(o.id || '').toLocaleLowerCase('tr-TR').includes(q) ||
+          String(o.customerName || '').toLocaleLowerCase('tr-TR').includes(q) ||
+          String(o.cargoTrackingNumber || '').toLocaleLowerCase('tr-TR').includes(q) ||
+          String(o.cargoProvider || '').toLocaleLowerCase('tr-TR').includes(q)
+        );
+      })
+      .slice()
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }, [store.orders, shipmentSearch, shipmentStatusFilter]);
+
+  const smartScopedProducts = useMemo(() => {
+    const allowedWhNames = new Set((warehouses || []).map((w) => w.name));
+    return (products || []).filter((p) => {
+      if (smartWarehouseFilter === 'ALL') {
+        if (allowedWhNames.size === 0) return true;
+        return (
+          !p.warehouse ||
+          allowedWhNames.has(p.warehouse) ||
+          (Array.isArray(p.warehouseStocks) &&
+            p.warehouseStocks.some((ws) => allowedWhNames.has(resolveWarehouseDisplayName(ws.warehouseId))))
+        );
+      }
+      return (
+        p.warehouse === smartWarehouseFilter ||
+        (Array.isArray(p.warehouseStocks) &&
+          p.warehouseStocks.some(
+            (ws) =>
+              ws.warehouseId === smartWarehouseFilter ||
+              resolveWarehouseDisplayName(ws.warehouseId) === smartWarehouseFilter
+          ))
+      );
+    });
+  }, [products, warehouses, allWarehouses, smartWarehouseFilter]);
+
+  const smartKpis = useMemo(() => {
+    const located = smartScopedProducts.filter((p) => {
+      const loc = getProductAisleShelf(p, smartWarehouseFilter);
+      return Boolean(loc.aisle && loc.shelf);
+    });
+    const occupiedSet = new Set<string>();
+    located.forEach((p) => {
+      const loc = getProductAisleShelf(p, smartWarehouseFilter);
+      occupiedSet.add(`${loc.aisle}-${loc.shelf}`);
+    });
+    const criticalCount = smartScopedProducts.filter((p) => {
+      const st = getProductStockInWarehouse(p, smartWarehouseFilter);
+      const minSt = Number(p.minStock) || 0;
+      return st <= 0 || (minSt > 0 && st <= minSt);
+    }).length;
+    const preparedCount = (store.orders || []).filter((o) => o.status === OrderStatus.PREPARED).length;
+    const shippedCount = (store.orders || []).filter((o) => o.status === OrderStatus.SHIPPED).length;
+    return {
+      totalProducts: smartScopedProducts.length,
+      locatedCount: located.length,
+      occupiedRacks: occupiedSet.size,
+      totalRacks: 20,
+      preparedCount,
+      shippedCount,
+      criticalCount,
+    };
+  }, [smartScopedProducts, smartWarehouseFilter, store.orders]);
+
+  const barcodeSuggestions = useMemo(() => {
+    const q = barcodeScan.trim().toLocaleLowerCase('tr-TR');
+    if (q.length < 2) return [];
+    return products
+      .filter(
+        (p) =>
+          String(p.barcode || '').toLocaleLowerCase('tr-TR').includes(q) ||
+          String(p.code || '').toLocaleLowerCase('tr-TR').includes(q) ||
+          String(p.name || '').toLocaleLowerCase('tr-TR').includes(q)
+      )
+      .slice(0, 6);
+  }, [barcodeScan, products]);
+
+  const smartRouteItems = useMemo(() => {
+    const activeOrders = (store.orders || []).filter(
+      (o) => o.status === OrderStatus.PENDING || o.status === OrderStatus.PREPARED
+    );
+    const chosen =
+      activeOrders.find((o) => o.id === smartRouteOrderId) || activeOrders[0] || null;
+    if (!chosen) return { order: null as Order | null, steps: [] as Array<{ productId: string; name: string; qty: number; aisle: string; shelf: string; stock: number }> };
+
+    const aisleOrder: Record<string, number> = { A: 0, B: 1, C: 2, D: 3 };
+    const steps = (chosen.items || []).map((item) => {
+      const prd = products.find((p) => p.id === item.productId);
+      const loc = prd ? getProductAisleShelf(prd, smartWarehouseFilter) : { aisle: '', shelf: '' };
+      return {
+        productId: item.productId,
+        name: item.productName || prd?.name || item.productId,
+        qty: Number(item.quantity) || 1,
+        aisle: loc.aisle,
+        shelf: loc.shelf,
+        stock: prd ? getProductStockInWarehouse(prd, smartWarehouseFilter) : 0,
+      };
+    });
+
+    // S-tipi koridor optimizasyonu: A(1->5), B(5->1), C(1->5), D(5->1), konumsuzlar sona
+    steps.sort((a, b) => {
+      const aHas = Boolean(a.aisle && a.shelf);
+      const bHas = Boolean(b.aisle && b.shelf);
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (!aHas) return a.name.localeCompare(b.name, 'tr');
+      const aIdx = aisleOrder[a.aisle] ?? 99;
+      const bIdx = aisleOrder[b.aisle] ?? 99;
+      if (aIdx !== bIdx) return aIdx - bIdx;
+      const aShelf = parseInt(a.shelf, 10) || 0;
+      const bShelf = parseInt(b.shelf, 10) || 0;
+      return aIdx % 2 === 0 ? aShelf - bShelf : bShelf - aShelf;
+    });
+
+    return { order: chosen, steps };
+  }, [store.orders, smartRouteOrderId, products, smartWarehouseFilter]);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(50);
@@ -2366,106 +2708,462 @@ export const Depo: React.FC = () => {
           </div>
         </div>
       ) : activeTab === 'akilli_depo' ? (
-        <div className="space-y-6 animate-fade-in">
-          {/* Smart Warehouse Sub Nav */}
-          <div className="flex border-b border-gray-200 overflow-x-auto hide-scrollbar">
-            <button
-              onClick={() => setSmartWarehouseView('barkod')}
-              className={`pb-4 px-6 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${smartWarehouseView === 'barkod' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
-            >
-              <div className="flex items-center gap-2">
-                <ScanBarcode size={18} />
-                Barkod İşlemleri
+        <div className="space-y-5 animate-fade-in">
+          {/* Compact KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Konumlandırılmış Ürün</span>
+                <MapPin size={15} className="text-emerald-600" />
               </div>
-            </button>
-            <button
-              onClick={() => setSmartWarehouseView('sevkiyat')}
-              className={`pb-4 px-6 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${smartWarehouseView === 'sevkiyat' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
-            >
-              <div className="flex items-center gap-2">
-                <Truck size={18} />
-                Sevkiyat Yönetimi
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 tabular-nums">{smartKpis.locatedCount}</span>
+                <span className="text-xs text-slate-500 tabular-nums">/ {smartKpis.totalProducts} ürün</span>
               </div>
-            </button>
-            <button
-              onClick={() => setSmartWarehouseView('yerlesim')}
-              className={`pb-4 px-6 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${smartWarehouseView === 'yerlesim' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
-            >
-              <div className="flex items-center gap-2">
-                <MapPin size={18} />
-                Raf ve Yerleşim
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Dolu Raf Hücresi</span>
+                <Layers size={15} className="text-blue-600" />
               </div>
-            </button>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 tabular-nums">{smartKpis.occupiedRacks}</span>
+                <span className="text-xs text-slate-500 tabular-nums">/ {smartKpis.totalRacks} raf</span>
+              </div>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Sevkiyat Hazır / Kargoda</span>
+                <Truck size={15} className="text-indigo-600" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 tabular-nums">{smartKpis.preparedCount}</span>
+                <span className="text-xs text-slate-500 tabular-nums">hazır · {smartKpis.shippedCount} kargoda</span>
+              </div>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Kritik / Tükenen Stok</span>
+                <AlertTriangle size={15} className="text-amber-600" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 tabular-nums">{smartKpis.criticalCount}</span>
+                <span className="text-xs text-slate-500">ürün dikkat bekliyor</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Smart Warehouse Sub Nav & Warehouse Filter */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200">
+            <div className="flex overflow-x-auto hide-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSmartWarehouseView('barkod')}
+                className={`pb-3.5 px-5 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${smartWarehouseView === 'barkod' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+              >
+                <div className="flex items-center gap-2">
+                  <ScanBarcode size={17} />
+                  Barkod İşlemleri
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSmartWarehouseView('sevkiyat')}
+                className={`pb-3.5 px-5 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${smartWarehouseView === 'sevkiyat' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+              >
+                <div className="flex items-center gap-2">
+                  <Truck size={17} />
+                  Sevkiyat Yönetimi
+                  {smartKpis.preparedCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-indigo-50 text-indigo-700 tabular-nums">
+                      {smartKpis.preparedCount}
+                    </span>
+                  )}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSmartWarehouseView('yerlesim')}
+                className={`pb-3.5 px-5 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${smartWarehouseView === 'yerlesim' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+              >
+                <div className="flex items-center gap-2">
+                  <MapPin size={17} />
+                  Raf ve Yerleşim
+                </div>
+              </button>
+            </div>
+
+            <div className="pb-2.5 flex items-center gap-2">
+              <WarehouseIcon size={15} className="text-slate-400" />
+              <select
+                value={smartWarehouseFilter}
+                onChange={(e) => {
+                  setSmartWarehouseFilter(e.target.value);
+                  if (e.target.value !== 'ALL') {
+                    setQuickStockWarehouse(e.target.value);
+                  }
+                }}
+                aria-label="Akıllı depo filtresi"
+                className="text-xs font-medium bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="ALL">Tüm Depolar</option>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.name}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {smartWarehouseView === 'barkod' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-50 rounded-bl-full -z-10"></div>
-                <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2"><ScanBarcode className="text-emerald-600" /> Ürün Sorgula (Barkod Okuyucu)</h3>
-                <form onSubmit={handleBarcodeScan} className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    autoFocus
-                    placeholder="Barkod okutun veya kod girin..."
-                    value={barcodeScan}
-                    onChange={(e) => setBarcodeScan(e.target.value)}
-                    className="flex-1 px-4 py-3 bg-gray-50 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 font-mono text-lg"
-                  />
-                  <button type="submit" className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-lg font-bold transition-colors">Sorgula</button>
-                </form>
-                <div className="mt-4 text-sm text-gray-500 bg-blue-50 p-3 rounded-lg border border-blue-100 flex gap-3 items-start">
-                   <div className="mt-0.5 text-blue-500"><Search size={16}/></div>
-                   <p>Barkod okuyucunuzu bağlayın ve imleci kutucuğa bırakın. Okuma tamamlandığında ürün bilgileri otomatik olarak aranacaktır.</p>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Sol: Barkod Okutma ve Son Okutulanlar */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="font-semibold text-slate-900 flex items-center gap-2 text-base">
+                      <ScanBarcode className="text-emerald-600" size={19} />
+                      Barkod / Ürün Sorgula
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setIsSmartBarcodeScanning(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+                    >
+                      <Camera size={14} />
+                      Kamera
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleBarcodeScan} className="flex gap-2">
+                    <input
+                      type="text"
+                      autoFocus
+                      placeholder="Barkod, ürün kodu, seri no veya ad..."
+                      value={barcodeScan}
+                      onChange={(e) => setBarcodeScan(e.target.value)}
+                      className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 font-mono text-sm outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg font-semibold text-sm transition-colors"
+                    >
+                      Bul
+                    </button>
+                  </form>
+
+                  {/* Canlı eşleşme önerileri */}
+                  {barcodeSuggestions.length > 0 && (
+                    <div className="mt-2 border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white overflow-hidden">
+                      {barcodeSuggestions.map((p) => {
+                        const loc = getProductAisleShelf(p, smartWarehouseFilter);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              selectScannedProduct(p);
+                              setBarcodeScan('');
+                            }}
+                            className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-sm font-medium text-slate-800 truncate">{p.name}</div>
+                              <div className="text-xs text-slate-500 font-mono truncate">
+                                {p.barcode || p.code || '-'}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-xs font-semibold text-slate-900 tabular-nums">
+                                {getProductStockInWarehouse(p, smartWarehouseFilter)} {p.unit || 'Adet'}
+                              </div>
+                              {loc.aisle && loc.shelf && (
+                                <div className="text-[11px] text-emerald-700 font-mono">{loc.aisle}-{loc.shelf}</div>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <p className="mt-3 text-xs text-slate-500 leading-relaxed">
+                    USB/Bluetooth el okuyucu ile barkod okuttuğunuzda ürün otomatik açılır; kamera butonuyla mobil cihazdan tarama yapabilirsiniz.
+                  </p>
+                </div>
+
+                {/* Son Okutulanlar */}
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+                      <History size={15} className="text-slate-400" />
+                      Son Okutulan Ürünler
+                    </h4>
+                    {recentScannedIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setRecentScannedIds([])}
+                        className="text-xs text-slate-400 hover:text-slate-600"
+                      >
+                        Temizle
+                      </button>
+                    )}
+                  </div>
+                  {recentScannedIds.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-6 text-center border border-dashed border-slate-200 rounded-lg">
+                      Bu oturumda okutulan ürünler burada listelenir.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {recentScannedIds
+                        .map((id) => products.find((p) => p.id === id))
+                        .filter((p): p is Product => Boolean(p))
+                        .map((item) => {
+                          const loc = getProductAisleShelf(item, smartWarehouseFilter);
+                          const isSelected = scannedProduct?.id === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => selectScannedProduct(item)}
+                              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-left transition-colors ${
+                                isSelected
+                                  ? 'bg-emerald-50 border-emerald-300'
+                                  : 'bg-slate-50/70 border-slate-100 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="min-w-0 pr-2">
+                                <div className="text-sm font-medium text-slate-800 truncate">{item.name}</div>
+                                <div className="text-xs text-slate-500 font-mono">{item.barcode || item.code || '-'}</div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {loc.aisle && loc.shelf && (
+                                  <span className="px-1.5 py-0.5 text-[11px] font-mono font-semibold bg-white border border-slate-200 rounded text-slate-700">
+                                    {loc.aisle}-{loc.shelf}
+                                  </span>
+                                )}
+                                <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                  {getProductStockInWarehouse(item, smartWarehouseFilter)} {item.unit || 'Adet'}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-32 h-32 bg-blue-50 rounded-bl-full -z-10"></div>
-                <h3 className="font-bold text-gray-800 mb-4 text-lg flex items-center gap-2"><Package className="text-blue-600" /> Sorgu Sonucu</h3>
-                {scannedProduct ? (
-                  <div className="space-y-4 animate-in fade-in zoom-in duration-300">
-                    <div className="flex justify-between pb-3 border-b border-gray-100">
-                      <span className="text-gray-500">Ürün Adı:</span>
-                      <span className="font-bold text-gray-800 text-right">{scannedProduct.name}</span>
-                    </div>
-                    <div className="flex justify-between pb-3 border-b border-gray-100">
-                      <span className="text-gray-500">Barkod / Kod:</span>
-                      <span className="font-mono text-emerald-600 font-bold">{scannedProduct.barcode || scannedProduct.code || '-'}</span>
-                    </div>
-                    <div className="flex justify-between pb-3 border-b border-gray-100">
-                      <span className="text-gray-500">Toplam Stok:</span>
-                      <span className="font-bold text-lg bg-emerald-100 text-emerald-800 px-3 py-1 rounded-lg">{scannedProduct.stock} {scannedProduct.unit}</span>
-                    </div>
-                    <div className="pt-2">
-                      <h4 className="font-medium text-sm text-gray-600 mb-2">Depo Dağılımı:</h4>
-                      {scannedProduct.warehouseStocks && scannedProduct.warehouseStocks.length > 0 ? (
-                        <div className="space-y-2">
-                          {scannedProduct.warehouseStocks.map((ws, i) => (
-                            <div key={i} className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-100">
-                              <div className="flex items-center gap-2">
-                                <WarehouseIcon size={16} className="text-gray-400" />
-                                <span className="font-medium text-gray-700">{ws.warehouseId}</span>
-                              </div>
-                              <span className="font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded text-sm">{ws.stock}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-100">
-                          <div className="flex items-center gap-2">
-                             <WarehouseIcon size={16} className="text-gray-400" />
-                             <span className="font-medium text-gray-700">{scannedProduct.warehouse || 'Varsayılan Depo'}</span>
+              {/* Sağ: Ürün Detayı + Hızlı Stok Hareketi + Hızlı Raf Atama */}
+              <div className="lg:col-span-7 bg-white p-5 rounded-xl border border-slate-200">
+                {scannedProduct ? (() => {
+                  const scannedLoc = getProductAisleShelf(scannedProduct, smartWarehouseFilter);
+                  const totalStockNum = getProductStockInWarehouse(scannedProduct, 'ALL');
+                  const minStockNum = Number(scannedProduct.minStock) || 0;
+                  const isLow = totalStockNum <= 0 || (minStockNum > 0 && totalStockNum <= minStockNum);
+                  return (
+                    <div className="space-y-5">
+                      {/* Üst Başlık */}
+                      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-bold text-slate-900 text-lg">{scannedProduct.name}</h3>
+                            {!isProductActive(scannedProduct) && (
+                              <span className="px-2 py-0.5 text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 rounded">
+                                Pasif
+                              </span>
+                            )}
                           </div>
-                          <span className="font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded text-sm">{scannedProduct.stock}</span>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                            <span className="font-mono text-slate-700">
+                              Barkod: <strong className="text-emerald-700">{scannedProduct.barcode || scannedProduct.code || '-'}</strong>
+                            </span>
+                            {scannedProduct.category && <span>Kategori: {scannedProduct.category}</span>}
+                            <span className="font-mono tabular-nums">
+                              Satış: {Number(scannedProduct.price || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} {scannedProduct.currency || 'TRY'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBarcodePrintItems([{ product: scannedProduct, quantity: 1 }])
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white transition-colors"
+                          >
+                            <Printer size={14} />
+                            Etiket Yazdır
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Özet Satırı */}
+                      <div className="grid grid-cols-3 gap-3">
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
+                          <div className="text-[11px] font-medium text-slate-500">Toplam Stok</div>
+                          <div className={`mt-1 text-lg font-bold tabular-nums ${isLow ? 'text-rose-600' : 'text-slate-900'}`}>
+                            {totalStockNum} <span className="text-xs font-medium text-slate-500">{scannedProduct.unit || 'Adet'}</span>
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
+                          <div className="text-[11px] font-medium text-slate-500">Raf Konumu</div>
+                          <div className="mt-1 text-lg font-bold font-mono text-emerald-700">
+                            {scannedLoc.aisle && scannedLoc.shelf ? `${scannedLoc.aisle}-${scannedLoc.shelf}` : 'Atanmadı'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
+                          <div className="text-[11px] font-medium text-slate-500">Kritik Eşik</div>
+                          <div className="mt-1 text-lg font-bold tabular-nums text-slate-800">
+                            {minStockNum} <span className="text-xs font-medium text-slate-500">{scannedProduct.unit || 'Adet'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Depo Dağılımı */}
+                      <div>
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Depo Bazlı Stok & Konum</h4>
+                        {scannedProduct.warehouseStocks && scannedProduct.warehouseStocks.length > 0 ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {scannedProduct.warehouseStocks.map((ws, i) => (
+                              <div key={`${ws.warehouseId}-${i}`} className="flex justify-between items-center bg-slate-50 px-3 py-2.5 rounded-lg border border-slate-200/80">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 text-sm font-medium text-slate-800 truncate">
+                                    <WarehouseIcon size={14} className="text-slate-400 shrink-0" />
+                                    <span className="truncate">{resolveWarehouseDisplayName(ws.warehouseId)}</span>
+                                  </div>
+                                  {(ws.aisle || ws.shelf) && (
+                                    <div className="text-[11px] text-emerald-700 font-mono mt-0.5">
+                                      Raf: {[ws.aisle, ws.shelf].filter(Boolean).join('-')}
+                                    </div>
+                                  )}
+                                </div>
+                                <span className="font-bold text-slate-900 bg-white border border-slate-200 px-2.5 py-0.5 rounded text-sm tabular-nums">
+                                  {Number(ws.stock) || 0}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="flex justify-between items-center bg-slate-50 px-3 py-2.5 rounded-lg border border-slate-200/80">
+                            <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
+                              <WarehouseIcon size={14} className="text-slate-400" />
+                              <span>{resolveWarehouseDisplayName(scannedProduct.warehouse)}</span>
+                            </div>
+                            <span className="font-bold text-slate-900 bg-white border border-slate-200 px-2.5 py-0.5 rounded text-sm tabular-nums">
+                              {Number(scannedProduct.stock) || 0}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Hızlı Stok Giriş/Çıkış & Hızlı Raf Atama (Veritabanına Doğrudan Yazar) */}
+                      {canEdit && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+                          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2.5">
+                            <div className="text-xs font-semibold text-slate-800">Hızlı Stok Giriş / Çıkış</div>
+                            <select
+                              value={quickStockWarehouse}
+                              onChange={(e) => setQuickStockWarehouse(e.target.value)}
+                              className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-slate-700"
+                            >
+                              {warehouses.map((w) => (
+                                <option key={w.id} value={w.name}>{w.name}</option>
+                              ))}
+                              {warehouses.length === 0 && <option value="Ana Depo">Ana Depo</option>}
+                            </select>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min="1"
+                                step="any"
+                                value={quickStockQty}
+                                onChange={(e) => setQuickStockQty(e.target.value)}
+                                className="w-20 px-2.5 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg text-center"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingSmartOp}
+                                onClick={() => handleQuickStockAdjust('in')}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors"
+                              >
+                                <Plus size={14} /> Giriş
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingSmartOp}
+                                onClick={() => handleQuickStockAdjust('out')}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 transition-colors"
+                              >
+                                <Minus size={14} /> Çıkış
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2.5">
+                            <div className="text-xs font-semibold text-slate-800">Hızlı Raf Konumu Ata</div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <select
+                                value={quickLocAisle}
+                                onChange={(e) => setQuickLocAisle(e.target.value)}
+                                className="text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-slate-700"
+                              >
+                                {['A', 'B', 'C', 'D'].map((a) => (
+                                  <option key={a} value={a}>Koridor {a}</option>
+                                ))}
+                              </select>
+                              <select
+                                value={quickLocShelf}
+                                onChange={(e) => setQuickLocShelf(e.target.value)}
+                                className="text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-slate-700"
+                              >
+                                {[1, 2, 3, 4, 5].map((r) => (
+                                  <option key={r} value={String(r)}>Raf {r}</option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isSavingSmartOp}
+                                onClick={() =>
+                                  persistProductLocation(
+                                    scannedProduct,
+                                    quickLocAisle,
+                                    quickLocShelf,
+                                    quickStockWarehouse || undefined
+                                  )
+                                }
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50 transition-colors"
+                              >
+                                <Check size={14} /> Konumu Kaydet
+                              </button>
+                              {(scannedLoc.aisle || scannedLoc.shelf) && (
+                                <button
+                                  type="button"
+                                  disabled={isSavingSmartOp}
+                                  onClick={() =>
+                                    persistProductLocation(scannedProduct, '', '', quickStockWarehouse || undefined)
+                                  }
+                                  className="px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-600 hover:text-rose-600 hover:border-rose-300 disabled:opacity-50 transition-colors"
+                                  title="Raf konumunu kaldır"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       )}
                     </div>
-                  </div>
-                ) : (
-                  <div className="h-40 flex flex-col items-center justify-center text-gray-400 border-2 border-dashed border-gray-200 rounded-xl bg-gray-50">
-                    <ScanBarcode size={48} className="mb-2 opacity-50" />
-                    <p>Henüz ürün okutulmadı</p>
+                  );
+                })() : (
+                  <div className="h-72 flex flex-col items-center justify-center text-slate-400 border border-dashed border-slate-200 rounded-xl bg-slate-50/50">
+                    <ScanBarcode size={44} className="mb-2.5 opacity-40" />
+                    <p className="text-sm font-medium text-slate-600">Henüz ürün seçilmedi</p>
+                    <p className="text-xs text-slate-400 mt-1">Soldan barkod okutun, ürün kodu yazın veya kamera ile tarayın.</p>
                   </div>
                 )}
               </div>
@@ -2473,17 +3171,53 @@ export const Depo: React.FC = () => {
           )}
 
           {smartWarehouseView === 'sevkiyat' && (
-            <div className="bg-white rounded-xl border border-gray-200 shadow-sm animate-in fade-in overflow-hidden">
-               <div className="p-6 border-b border-gray-100 flex flex-wrap justify-between items-center gap-3 bg-gray-50/50">
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+               <div className="p-5 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
                  <div>
-                   <h3 className="text-lg font-bold text-gray-800">Sevkiyat Bekleyen Siparişler</h3>
-                   <p className="text-sm text-gray-500">Toplanmış ve sevkiyata hazır siparişlerin kargo/teslimat işlemlerini yönetin.</p>
+                   <h3 className="text-base font-bold text-slate-900">Sevkiyat ve Kargo Yönetimi</h3>
+                   <p className="text-xs text-slate-500 mt-0.5">Bekleyen, hazırlanan ve kargolanan siparişlerin durum, kargo takip ve E-İrsaliye işlemlerini yönetin.</p>
                  </div>
-                 {selectedShipmentOrderIds.length > 0 && (
-                   <div className="flex flex-wrap items-center gap-2 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-xl">
-                     <span className="text-xs font-semibold text-indigo-900">
-                       {selectedShipmentOrderIds.length} sipariş seçildi
-                     </span>
+                 <div className="flex flex-wrap items-center gap-2">
+                   <div className="relative">
+                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                     <input
+                       type="text"
+                       value={shipmentSearch}
+                       onChange={(e) => setShipmentSearch(e.target.value)}
+                       placeholder="Sipariş no, müşteri, takip no..."
+                       className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500 w-56"
+                     />
+                   </div>
+                   <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                     {([
+                       { key: 'ALL', label: 'Tümü' },
+                       { key: 'PENDING', label: 'Bekleyen' },
+                       { key: 'PREPARED', label: 'Hazırlanan' },
+                       { key: 'SHIPPED', label: 'Kargoda' },
+                     ] as const).map((f) => (
+                       <button
+                         key={f.key}
+                         type="button"
+                         onClick={() => setShipmentStatusFilter(f.key)}
+                         className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                           shipmentStatusFilter === f.key
+                             ? 'bg-white text-slate-900 shadow-xs'
+                             : 'text-slate-500 hover:text-slate-800'
+                         }`}
+                       >
+                         {f.label}
+                       </button>
+                     ))}
+                   </div>
+                 </div>
+               </div>
+
+               {selectedShipmentOrderIds.length > 0 && (
+                 <div className="px-5 py-2.5 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                   <span className="text-xs font-semibold text-indigo-900">
+                     {selectedShipmentOrderIds.length} sipariş seçildi
+                   </span>
+                   <div className="flex items-center gap-2">
                      <button
                        type="button"
                        onClick={openBulkShipmentDespatch}
@@ -2495,19 +3229,19 @@ export const Depo: React.FC = () => {
                      <button
                        type="button"
                        onClick={() => setSelectedShipmentOrderIds([])}
-                       className="px-2 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white"
+                       className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-white"
                      >
                        Temizle
                      </button>
                    </div>
-                 )}
-               </div>
+                 </div>
+               )}
                
                <div className="overflow-x-auto">
-                 <table className="w-full text-left text-sm text-gray-600">
-                   <thead className="bg-gray-50 text-gray-700 uppercase font-semibold">
+                 <table className="w-full text-left text-sm text-slate-600">
+                   <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-semibold border-b border-slate-200">
                      <tr>
-                       <th className="px-4 py-4 text-center w-10">
+                       <th className="px-4 py-3 text-center w-10">
                          <input
                            type="checkbox"
                            checked={
@@ -2523,23 +3257,30 @@ export const Depo: React.FC = () => {
                            }}
                            disabled={shipmentOrders.length === 0}
                            aria-label="Tüm sevkiyat siparişlerini seç"
-                           className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                           className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                          />
                        </th>
-                       <th className="px-6 py-4">Sipariş No</th>
-                       <th className="px-6 py-4">Müşteri</th>
-                       <th className="px-6 py-4">Tarih</th>
-                       <th className="px-6 py-4">Durum</th>
-                       <th className="px-6 py-4 text-right">İşlem</th>
+                       <th className="px-5 py-3">Sipariş No</th>
+                       <th className="px-5 py-3">Müşteri</th>
+                       <th className="px-5 py-3">Kalem / Tarih</th>
+                       <th className="px-5 py-3">Durum</th>
+                       <th className="px-5 py-3">Kargo Bilgisi</th>
+                       <th className="px-5 py-3 text-right">İşlemler</th>
                      </tr>
                    </thead>
-                   <tbody className="divide-y divide-gray-100">
+                   <tbody className="divide-y divide-slate-100">
                      {shipmentOrders.map(order => {
                        const existingOrdDespatch = findEDespatchByRef(order.id);
                        const isShipChecked = selectedShipmentOrderIds.includes(order.id);
+                       const statusCls =
+                         order.status === OrderStatus.PREPARED
+                           ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                           : order.status === OrderStatus.SHIPPED
+                             ? 'bg-blue-50 text-blue-700 border-blue-200'
+                             : 'bg-amber-50 text-amber-700 border-amber-200';
                        return (
-                       <tr key={order.id} className={`transition-colors ${isShipChecked ? 'bg-indigo-50/40' : 'hover:bg-gray-50'}`}>
-                         <td className="px-4 py-4 text-center">
+                       <tr key={order.id} className={`transition-colors ${isShipChecked ? 'bg-indigo-50/40' : 'hover:bg-slate-50/70'}`}>
+                         <td className="px-4 py-3.5 text-center">
                            <input
                              type="checkbox"
                              checked={isShipChecked}
@@ -2551,49 +3292,85 @@ export const Depo: React.FC = () => {
                                )
                              }
                              aria-label={`Sipariş ${order.id} seç`}
-                             className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                             className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                            />
                          </td>
-                         <td className="px-6 py-4 font-medium text-gray-900">{order.id}</td>
-                         <td className="px-6 py-4">{order.customerName}</td>
-                         <td className="px-6 py-4">{new Date(order.date).toLocaleString('tr-TR')}</td>
-                         <td className="px-6 py-4">
-                           <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${order.status === OrderStatus.PREPARED ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'}`}>
+                         <td className="px-5 py-3.5 font-mono font-semibold text-slate-900 whitespace-nowrap">{order.id}</td>
+                         <td className="px-5 py-3.5 font-medium text-slate-800">{order.customerName}</td>
+                         <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                           <div className="font-medium text-slate-700">{(order.items || []).length} kalem</div>
+                           <div>{order.date ? new Date(order.date).toLocaleString('tr-TR') : '-'}</div>
+                         </td>
+                         <td className="px-5 py-3.5">
+                           <span className={`inline-flex px-2.5 py-0.5 rounded-md text-xs font-semibold border ${statusCls}`}>
                              {order.status}
                            </span>
                          </td>
-                         <td className="px-6 py-4 text-right">
-                           <div className="inline-flex items-center justify-end gap-2 flex-wrap">
+                         <td className="px-5 py-3.5 text-xs">
+                           {order.cargoTrackingNumber ? (
+                             <div>
+                               <div className="font-semibold text-slate-800">{order.cargoProvider || 'Kargo'}</div>
+                               <div className="font-mono text-slate-500">{order.cargoTrackingNumber}</div>
+                             </div>
+                           ) : (
+                             <span className="text-slate-400">Kargo girilmedi</span>
+                           )}
+                         </td>
+                         <td className="px-5 py-3.5 text-right">
+                           <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                              {existingOrdDespatch ? (
                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                 <Truck size={12} />
+                                 <CheckCircle2 size={12} />
                                  İrsaliye: {existingOrdDespatch.id}
                                </span>
                              ) : (
                                <button
                                  type="button"
                                  onClick={() => openShipmentOrderDespatch(order)}
-                                 className="px-3 py-1.5 text-xs bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors font-semibold inline-flex items-center gap-1.5"
+                                 className="px-2.5 py-1.5 text-xs bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors font-semibold inline-flex items-center gap-1"
                                >
-                                 <Truck size={14} /> E-İrsaliye Kes
+                                 <Receipt size={13} /> E-İrsaliye
                                </button>
                              )}
-                             {order.status === OrderStatus.PREPARED && (
+
+                             {canEdit && order.status === OrderStatus.PENDING && (
                                <button
+                                 type="button"
+                                 disabled={isSavingShipment}
+                                 onClick={() => handleOrderStatusTransition(order, OrderStatus.PREPARED)}
+                                 className="px-2.5 py-1.5 text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                               >
+                                 <Check size={13} /> Hazırla
+                               </button>
+                             )}
+
+                             {canEdit && (order.status === OrderStatus.PREPARED || order.status === OrderStatus.SHIPPED) && (
+                               <button
+                                 type="button"
                                  onClick={() => {
                                    setSelectedOrderToShip(order);
+                                   setShippingForm({
+                                     provider: order.cargoProvider || 'Yurtiçi Kargo',
+                                     trackingNumber: order.cargoTrackingNumber || '',
+                                   });
                                    setIsShippingModalOpen(true);
                                  }}
-                                 className="px-3 py-1.5 text-sm bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg transition-colors font-medium inline-flex items-center gap-1.5"
+                                 className="px-2.5 py-1.5 text-xs bg-blue-600 text-white hover:bg-blue-700 rounded-lg transition-colors font-semibold inline-flex items-center gap-1"
                                >
-                                 <Truck size={16} /> Kargola
+                                 <Truck size={13} />
+                                 {order.status === OrderStatus.SHIPPED ? 'Kargo Düzenle' : 'Kargola'}
                                </button>
                              )}
-                             {order.status === OrderStatus.SHIPPED && order.cargoTrackingNumber && (
-                               <div className="text-xs text-blue-600 font-medium text-right">
-                                 <span className="block">{order.cargoProvider}</span>
-                                 <span className="block">Takip No: {order.cargoTrackingNumber}</span>
-                               </div>
+
+                             {canEdit && order.status === OrderStatus.SHIPPED && (
+                               <button
+                                 type="button"
+                                 disabled={isSavingShipment}
+                                 onClick={() => handleOrderStatusTransition(order, OrderStatus.COMPLETED)}
+                                 className="px-2.5 py-1.5 text-xs bg-slate-100 text-slate-700 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 rounded-lg transition-colors font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                               >
+                                 <CheckCircle2 size={13} /> Tamamlandı
+                               </button>
                              )}
                            </div>
                          </td>
@@ -2601,8 +3378,8 @@ export const Depo: React.FC = () => {
                      );})}
                      {shipmentOrders.length === 0 && (
                        <tr>
-                         <td colSpan={6} className="px-6 py-12 text-center text-gray-500">
-                           Sevkiyat bekleyen sipariş bulunmuyor.
+                         <td colSpan={7} className="px-6 py-12 text-center text-slate-500 text-sm">
+                           Seçili filtreye uygun sevkiyat siparişi bulunmuyor.
                          </td>
                        </tr>
                      )}
@@ -2612,164 +3389,438 @@ export const Depo: React.FC = () => {
             </div>
           )}
 
-          {smartWarehouseView === 'yerlesim' && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in">
-              <div className="lg:col-span-2 bg-white p-6 rounded-xl border border-gray-200 shadow-sm relative overflow-hidden flex flex-col">
-                <div className="flex justify-between items-center mb-6">
-                   <h3 className="font-bold text-gray-800 flex items-center gap-2">
-                     <MapIcon className="text-emerald-600" /> Depo Haritası (2D Görünüm)
-                   </h3>
-                   <div className="flex gap-2">
-                     <button className="px-3 py-1.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded border border-emerald-200">2D Plan</button>
-                     <button className="px-3 py-1.5 text-xs font-medium bg-gray-100 text-gray-600 rounded border border-gray-200 hover:bg-gray-200 transition-colors">3D Görünüm (Pro)</button>
-                   </div>
-                </div>
-                
-                {/* Simulated 2D Map */}
-                <div className="flex-1 bg-gray-50 rounded-xl border-2 border-dashed border-gray-200 p-4 min-h-[400px] relative overflow-x-auto">
-                   <div className="absolute top-4 left-4 text-xs font-bold text-gray-400">GİRİŞ / SEVKİYAT ALANI</div>
-                   
-                   {/* Map Grid Container */}
-                   <div className="mt-8 grid grid-cols-4 gap-6 h-[400px] min-w-[600px] pb-8 pt-4 relative">
-                     {/* Route Line Overlay */}
-                     <svg className="absolute inset-0 w-full h-full pointer-events-none z-10">
-                        <circle cx="40" cy="380" r="6" fill="#10b981" />
-                        {(products || []).filter(p => p.aisle && p.shelf && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse))).map(item => {
-                           const coords = getAisleShelfCoords(item.aisle!, parseInt(item.shelf!));
-                           return <circle key={`dot-${item.id}`} cx={coords.x} cy={coords.y} r="8" fill="#3b82f6" className="animate-pulse" />
-                        })}
-                     </svg>
+          {smartWarehouseView === 'yerlesim' && (() => {
+            const aisles = ['A', 'B', 'C', 'D'];
+            const shelves = ['1', '2', '3', '4', '5'];
+            const getBinProducts = (aisle: string, shelf: string) =>
+              smartScopedProducts.filter((p) => {
+                const loc = getProductAisleShelf(p, smartWarehouseFilter);
+                return loc.aisle === aisle && loc.shelf === shelf;
+              });
 
-                     {/* Koridor A */}
-                     <div className="flex flex-col h-full gap-2 relative">
-                        <div className="absolute -top-6 left-1/2 -translate-x-1/2 text-xs font-bold text-gray-500">Koridor A</div>
-                        {[1, 2, 3, 4, 5].map(raf => {
-                           const items = (products || []).filter(p => p.aisle === 'A' && p.shelf === raf.toString() && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse)));
-                           const hasItems = items.length > 0;
-                           return (
-                              <div key={raf} className={`flex-1 rounded border-2 flex flex-col items-center justify-center text-xs font-bold cursor-pointer transition-all hover:scale-[1.02] ${hasItems ? 'bg-emerald-100 border-emerald-500 text-emerald-700 shadow-sm' : 'bg-white border-gray-300 text-gray-400 hover:border-gray-400 hover:bg-gray-50'}`}>
-                                 A-{raf}
-                                 {hasItems && <span className="bg-emerald-500 text-white text-[9px] px-1.5 rounded-full mt-1">{items.length}</span>}
+            const selectedBinProducts = selectedRack
+              ? getBinProducts(selectedRack.aisle, selectedRack.shelf)
+              : [];
+
+            const locSearchQ = locationProductSearch.trim().toLocaleLowerCase('tr-TR');
+            const selectableLocationProducts = smartScopedProducts.filter((p) => {
+              if (!locSearchQ) return true;
+              return (
+                String(p.name || '').toLocaleLowerCase('tr-TR').includes(locSearchQ) ||
+                String(p.code || '').toLocaleLowerCase('tr-TR').includes(locSearchQ) ||
+                String(p.barcode || '').toLocaleLowerCase('tr-TR').includes(locSearchQ)
+              );
+            });
+
+            const locatedProducts = smartScopedProducts.filter((p) => {
+              const loc = getProductAisleShelf(p, smartWarehouseFilter);
+              return Boolean(loc.aisle && loc.shelf);
+            });
+
+            const activeOrdersForRoute = (store.orders || []).filter(
+              (o) => o.status === OrderStatus.PENDING || o.status === OrderStatus.PREPARED
+            );
+
+            return (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Sol: İnteraktif 2D Depo Raf Haritası + Seçili Raf İçeriği + Akıllı Toplama Rotası */}
+              <div className="lg:col-span-8 space-y-5">
+                <div className="bg-white p-5 rounded-xl border border-slate-200 flex flex-col">
+                  <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+                    <div>
+                      <h3 className="font-bold text-slate-900 flex items-center gap-2 text-base">
+                        <MapIcon className="text-emerald-600" size={18} />
+                        İnteraktif 2D Raf Haritası
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        İçeriğini görmek veya hızlı ürün atamak için herhangi bir raf hücresine tıklayın.
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setRackMapMode('occupancy')}
+                        className={`px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                          rackMapMode === 'occupancy'
+                            ? 'bg-white text-emerald-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Doluluk Görünümü
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRackMapMode('critical')}
+                        className={`px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                          rackMapMode === 'critical'
+                            ? 'bg-white text-amber-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Kritik Stok Isısı
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-50/80 rounded-xl border border-slate-200 p-4 overflow-x-auto">
+                    <div className="min-w-[540px]">
+                      <div className="grid grid-cols-4 gap-3 mb-2">
+                        {aisles.map((aisle) => (
+                          <div key={aisle} className="text-center text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Koridor {aisle}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-3">
+                        {aisles.map((aisle) => (
+                          <div key={aisle} className="flex flex-col gap-2">
+                            {shelves.map((shelf) => {
+                              const binItems = getBinProducts(aisle, shelf);
+                              const binQty = binItems.reduce(
+                                (sum, p) => sum + getProductStockInWarehouse(p, smartWarehouseFilter),
+                                0
+                              );
+                              const hasCritical = binItems.some((p) => {
+                                const st = getProductStockInWarehouse(p, smartWarehouseFilter);
+                                const minSt = Number(p.minStock) || 0;
+                                return st <= 0 || (minSt > 0 && st <= minSt);
+                              });
+                              const isSelected =
+                                selectedRack?.aisle === aisle && selectedRack?.shelf === shelf;
+
+                              let cellStyle =
+                                'bg-white border-slate-200 text-slate-400 hover:border-slate-400 hover:text-slate-600';
+                              if (binItems.length > 0) {
+                                if (rackMapMode === 'critical') {
+                                  cellStyle = hasCritical
+                                    ? 'bg-rose-50 border-rose-400 text-rose-800 hover:bg-rose-100'
+                                    : 'bg-emerald-50 border-emerald-400 text-emerald-800 hover:bg-emerald-100';
+                                } else {
+                                  cellStyle =
+                                    binItems.length >= 3
+                                      ? 'bg-emerald-100 border-emerald-500 text-emerald-900 hover:bg-emerald-200/70'
+                                      : 'bg-emerald-50 border-emerald-400 text-emerald-800 hover:bg-emerald-100';
+                                }
+                              }
+
+                              return (
+                                <button
+                                  key={`${aisle}-${shelf}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedRack({ aisle, shelf });
+                                    setLocationForm((prev) => ({ ...prev, aisle, shelf }));
+                                  }}
+                                  className={`h-[68px] rounded-lg border-2 px-2.5 py-2 flex flex-col items-center justify-center transition-all text-center ${cellStyle} ${
+                                    isSelected ? 'ring-2 ring-slate-900 ring-offset-1' : ''
+                                  }`}
+                                >
+                                  <span className="font-mono text-xs font-bold">{aisle}-{shelf}</span>
+                                  {binItems.length > 0 ? (
+                                    <span className="mt-1 text-[11px] font-medium tabular-nums">
+                                      {binItems.length} ürün · {binQty} ad.
+                                    </span>
+                                  ) : (
+                                    <span className="mt-1 text-[10px] opacity-70">Boş</span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="font-semibold text-slate-600 uppercase tracking-wider">
+                          Giriş / Sevkiyat Rampası
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-white border border-slate-300" /> Boş Raf
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-emerald-100 border border-emerald-500" /> Dolu Raf
+                          </span>
+                          {rackMapMode === 'critical' && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-rose-100 border border-rose-400" /> Kritik Stoklu
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Seçili Raf Hücresi Detay Paneli */}
+                  {selectedRack && (
+                    <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-xs font-bold">
+                            {selectedRack.aisle}-{selectedRack.shelf}
+                          </span>
+                          <h4 className="text-sm font-semibold text-slate-900">
+                            Seçili Raf İçeriği ({selectedBinProducts.length} ürün)
+                          </h4>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRack(null)}
+                          className="text-xs text-slate-500 hover:text-slate-800"
+                        >
+                          Kapat
+                        </button>
+                      </div>
+
+                      {selectedBinProducts.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          Bu rafta henüz ürün bulunmuyor. Sağdaki <strong>Ürün Konum Yönetimi</strong> formundan {selectedRack.aisle}-{selectedRack.shelf} rafına ürün atayabilirsiniz.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-200/80 bg-white rounded-lg border border-slate-200">
+                          {selectedBinProducts.map((p) => {
+                            const st = getProductStockInWarehouse(p, smartWarehouseFilter);
+                            return (
+                              <div key={p.id} className="px-3 py-2.5 flex items-center justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-slate-900 truncate">{p.name}</div>
+                                  <div className="text-xs text-slate-500 font-mono">{p.barcode || p.code || '-'}</div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-xs font-bold text-slate-800 tabular-nums">
+                                    {st} {p.unit || 'Adet'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setBarcodePrintItems([{ product: p, quantity: 1 }])}
+                                    className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
+                                    title="Etiket Yazdır"
+                                  >
+                                    <Printer size={13} />
+                                  </button>
+                                  {canEdit && (
+                                    <button
+                                      type="button"
+                                      disabled={isSavingSmartOp}
+                                      onClick={() => persistProductLocation(p, '', '')}
+                                      className="px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 rounded-md border border-rose-200 disabled:opacity-50"
+                                    >
+                                      Kaldır
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                           )
-                        })}
-                     </div>
-                     {/* Koridor B */}
-                     <div className="flex flex-col h-full gap-2 relative">
-                        <div className="absolute -top-6 left-1/2 -translate-x-1/2 text-xs font-bold text-gray-500">Koridor B</div>
-                        {[1, 2, 3, 4, 5].map(raf => {
-                           const items = (products || []).filter(p => p.aisle === 'B' && p.shelf === raf.toString() && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse)));
-                           const hasItems = items.length > 0;
-                           return (
-                              <div key={raf} className={`flex-1 rounded border-2 flex flex-col items-center justify-center text-xs font-bold cursor-pointer transition-all hover:scale-[1.02] ${hasItems ? 'bg-emerald-100 border-emerald-500 text-emerald-700 shadow-sm' : 'bg-white border-gray-300 text-gray-400 hover:border-gray-400 hover:bg-gray-50'}`}>
-                                 B-{raf}
-                                 {hasItems && <span className="bg-emerald-500 text-white text-[9px] px-1.5 rounded-full mt-1">{items.length}</span>}
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Akıllı Toplama Rotası (Gerçek Siparişlerden S-Tipi Sıralama) */}
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                    <div>
+                      <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                        <Navigation size={16} className="text-emerald-600" />
+                        Akıllı Toplama Rotası (S-Tipi Koridor Sıralaması)
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Aktif sipariş kalemlerini koridor-raf sırasına (A1→A5, B5→B1, C1→C5, D5→D1) göre optimize eder.
+                      </p>
+                    </div>
+                    <select
+                      value={smartRouteItems.order?.id || ''}
+                      onChange={(e) => setSmartRouteOrderId(e.target.value)}
+                      className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 max-w-xs"
+                    >
+                      {activeOrdersForRoute.length === 0 ? (
+                        <option value="">Aktif sipariş bulunmuyor</option>
+                      ) : (
+                        activeOrdersForRoute.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            #{o.id} — {o.customerName} ({(o.items || []).length} kalem)
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+
+                  {smartRouteItems.steps.length === 0 ? (
+                    <div className="text-xs text-slate-400 text-center py-6 bg-slate-50 rounded-lg border border-dashed border-slate-200">
+                      Toplama rotası oluşturmak için Bekleyen veya Hazırlanan bir sipariş bulunmuyor.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {smartRouteItems.steps.map((step, idx) => (
+                        <div
+                          key={`${step.productId}-${idx}`}
+                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80 text-sm"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
+                              {idx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-800 truncate">{step.name}</div>
+                              <div className="text-xs text-slate-500 tabular-nums">
+                                Sipariş: {step.qty} ad. · Depo stok: {step.stock}
                               </div>
-                           )
-                        })}
-                     </div>
-                     {/* Koridor C */}
-                     <div className="flex flex-col h-full gap-2 relative">
-                        <div className="absolute -top-6 left-1/2 -translate-x-1/2 text-xs font-bold text-gray-500">Koridor C</div>
-                        {[1, 2, 3, 4, 5].map(raf => {
-                           const items = (products || []).filter(p => p.aisle === 'C' && p.shelf === raf.toString() && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse)));
-                           const hasItems = items.length > 0;
-                           return (
-                              <div key={raf} className={`flex-1 rounded border-2 flex flex-col items-center justify-center text-xs font-bold cursor-pointer transition-all hover:scale-[1.02] ${hasItems ? 'bg-emerald-100 border-emerald-500 text-emerald-700 shadow-sm' : 'bg-white border-gray-300 text-gray-400 hover:border-gray-400 hover:bg-gray-50'}`}>
-                                 C-{raf}
-                                 {hasItems && <span className="bg-emerald-500 text-white text-[9px] px-1.5 rounded-full mt-1">{items.length}</span>}
-                              </div>
-                           )
-                        })}
-                     </div>
-                     {/* Koridor D */}
-                     <div className="flex flex-col h-full gap-2 relative">
-                        <div className="absolute -top-6 left-1/2 -translate-x-1/2 text-xs font-bold text-gray-500">Koridor D</div>
-                        {[1, 2, 3, 4, 5].map(raf => {
-                           const items = (products || []).filter(p => p.aisle === 'D' && p.shelf === raf.toString() && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse)));
-                           const hasItems = items.length > 0;
-                           return (
-                              <div key={raf} className={`flex-1 rounded border-2 flex flex-col items-center justify-center text-xs font-bold cursor-pointer transition-all hover:scale-[1.02] ${hasItems ? 'bg-emerald-100 border-emerald-500 text-emerald-700 shadow-sm' : 'bg-white border-gray-300 text-gray-400 hover:border-gray-400 hover:bg-gray-50'}`}>
-                                 D-{raf}
-                                 {hasItems && <span className="bg-emerald-500 text-white text-[9px] px-1.5 rounded-full mt-1">{items.length}</span>}
-                              </div>
-                           )
-                        })}
-                     </div>
-                   </div>
+                            </div>
+                          </div>
+                          {step.aisle && step.shelf ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRack({ aisle: step.aisle, shelf: step.shelf })}
+                              className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-800 font-mono text-xs font-bold hover:bg-emerald-50 shrink-0"
+                            >
+                              {step.aisle}-{step.shelf}
+                            </button>
+                          ) : (
+                            <span className="px-2 py-1 rounded bg-amber-50 border border-amber-200 text-amber-700 text-xs font-medium shrink-0">
+                              Konumsuz
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex flex-col gap-6">
-                <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm flex-1">
-                   <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2"><MapPin className="text-emerald-600" size={20} /> Ürün Konum Yönetimi</h3>
-                   <p className="text-xs text-gray-500 mb-6">Ürünlerinizi depo içerisindeki koridor ve raf koordinatlarına atayarak harita üzerinde görselleştirin.</p>
+              {/* Sağ: Ürün Konum Yönetimi & Konumlandırılmış Ürünler */}
+              <div className="lg:col-span-4 space-y-5">
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                   <h3 className="font-bold text-slate-900 mb-1 flex items-center gap-2 text-base">
+                     <MapPin className="text-emerald-600" size={18} />
+                     Ürün Konum Yönetimi
+                   </h3>
+                   <p className="text-xs text-slate-500 mb-4">
+                     Seçtiğiniz ürünün koridor ve raf bilgisi doğrudan veritabanına kaydedilir.
+                   </p>
                    
-                   <form onSubmit={handleUpdateLocation} className="space-y-4">
+                   <form onSubmit={handleUpdateLocation} className="space-y-3.5">
                       <div>
-                         <label className="block text-sm font-medium text-gray-700 mb-1">Ürün Seçin</label>
+                         <label className="block text-xs font-semibold text-slate-700 mb-1">Ürün Ara & Seç</label>
+                         <input
+                           type="text"
+                           placeholder="Ürün adı, kodu veya barkod ile süz..."
+                           value={locationProductSearch}
+                           onChange={(e) => setLocationProductSearch(e.target.value)}
+                           className="w-full mb-2 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500"
+                         />
                          <select
                            required
                            value={locationForm.productId}
-                           onChange={(e) => setLocationForm({...locationForm, productId: e.target.value})}
-                           className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                           onChange={(e) => {
+                             const prodId = e.target.value;
+                             const found = products.find((p) => p.id === prodId);
+                             const loc = found ? getProductAisleShelf(found, smartWarehouseFilter) : { aisle: '', shelf: '' };
+                             setLocationForm({
+                               productId: prodId,
+                               aisle: loc.aisle || locationForm.aisle || 'A',
+                               shelf: loc.shelf || locationForm.shelf || '1',
+                             });
+                           }}
+                           className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 bg-white outline-none"
                          >
-                           <option value="">-- Ürün Seçin --</option>
-                           {(products || []).filter(p => !activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse)).map(p => (
-                             <option key={p.id} value={p.id}>{p.name} ({p.code})</option>
-                           ))}
+                           <option value="">-- Ürün Seçin ({selectableLocationProducts.length}) --</option>
+                           {selectableLocationProducts.map(p => {
+                             const loc = getProductAisleShelf(p, smartWarehouseFilter);
+                             const locTag = loc.aisle && loc.shelf ? ` [${loc.aisle}-${loc.shelf}]` : '';
+                             return (
+                               <option key={p.id} value={p.id}>
+                                 {p.name} ({p.code || p.barcode || '-'}){locTag}
+                               </option>
+                             );
+                           })}
                          </select>
                       </div>
                       
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-2 gap-3">
                          <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Koridor</label>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">Koridor</label>
                             <select
                               required
                               value={locationForm.aisle}
                               onChange={(e) => setLocationForm({...locationForm, aisle: e.target.value})}
-                              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:border-emerald-600 bg-white outline-none"
                             >
-                              <option value="A">Koridor A</option>
-                              <option value="B">Koridor B</option>
-                              <option value="C">Koridor C</option>
-                              <option value="D">Koridor D</option>
+                              {aisles.map((a) => (
+                                <option key={a} value={a}>Koridor {a}</option>
+                              ))}
                             </select>
                          </div>
                          <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Raf No</label>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">Raf No</label>
                             <select
                               required
                               value={locationForm.shelf}
                               onChange={(e) => setLocationForm({...locationForm, shelf: e.target.value})}
-                              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:border-emerald-600 bg-white outline-none"
                             >
-                              {[1, 2, 3, 4, 5].map(n => <option key={n} value={n.toString()}>{n}</option>)}
+                              {shelves.map(n => <option key={n} value={n}>Raf {n}</option>)}
                             </select>
                          </div>
                       </div>
 
-                      <button type="submit" className="w-full py-2.5 bg-emerald-600 text-white font-medium rounded-lg text-sm hover:bg-emerald-700 transition-colors shadow-sm mt-4">
-                        Konumu Kaydet
-                      </button>
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={!canEdit || isSavingSmartOp}
+                          className="flex-1 py-2.5 bg-emerald-600 text-white font-semibold rounded-lg text-sm hover:bg-emerald-700 transition-colors disabled:opacity-50"
+                        >
+                          {isSavingSmartOp ? 'Kaydediliyor...' : 'Konumu Kaydet'}
+                        </button>
+                        {canEdit && locationForm.productId && (
+                          <button
+                            type="button"
+                            disabled={isSavingSmartOp}
+                            onClick={() => {
+                              const prd = products.find((p) => p.id === locationForm.productId);
+                              if (prd) persistProductLocation(prd, '', '');
+                            }}
+                            className="px-3 py-2.5 border border-slate-300 text-slate-600 hover:text-rose-600 hover:border-rose-300 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                            title="Seçili ürünün konumunu temizle"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
                    </form>
 
-                   <div className="mt-8 border-t border-gray-100 pt-6">
-                      <h4 className="font-bold text-sm text-gray-800 mb-4">Haritadaki Ürünler</h4>
-                      <div className="space-y-3 max-h-[300px] overflow-y-auto hide-scrollbar pr-2">
-                        {(products || []).filter(p => p.aisle && p.shelf && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse))).map(p => (
-                          <div key={p.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg border border-gray-100">
-                             <div>
-                                <div className="font-medium text-sm text-gray-800">{p.name}</div>
-                                <div className="text-xs text-gray-500">{p.code}</div>
-                             </div>
-                             <div className="bg-white border border-gray-200 px-2 py-1 rounded shadow-sm text-xs font-bold text-gray-700 flex items-center gap-1">
-                               {p.aisle}-{p.shelf}
-                             </div>
-                          </div>
-                        ))}
-                        {!(products || []).some(p => p.aisle && p.shelf && (!activeWarehouse || p.warehouse === activeWarehouse || p.warehouseStocks?.some(ws => ws.warehouseId === activeWarehouse))) && (
-                          <div className="text-center p-4 text-xs text-gray-500 bg-gray-50 rounded-lg border border-dashed border-gray-200">
+                   <div className="mt-6 border-t border-slate-100 pt-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <h4 className="font-bold text-xs uppercase tracking-wider text-slate-600">
+                          Konumlandırılmış Ürünler ({locatedProducts.length})
+                        </h4>
+                      </div>
+                      <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                        {locatedProducts.map(p => {
+                          const loc = getProductAisleShelf(p, smartWarehouseFilter);
+                          return (
+                            <div
+                              key={p.id}
+                              onClick={() => {
+                                setSelectedRack({ aisle: loc.aisle, shelf: loc.shelf });
+                                setLocationForm({ productId: p.id, aisle: loc.aisle, shelf: loc.shelf });
+                              }}
+                              className="flex justify-between items-center p-2.5 bg-slate-50 hover:bg-slate-100 rounded-lg border border-slate-200/70 cursor-pointer transition-colors"
+                            >
+                               <div className="min-w-0 pr-2">
+                                  <div className="font-medium text-xs text-slate-800 truncate">{p.name}</div>
+                                  <div className="text-[11px] text-slate-500 font-mono">{p.code || p.barcode || '-'}</div>
+                               </div>
+                               <div className="bg-white border border-slate-200 px-2 py-0.5 rounded text-xs font-mono font-bold text-emerald-700 shrink-0">
+                                 {loc.aisle}-{loc.shelf}
+                               </div>
+                            </div>
+                          );
+                        })}
+                        {locatedProducts.length === 0 && (
+                          <div className="text-center p-4 text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-200">
                             Henüz konumu belirlenmiş ürün yok.
                           </div>
                         )}
@@ -2778,205 +3829,29 @@ export const Depo: React.FC = () => {
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
         </div>
       ) : activeTab === 'el_terminali' ? (
-        <div className="bg-gray-900 rounded-xl overflow-hidden shadow-2xl p-4 min-h-[600px] flex flex-col items-center justify-center text-white relative">
-          <div className="absolute top-4 left-4 bg-red-600 px-3 py-1 text-xs font-bold uppercase rounded-full shadow-lg border border-red-500 animate-pulse">
-            El Terminali Modu
-          </div>
-          
-          {terminalMode ? (
-             <div className="w-full max-w-sm space-y-6">
-                <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-4">
-                   <h3 className="text-xl font-bold">{terminalMode === 'mal_kabul' ? 'Mal Kabul (SKT/Lot)' : terminalMode === 'toplama' ? 'Sipariş Toplama' : terminalMode === 'yazdir' ? 'Kargo/Barkod Yazdır' : 'Sayım Fişi'}</h3>
-                   <button onClick={() => setTerminalMode(null)} className="text-gray-400 hover:text-white p-2 bg-gray-800 rounded-full"><X size={20} /></button>
-                </div>
-                
-                <div className="space-y-4">
-                    {terminalMessage && (
-                       <div className={`p-3 rounded-lg text-sm font-bold border-2 ${terminalMessage.type === 'success' ? 'bg-emerald-900/50 border-emerald-500 text-emerald-400' : 'bg-red-900/50 border-red-500 text-red-400'}`}>
-                          {terminalMessage.text}
-                       </div>
-                    )}
-
-                    {terminalMode === 'toplama' && !selectedOrderId ? (
-                        <div className="space-y-3">
-                            <label className="block text-sm text-gray-400">Toplanacak Sipariş Seçin</label>
-                            <select 
-                               className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white outline-none"
-                               value={selectedOrderId || ''}
-                               onChange={e => {
-                                   setSelectedOrderId(e.target.value);
-                                   const order = store.orders.find(o => o.id === e.target.value);
-                                   if (order) {
-                                       setPickingList(order.items.map((item: any) => {
-                                           const p = store.products.find(prod => prod.id === item.productId) || products.find(prod => prod.id === item.productId);
-                                           return {
-                                               id: item.productId,
-                                               name: item.productName,
-                                               aisle: p?.aisle || 'A',
-                                               shelf: p?.shelf ? parseInt(p.shelf) : 1,
-                                               qty: item.quantity,
-                                               picked: false
-                                           };
-                                       }));
-                                       setTerminalMessage(null);
-                                   }
-                               }}
-                            >
-                               <option value="">Sipariş Seçiniz...</option>
-                               {store.orders.filter(o => o.status === OrderStatus.PENDING || o.status === OrderStatus.PREPARED).map(o => (
-                                   <option key={o.id} value={o.id}>{o.id} - {o.customerName}</option>
-                               ))}
-                            </select>
-                        </div>
-                    ) : (
-                        <>
-                            <div>
-                                <label className="block text-sm text-gray-400 mb-2">Barkod Okutunuz</label>
-                                <div className="flex gap-2">
-                                   <input 
-                                      type="text" 
-                                      autoFocus
-                                      value={barcodeInput}
-                                      onChange={e => setBarcodeInput(e.target.value)}
-                                      onKeyDown={e => {
-                                          if (e.key === 'Enter' && barcodeInput.trim()) {
-                                              handleTerminalScan(barcodeInput.trim());
-                                          }
-                                      }}
-                                      className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-lg font-mono focus:ring-emerald-500 focus:border-emerald-500 outline-none"
-                                      placeholder="||||||||||||||||||||"
-                                   />
-                                   <button 
-                                     onClick={() => setIsScanning(true)}
-                                     className="bg-gray-800 border border-gray-700 p-3 rounded-xl text-emerald-400 hover:bg-gray-700 transition-colors"
-                                   >
-                                     <Camera size={24} />
-                                   </button>
-                                </div>
-                            </div>
-                            
-                            {terminalMode === 'toplama' && selectedOrderId ? (
-                                <div className="bg-gray-800 rounded-xl p-4 border border-gray-700 mt-4 max-h-[300px] overflow-y-auto">
-                                    <div className="flex justify-between items-center mb-3">
-                                       <h4 className="font-bold text-emerald-400">Toplanacak Ürünler</h4>
-                                       <span className="text-xs bg-gray-700 px-2 py-1 rounded-lg">
-                                          {pickingList.filter(p => p.picked).length} / {pickingList.length}
-                                       </span>
-                                    </div>
-                                    <div className="space-y-2">
-                                        {pickingList.map(item => (
-                                            <div key={item.id} className={`flex items-center justify-between p-3 rounded-lg border ${item.picked ? 'bg-emerald-900/30 border-emerald-800 text-gray-400' : 'bg-gray-700/50 border-gray-600 text-white'}`}>
-                                                <div className="flex items-center gap-3">
-                                                    {item.picked ? <CheckSquare size={18} className="text-emerald-500" /> : <Box size={18} className="text-gray-400" />}
-                                                    <div>
-                                                        <div className={`font-medium ${item.picked ? 'line-through' : ''}`}>{item.name}</div>
-                                                        <div className="text-xs text-gray-500">Miktar: {item.qty}</div>
-                                                    </div>
-                                                </div>
-                                                {!item.picked && (
-                                                    <div className="text-xs font-bold bg-gray-900 px-2 py-1 rounded text-gray-300">
-                                                        {item.aisle}-{item.shelf}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
-                                    {pickingList.length > 0 && pickingList.every(p => p.picked) && (
-                                        <button 
-                                          disabled={isCompletingPicking}
-                                          className={`w-full mt-4 p-3 text-white text-center font-bold rounded-lg transition-colors flex items-center justify-center gap-2 ${
-                                            isCompletingPicking ? 'bg-emerald-400 cursor-not-allowed' : 'bg-emerald-600 cursor-pointer hover:bg-emerald-500'
-                                          }`} 
-                                          onClick={() => {
-                                           setIsCompletingPicking(true);
-                                           
-                                           // Siparişin durumunu Hazır olarak güncelle
-                                           const order = store.orders.find(o => o.id === selectedOrderId);
-                                           if (order) {
-                                               store.setOrders?.((prev: any) => (prev || []).map(o => o.id === order.id ? { ...o, status: OrderStatus.PREPARED } : o));
-                                           }
-
-                                           setTerminalMessage({ text: 'Sipariş başarıyla toplandı ve hazır!', type: 'success' });
-                                           setTimeout(() => {
-                                              setIsCompletingPicking(false);
-                                              setTerminalMode(null);
-                                              setSelectedOrderId(null);
-                                              setPickingList([]);
-                                           }, 1500);
-                                        }}>
-                                            {isCompletingPicking ? (
-                                              <>
-                                                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                                                İşleniyor...
-                                              </>
-                                            ) : (
-                                              'Siparişi Tamamla'
-                                            )}
-                                        </button>
-                                    )}
-                                </div>
-                            ) : (
-                                <div className="bg-gray-800 rounded-xl p-4 border border-gray-700 min-h-[200px] flex items-center justify-center text-gray-500 text-sm text-center">
-                                    Bekleniyor...
-                                </div>
-                            )}
-                        </>
-                    )}
-                </div>
-             </div>
-          ) : (
-             <div className="w-full max-w-sm space-y-6">
-                 <div className="text-center space-y-2 mb-8">
-                   <ScanBarcode size={64} className="mx-auto text-emerald-400 mb-4" />
-                   <h3 className="text-2xl font-black tracking-tight">WMS Mobil</h3>
-                   <p className="text-gray-400 text-sm">Seri/Lot okutmak için barkod tarayın.</p>
-                 </div>
-                 
-                 <button onClick={() => setTerminalMode('mal_kabul')} className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-6 rounded-2xl shadow-xl border-b-4 border-blue-800 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center gap-3 text-lg">
-                    <ArrowRight size={24} /> Mal Kabul (SKT/Lot)
-                 </button>
-                 <button onClick={() => setTerminalMode('toplama')} className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-6 rounded-2xl shadow-xl border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center gap-3 text-lg">
-                    <Truck size={24} /> Sipariş Toplama
-                 </button>
-                 <button onClick={() => setTerminalMode('yazdir')} className="w-full bg-amber-500 hover:bg-amber-400 text-white font-bold py-6 rounded-2xl shadow-xl border-b-4 border-amber-700 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center gap-3 text-lg">
-                    <Box size={24} /> Kargo Fişi / Barkod Yazdır
-                 </button>
-                 <button onClick={() => setTerminalMode('sayim')} className="w-full bg-gray-700 hover:bg-gray-600 text-gray-200 font-bold py-6 rounded-2xl shadow-xl border-b-4 border-gray-900 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center gap-3 text-lg">
-                    <Layers size={24} /> Sayım Fişi
-                 </button>
-             </div>
-          )}
-          {/* Scanner Modal */}
-          {isScanning && (
-            <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-              <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col text-black">
-                <div className="p-4 border-b flex justify-between items-center bg-gray-50">
-                   <h3 className="font-bold text-gray-800 text-lg flex items-center gap-2">
-                     <Camera className="text-emerald-600" size={24} />
-                     Kamera ile Barkod Okut
-                   </h3>
-                   <button 
-                     onClick={() => setIsScanning(false)} 
-                     className="text-gray-500 hover:text-red-500 hover:bg-red-50 p-1 rounded-lg transition-colors"
-                   >
-                      <X size={24} />
-                   </button>
-                </div>
-                <div className="p-0 bg-black relative">
-                   <div id="depo-barcode-reader" className="w-full border-none"></div>
-                </div>
-                <div className="p-4 text-center text-sm text-gray-600 bg-gray-50 font-medium">
-                   Kameranızı ürün veya sipariş barkoduna doğru tutun.<br/>
-                   Ürün bulunduğunda otomatik olarak toplanacaktır.
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <HandheldTerminalView
+          products={products}
+          warehouses={warehouses}
+          orders={store.orders || []}
+          defaultWarehouse={activeWarehouse}
+          canEdit={canEdit}
+          operatorName={currentUser?.name || 'Admin'}
+          onProductPersisted={syncUpdatedProductState}
+          onOrderPersisted={(updatedOrder) => {
+            store.hydrateOrders?.(
+              (store.orders || []).map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+            );
+          }}
+          onOpenBarcodePrint={(items) => setBarcodePrintItems(items)}
+          resolveWarehouseDisplayName={resolveWarehouseDisplayName}
+          getProductStockInWarehouse={getProductStockInWarehouse}
+          getProductAisleShelf={getProductAisleShelf}
+        />
       ) : null}
 
       {isModalOpen && (
@@ -3180,9 +4055,10 @@ export const Depo: React.FC = () => {
                  </button>
                  <button 
                   type="submit" 
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium flex items-center gap-2"
+                  disabled={isSavingShipment}
+                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium flex items-center gap-2 disabled:opacity-50"
                  >
-                  <Truck size={18} /> Kargoya Verildi Olarak İşaretle
+                  <Truck size={18} /> {isSavingShipment ? 'Kaydediliyor...' : 'Kargo Bilgilerini Kaydet'}
                  </button>
                </div>
             </form>
@@ -3383,6 +4259,40 @@ export const Depo: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* Akıllı Depo Kamera ile Barkod Okuma Modalı */}
+      {isSmartBarcodeScanning && (
+        <div className="fixed inset-0 bg-slate-900/75 z-[100] flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
+              <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                <Camera className="text-emerald-600" size={20} />
+                Kamera ile Barkod Okut
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsSmartBarcodeScanning(false)}
+                className="text-slate-500 hover:text-slate-900 p-1 rounded-lg hover:bg-slate-200"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-4">
+              <div id="smart-depo-barcode-reader" className="w-full" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barkod Etiketi Yazdırma Stüdyosu */}
+      <BulkBarcodePrintModal
+        isOpen={Boolean(barcodePrintItems && barcodePrintItems.length > 0)}
+        onClose={() => setBarcodePrintItems(null)}
+        initialItems={barcodePrintItems || []}
+        allProducts={products}
+        companyName={store.settings?.companyName || ''}
+        getProductStock={(p) => getProductStockInWarehouse(p, smartWarehouseFilter)}
+      />
     </div>
   );
 };

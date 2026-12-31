@@ -197,8 +197,10 @@ import {
   requestPaytrOfficialLink,
   verifyPaytrCallbackHash,
   applyVerifiedPaytrPaymentEffects,
+  formatPaytrFailureLog,
   type PaytrModule,
   type PaytrPaymentRecord,
+  type PaytrErrorDiagnostics,
 } from "./server/paytr.js";
 import {
   getFallbackTable,
@@ -4855,31 +4857,270 @@ async function startServer() {
     }
   });
 
-  app.post("/api/paytr/create-iframe", async (req, res) => {
+  // Resolves safe, public-only company profile + automatic Bank/IBAN details from Firma Ayarları
+  // (with MySQL + fallbackDb merge and bank_accounts fallback when settings.iban is blank).
+  async function resolvePublicCompanySettings(rawVkn: unknown, preloadedSettings?: any) {
+    const safeVkn = sanitizeTenantId(rawVkn);
+    let dbSettings: any = preloadedSettings || null;
+    const fbSettings: any = getFallbackTable("settings", safeVkn)[0] || {};
+
+    if (!dbSettings && process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql")) {
+      try {
+        const pool = getPool();
+        const [sRows]: any = await pool.query("SELECT * FROM settings WHERE vkn = ? LIMIT 1", [safeVkn]);
+        if (Array.isArray(sRows) && sRows[0]) {
+          dbSettings = sRows[0];
+        }
+      } catch {
+        // Fall back to local cache silently
+      }
+    }
+
+    const merged = { ...fbSettings, ...(dbSettings || {}) };
+    const pick = (key: string) => {
+      const primary = dbSettings && dbSettings[key] !== undefined && dbSettings[key] !== null ? String(dbSettings[key]).trim() : "";
+      if (primary) return primary;
+      const secondary = fbSettings && fbSettings[key] !== undefined && fbSettings[key] !== null ? String(fbSettings[key]).trim() : "";
+      return secondary || String(merged[key] || "").trim();
+    };
+
+    let bankName = pick("bankName");
+    let iban = pick("iban");
+
+    // Automatic fallback to registered company bank accounts if Firma Ayarları IBAN is empty
+    if (!iban) {
+      try {
+        if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql")) {
+          const pool = getPool();
+          const [bRows]: any = await pool.query(
+            "SELECT bankName, accountName, iban FROM bank_accounts WHERE vkn = ? AND iban IS NOT NULL AND iban <> '' LIMIT 1",
+            [safeVkn]
+          );
+          if (Array.isArray(bRows) && bRows[0]) {
+            iban = String(bRows[0].iban || "").trim();
+            if (!bankName) {
+              bankName = String(bRows[0].bankName || bRows[0].accountName || "").trim();
+            }
+          }
+        }
+        if (!iban) {
+          const fbBank = (getFallbackTable("bank_accounts", safeVkn) || []).find(
+            (b: any) => String(b?.iban || "").trim().length > 0
+          );
+          if (fbBank) {
+            iban = String(fbBank.iban || "").trim();
+            if (!bankName) {
+              bankName = String(fbBank.bankName || fbBank.accountName || "").trim();
+            }
+          }
+        }
+      } catch {
+        // Ignore bank fallback errors
+      }
+    }
+
+    return {
+      vkn: safeVkn,
+      companyName: pick("companyName"),
+      companyLogo: pick("companyLogo"),
+      phone: pick("phone"),
+      email: pick("email"),
+      address: pick("address"),
+      taxOffice: pick("taxOffice"),
+      taxNumber: pick("taxNumber"),
+      bankName,
+      iban,
+      printer_footer_text: pick("printer_footer_text"),
+      invoiceTemplate_color: pick("invoiceTemplate_color"),
+    };
+  }
+
+  // Persists a secret-free failed PayTR checkout attempt into paytr_payments and structured server logs.
+  async function recordPaytrCheckoutFailure(params: {
+    vkn: string;
+    module: PaytrModule;
+    entityId: string;
+    customerId?: string;
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+    customerAddress?: string;
+    title: string;
+    description?: string;
+    amount: number;
+    currency: "TL" | "USD" | "EUR" | "GBP";
+    merchantOid: string;
+    linkId?: string;
+    hostedLinkUrl?: string;
+    basket?: Array<{ name: string; price: number; quantity: number }>;
+    testMode: boolean;
+    errorMessage: string;
+    errorCode: string;
+    diagnostics?: Partial<PaytrErrorDiagnostics>;
+    source: string;
+  }) {
+    const failedReason = formatPaytrFailureLog(params.errorMessage, {
+      ...params.diagnostics,
+      stage: params.diagnostics?.stage || params.errorCode,
+      testMode: params.testMode,
+      currency: params.currency,
+      amountKurus: params.diagnostics?.amountKurus ?? Math.round((Number(params.amount) || 0) * 100),
+      merchantOid: params.merchantOid,
+      module: params.module,
+      entityId: params.entityId,
+      source: params.source,
+    });
+
+    console.error(
+      `[PayTR][Checkout Error] ${JSON.stringify({
+        source: params.source,
+        vkn: params.vkn,
+        module: params.module,
+        entityId: params.entityId,
+        merchantOid: params.merchantOid,
+        errorCode: params.errorCode,
+        errorMessage: params.errorMessage,
+        stage: params.diagnostics?.stage || params.errorCode,
+        httpStatus: params.diagnostics?.httpStatus,
+        merchantId: params.diagnostics?.merchantId,
+        testMode: params.testMode,
+        currency: params.currency,
+        amount: params.amount,
+        userIp: params.diagnostics?.userIp,
+        timestamp: params.diagnostics?.timestamp || new Date().toISOString(),
+      })}`
+    );
+
     try {
-      const vkn = sanitizeTenantId(req.headers["x-tenant-id"] as string);
+      const nowIso = new Date().toISOString();
+      await savePaytrPayment({
+        id: `PAYTR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        vkn: params.vkn,
+        linkId: params.linkId || generatePublicLinkId(),
+        merchantOid: params.merchantOid,
+        module: params.module,
+        entityId: params.entityId,
+        customerId: String(params.customerId || "").slice(0, 100),
+        customerName: String(params.customerName || "Müşteri").slice(0, 200),
+        customerEmail: String(params.customerEmail || "").slice(0, 200),
+        customerPhone: String(params.customerPhone || "").slice(0, 50),
+        customerAddress: String(params.customerAddress || "").slice(0, 350),
+        title: String(params.title || "PayTR Online Ödeme").slice(0, 200),
+        description: String(params.description || "").slice(0, 500),
+        amount: Number.isFinite(params.amount) ? params.amount : 0,
+        paidAmount: 0,
+        currency: params.currency,
+        status: "failed",
+        paymentType: "",
+        installmentCount: 0,
+        paytrToken: "",
+        paytrLinkId: "",
+        paytrLinkUrl: "",
+        hostedLinkUrl: params.hostedLinkUrl || "",
+        basket: params.basket || [],
+        failedReason,
+        testMode: params.testMode,
+        createdAt: nowIso,
+        paidAt: "",
+        updatedAt: nowIso,
+      });
+    } catch (persistErr: any) {
+      console.error("[PayTR][Checkout Error Persist Failed]", String(persistErr?.message || persistErr));
+    }
+  }
+
+  app.post("/api/paytr/create-iframe", async (req, res) => {
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"] as string);
+    const body = req.body || {};
+    const allowedModules: PaytrModule[] = ["teklif", "hizlisatis", "ariza", "cari", "genel"];
+    const moduleName: PaytrModule = allowedModules.includes(body.module) ? body.module : "genel";
+    const entityId = String(body.entityId || "").trim().slice(0, 100);
+    const amount = Number(body.amount);
+    const clientIp = extractClientIpv4(req.ip, req.headers["x-forwarded-for"], {
+      cfConnectingIp: req.headers["cf-connecting-ip"],
+      realIp: req.headers["x-real-ip"],
+    });
+
+    try {
       const cfg = await getPaytrConfig(vkn);
-      if (!cfg.merchantId || !cfg.merchantKey || !cfg.merchantSalt) {
-        return res.status(400).json({
-          success: false,
-          error: "PayTR mağaza bilgileri tanımlı değil. Ayarlar > PayTR Sanal POS sekmesinden bilgilerinizi girin.",
-        });
-      }
-
-      const body = req.body || {};
-      const amount = Number(body.amount);
-      if (!Number.isFinite(amount) || amount <= 0) {
-        return res.status(400).json({ success: false, error: "Geçerli bir ödeme tutarı giriniz." });
-      }
-
-      const allowedModules: PaytrModule[] = ["teklif", "hizlisatis", "ariza", "cari", "genel"];
-      const moduleName: PaytrModule = allowedModules.includes(body.module) ? body.module : "genel";
-      const entityId = String(body.entityId || "").trim().slice(0, 100);
+      const currency = normalizePaytrCurrency(body.currency || cfg.currency);
       const merchantOid = generateMerchantOid(moduleName, entityId);
       const linkId = generatePublicLinkId();
       const baseUrl = resolveBaseUrl(req, cfg.callbackUrlOverride);
       const hostedLinkUrl = `${baseUrl}/odeme/${linkId}`;
-      const currency = normalizePaytrCurrency(body.currency || cfg.currency);
+
+      if (!cfg.enabled) {
+        const errMsg = "PayTR Sanal POS entegrasyonu pasif. Ayarlar > PayTR Sanal POS sekmesinden 'PayTR Aktif' seçeneğini açıp kaydedin.";
+        await recordPaytrCheckoutFailure({
+          vkn,
+          module: moduleName,
+          entityId,
+          customerId: body.customerId,
+          customerName: body.customerName,
+          customerEmail: body.customerEmail,
+          customerPhone: body.customerPhone,
+          customerAddress: body.customerAddress,
+          title: body.title || "PayTR Online Ödeme",
+          description: body.description,
+          amount: Number.isFinite(amount) ? amount : 0,
+          currency,
+          merchantOid,
+          linkId,
+          hostedLinkUrl,
+          testMode: cfg.testMode,
+          errorMessage: errMsg,
+          errorCode: "PAYTR_DISABLED",
+          diagnostics: { stage: "paytr_disabled", merchantId: cfg.merchantId || "(bos)", userIp: clientIp, timestamp: new Date().toISOString() },
+          source: "panel_iframe",
+        });
+        return res.status(400).json({
+          success: false,
+          error: errMsg,
+          errorCode: "PAYTR_DISABLED",
+          merchantOid,
+          diagnostics: { stage: "paytr_disabled", testMode: cfg.testMode, timestamp: new Date().toISOString() },
+        });
+      }
+      if (!cfg.merchantId || !cfg.merchantKey || !cfg.merchantSalt) {
+        const errMsg = "PayTR mağaza bilgileri tanımlı değil. Ayarlar > PayTR Sanal POS sekmesinden bilgilerinizi girin.";
+        await recordPaytrCheckoutFailure({
+          vkn,
+          module: moduleName,
+          entityId,
+          customerId: body.customerId,
+          customerName: body.customerName,
+          customerEmail: body.customerEmail,
+          customerPhone: body.customerPhone,
+          customerAddress: body.customerAddress,
+          title: body.title || "PayTR Online Ödeme",
+          description: body.description,
+          amount: Number.isFinite(amount) ? amount : 0,
+          currency,
+          merchantOid,
+          linkId,
+          hostedLinkUrl,
+          testMode: cfg.testMode,
+          errorMessage: errMsg,
+          errorCode: "PAYTR_CREDENTIALS_MISSING",
+          diagnostics: { stage: "credentials_missing", merchantId: cfg.merchantId || "(bos)", userIp: clientIp, timestamp: new Date().toISOString() },
+          source: "panel_iframe",
+        });
+        return res.status(400).json({
+          success: false,
+          error: errMsg,
+          errorCode: "PAYTR_CREDENTIALS_MISSING",
+          merchantOid,
+          diagnostics: { stage: "credentials_missing", testMode: cfg.testMode, timestamp: new Date().toISOString() },
+        });
+      }
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Geçerli bir ödeme tutarı giriniz.",
+          errorCode: "PAYTR_INVALID_AMOUNT",
+        });
+      }
 
       const basket = Array.isArray(body.basket) && body.basket.length > 0
         ? body.basket.map((it: any) => ({
@@ -4892,7 +5133,7 @@ async function startServer() {
       const tokenRes = await requestPaytrIframeToken({
         config: cfg,
         merchantOid,
-        userIp: extractClientIpv4(req.ip, req.headers["x-forwarded-for"]),
+        userIp: clientIp,
         email: String(body.customerEmail || "musteri@esilaticari.com"),
         amount,
         currency,
@@ -4904,10 +5145,54 @@ async function startServer() {
         merchantFailUrl: `${baseUrl}/api/paytr/return/fail?oid=${merchantOid}`,
         noInstallment: body.noInstallment !== undefined ? Boolean(body.noInstallment) : cfg.noInstallment,
         maxInstallment: body.maxInstallment !== undefined ? Number(body.maxInstallment) : cfg.maxInstallment,
+        context: {
+          vkn,
+          module: moduleName,
+          entityId,
+          source: "panel_iframe",
+        },
       });
 
       if (!tokenRes.success || !tokenRes.token) {
-        return res.status(400).json({ success: false, error: tokenRes.error || "PayTR ödeme başlatılamadı." });
+        const errMsg = tokenRes.error || "PayTR ödeme başlatılamadı.";
+        const errCode = tokenRes.errorCode || "PAYTR_TOKEN_FAILED";
+        await recordPaytrCheckoutFailure({
+          vkn,
+          module: moduleName,
+          entityId,
+          customerId: body.customerId,
+          customerName: body.customerName,
+          customerEmail: body.customerEmail,
+          customerPhone: body.customerPhone,
+          customerAddress: body.customerAddress,
+          title: body.title || "PayTR Online Ödeme",
+          description: body.description,
+          amount,
+          currency,
+          merchantOid,
+          linkId,
+          hostedLinkUrl,
+          basket,
+          testMode: cfg.testMode,
+          errorMessage: errMsg,
+          errorCode: errCode,
+          diagnostics: tokenRes.diagnostics,
+          source: "panel_iframe",
+        });
+        return res.status(400).json({
+          success: false,
+          error: errMsg,
+          errorCode: errCode,
+          merchantOid,
+          diagnostics: tokenRes.diagnostics
+            ? {
+                stage: tokenRes.diagnostics.stage,
+                testMode: tokenRes.diagnostics.testMode,
+                httpStatus: tokenRes.diagnostics.httpStatus,
+                timestamp: tokenRes.diagnostics.timestamp,
+              }
+            : undefined,
+        });
       }
 
       const nowIso = new Date().toISOString();
@@ -4955,7 +5240,22 @@ async function startServer() {
         payment: record,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: String(error?.message || error) });
+      const errMsg = String(error?.message || error || "PayTR ödeme başlatılırken beklenmeyen hata oluştu.");
+      console.error(
+        `[PayTR][Create iFrame Exception] ${JSON.stringify({
+          vkn,
+          module: moduleName,
+          entityId,
+          userIp: clientIp,
+          error: errMsg,
+          timestamp: new Date().toISOString(),
+        })}`
+      );
+      return res.status(500).json({
+        success: false,
+        error: errMsg,
+        errorCode: "PAYTR_UNEXPECTED_ERROR",
+      });
     }
   });
 
@@ -5270,38 +5570,16 @@ async function startServer() {
         return res.status(404).json({ success: false, error: "Ödeme bağlantısı bulunamadı veya geçersiz." });
       }
       const cfg = await getPaytrConfig(payment.vkn);
-      let companyInfo = { companyName: "Esila Ticari", companyLogo: "", phone: "", email: "", address: "" };
-      try {
-        if (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("mysql")) {
-          const pool = getPool();
-          const [sRows]: any = await pool.query(
-            "SELECT companyName, companyLogo, phone, email, address FROM settings WHERE vkn = ? LIMIT 1",
-            [payment.vkn]
-          );
-          if (Array.isArray(sRows) && sRows[0]) {
-            companyInfo = {
-              companyName: String(sRows[0].companyName || "Esila Ticari"),
-              companyLogo: String(sRows[0].companyLogo || ""),
-              phone: String(sRows[0].phone || ""),
-              email: String(sRows[0].email || ""),
-              address: String(sRows[0].address || ""),
-            };
-          }
-        } else {
-          const sFb = getFallbackTable("settings", payment.vkn)[0];
-          if (sFb) {
-            companyInfo = {
-              companyName: String(sFb.companyName || "Esila Ticari"),
-              companyLogo: String(sFb.companyLogo || ""),
-              phone: String(sFb.phone || ""),
-              email: String(sFb.email || ""),
-              address: String(sFb.address || ""),
-            };
-          }
-        }
-      } catch {
-        // defaults
-      }
+      const resolvedCompany = await resolvePublicCompanySettings(payment.vkn);
+      const companyInfo = {
+        companyName: resolvedCompany.companyName || "Esila Ticari",
+        companyLogo: resolvedCompany.companyLogo,
+        phone: resolvedCompany.phone,
+        email: resolvedCompany.email,
+        address: resolvedCompany.address,
+        bankName: resolvedCompany.bankName,
+        iban: resolvedCompany.iban,
+      };
 
       return res.json({
         success: true,
@@ -5317,13 +5595,15 @@ async function startServer() {
           paidAmount: payment.paidAmount,
           currency: payment.currency,
           status: payment.status,
+          paymentType: payment.paymentType,
+          installmentCount: payment.installmentCount,
           basket: payment.basket,
           createdAt: payment.createdAt,
           paidAt: payment.paidAt,
           paytrLinkUrl: payment.paytrLinkUrl,
         },
         company: companyInfo,
-        paytrReady: Boolean(cfg.merchantId && cfg.merchantKey && cfg.merchantSalt),
+        paytrReady: Boolean(cfg.enabled && cfg.merchantId && cfg.merchantKey && cfg.merchantSalt),
         testMode: cfg.testMode,
       });
     } catch (error: any) {
@@ -5341,7 +5621,7 @@ async function startServer() {
         return res.status(400).json({ success: false, error: "Bu ödeme bağlantısı zaten tahsil edilmiş." });
       }
       const cfg = await getPaytrConfig(payment.vkn);
-      if (!cfg.merchantId || !cfg.merchantKey || !cfg.merchantSalt) {
+      if (!cfg.enabled || !cfg.merchantId || !cfg.merchantKey || !cfg.merchantSalt) {
         return res.status(400).json({ success: false, error: "Satıcının PayTR Sanal POS ayarları henüz aktif değil." });
       }
 
@@ -5353,7 +5633,10 @@ async function startServer() {
       const tokenRes = await requestPaytrIframeToken({
         config: cfg,
         merchantOid: nextOid,
-        userIp: extractClientIpv4(req.ip, req.headers["x-forwarded-for"]),
+        userIp: extractClientIpv4(req.ip, req.headers["x-forwarded-for"], {
+          cfConnectingIp: req.headers["cf-connecting-ip"],
+          realIp: req.headers["x-real-ip"],
+        }),
         email: String(body.email || payment.customerEmail || "musteri@esilaticari.com"),
         amount: payment.amount, // Strictly server-side amount from DB!
         currency: payment.currency,
@@ -5507,9 +5790,15 @@ async function startServer() {
 
   // Public Service Ticket (Arıza Formu) PayTR checkout
   app.post("/api/paytr/public/ticket/:ticketId/iframe", async (req, res) => {
+    const ticketId = sanitizeRecordId(req.params.ticketId);
+    const rawVkn = req.body?.tenantId || req.query.tenantId || req.headers["x-tenant-id"];
+    const vkn = sanitizeTenantId(rawVkn);
+    const clientIp = extractClientIpv4(req.ip, req.headers["x-forwarded-for"], {
+      cfConnectingIp: req.headers["cf-connecting-ip"],
+      realIp: req.headers["x-real-ip"],
+    });
+
     try {
-      const ticketId = sanitizeRecordId(req.params.ticketId);
-      const vkn = sanitizeTenantId(req.body?.tenantId || req.query.tenantId || req.headers["x-tenant-id"]);
       let ticket: any = null;
       let customer: any = null;
 
@@ -5518,58 +5807,203 @@ async function startServer() {
         const [tRows]: any = await pool.query("SELECT * FROM service_tickets WHERE id = ? AND vkn = ? LIMIT 1", [ticketId, vkn]);
         ticket = Array.isArray(tRows) ? tRows[0] : null;
         if (ticket?.customerId) {
-          const [cRows]: any = await pool.query("SELECT * FROM customers WHERE id = ? AND vkn = ? LIMIT 1", [ticket.customerId, vkn]);
+          const [cRows]: any = await pool.query("SELECT * FROM customers WHERE id = ? AND vkn = ? LIMIT 1", [ticket.customerId, ticket.vkn || vkn]);
           customer = Array.isArray(cRows) ? cRows[0] : null;
         }
       }
       if (!ticket) {
         ticket = getFallbackTable("service_tickets", vkn).find((t: any) => String(t.id) === String(ticketId));
         if (ticket?.customerId) {
-          customer = getFallbackTable("customers", vkn).find((c: any) => String(c.id) === String(ticket.customerId));
+          customer = getFallbackTable("customers", ticket.vkn || vkn).find((c: any) => String(c.id) === String(ticket.customerId));
         }
       }
       if (!ticket) {
-        return res.status(404).json({ success: false, error: "Arıza / servis kaydı bulunamadı." });
+        console.error(
+          `[PayTR][Ariza Public Checkout Error] ${JSON.stringify({
+            stage: "ticket_not_found",
+            ticketId,
+            vkn,
+            userIp: clientIp,
+            timestamp: new Date().toISOString(),
+          })}`
+        );
+        return res.status(404).json({
+          success: false,
+          error: "Arıza / servis kaydı bulunamadı.",
+          errorCode: "PAYTR_TICKET_NOT_FOUND",
+        });
       }
 
-      const amount = Number(ticket.totalCost) || 0;
-      if (amount <= 0) {
-        return res.status(400).json({ success: false, error: "Arıza formu için ödenecek tutar bulunmuyor." });
-      }
-
-      const cfg = await getPaytrConfig(vkn);
-      if (!cfg.merchantId || !cfg.merchantKey || !cfg.merchantSalt) {
-        return res.status(400).json({ success: false, error: "Satıcı PayTR Sanal POS ayarlarını henüz tamamlamamış." });
-      }
-
+      const effectiveVkn = sanitizeTenantId(ticket.vkn || vkn);
+      const amount = Number(ticket.totalCost ?? ticket.totalAmount) || 0;
       const merchantOid = generateMerchantOid("ariza", ticket.id);
       const linkId = generatePublicLinkId();
+      const cfg = await getPaytrConfig(effectiveVkn);
+      const currency = normalizePaytrCurrency(cfg.currency || "TL");
       const baseUrl = resolveBaseUrl(req, cfg.callbackUrlOverride);
+      const hostedLinkUrl = `${baseUrl}/odeme/${linkId}`;
+      const customerName = String(req.body?.name || customer?.companyName || customer?.name || ticket.customerName || "Müşteri");
+      const customerEmail = String(req.body?.email || customer?.email || "musteri@esilaticari.com");
+      const customerPhone = String(req.body?.phone || customer?.phone || "05000000000");
+      const customerAddress = String(customer?.address || "Türkiye");
+      const ticketTitle = `Arıza / Servis #${ticket.id} Ödemesi`;
+      const ticketDesc = `${ticket.deviceType || "Cihaz"} teknik servis bedeli`;
       const basket = [{ name: `Arıza / Servis #${ticket.id} (${ticket.deviceType || "Cihaz"})`, price: amount, quantity: 1 }];
+
+      if (amount <= 0) {
+        console.error(
+          `[PayTR][Ariza Public Checkout Error] ${JSON.stringify({
+            stage: "invalid_amount",
+            vkn: effectiveVkn,
+            ticketId: String(ticket.id),
+            amount,
+            userIp: clientIp,
+            timestamp: new Date().toISOString(),
+          })}`
+        );
+        return res.status(400).json({
+          success: false,
+          error: "Arıza formu için ödenecek tutar bulunmuyor.",
+          errorCode: "PAYTR_INVALID_AMOUNT",
+        });
+      }
+
+      if (!cfg.enabled) {
+        const errMsg = "Satıcının PayTR Sanal POS entegrasyonu şu an pasif durumda.";
+        await recordPaytrCheckoutFailure({
+          vkn: effectiveVkn,
+          module: "ariza",
+          entityId: String(ticket.id),
+          customerId: String(ticket.customerId || ""),
+          customerName,
+          customerEmail,
+          customerPhone,
+          customerAddress,
+          title: ticketTitle,
+          description: ticketDesc,
+          amount,
+          currency,
+          merchantOid,
+          linkId,
+          hostedLinkUrl,
+          basket,
+          testMode: cfg.testMode,
+          errorMessage: errMsg,
+          errorCode: "PAYTR_DISABLED",
+          diagnostics: { stage: "paytr_disabled", merchantId: cfg.merchantId || "(bos)", userIp: clientIp, timestamp: new Date().toISOString() },
+          source: "public_ariza_form",
+        });
+        return res.status(400).json({
+          success: false,
+          error: errMsg,
+          errorCode: "PAYTR_DISABLED",
+          merchantOid,
+          diagnostics: { stage: "paytr_disabled", testMode: cfg.testMode, timestamp: new Date().toISOString() },
+        });
+      }
+      if (!cfg.merchantId || !cfg.merchantKey || !cfg.merchantSalt) {
+        const errMsg = "Satıcı PayTR Sanal POS ayarlarını henüz tamamlamamış.";
+        await recordPaytrCheckoutFailure({
+          vkn: effectiveVkn,
+          module: "ariza",
+          entityId: String(ticket.id),
+          customerId: String(ticket.customerId || ""),
+          customerName,
+          customerEmail,
+          customerPhone,
+          customerAddress,
+          title: ticketTitle,
+          description: ticketDesc,
+          amount,
+          currency,
+          merchantOid,
+          linkId,
+          hostedLinkUrl,
+          basket,
+          testMode: cfg.testMode,
+          errorMessage: errMsg,
+          errorCode: "PAYTR_CREDENTIALS_MISSING",
+          diagnostics: { stage: "credentials_missing", merchantId: cfg.merchantId || "(bos)", userIp: clientIp, timestamp: new Date().toISOString() },
+          source: "public_ariza_form",
+        });
+        return res.status(400).json({
+          success: false,
+          error: errMsg,
+          errorCode: "PAYTR_CREDENTIALS_MISSING",
+          merchantOid,
+          diagnostics: { stage: "credentials_missing", testMode: cfg.testMode, timestamp: new Date().toISOString() },
+        });
+      }
 
       const tokenRes = await requestPaytrIframeToken({
         config: cfg,
         merchantOid,
-        userIp: extractClientIpv4(req.ip, req.headers["x-forwarded-for"]),
-        email: String(req.body?.email || customer?.email || "musteri@esilaticari.com"),
+        userIp: clientIp,
+        email: customerEmail,
         amount,
-        currency: cfg.currency || "TL",
-        userName: String(req.body?.name || customer?.companyName || customer?.name || ticket.customerName || "Müşteri"),
-        userAddress: String(customer?.address || "Türkiye"),
-        userPhone: String(req.body?.phone || customer?.phone || "05000000000"),
+        currency,
+        userName: customerName,
+        userAddress: customerAddress,
+        userPhone: customerPhone,
         basket,
         merchantOkUrl: `${baseUrl}/api/paytr/return/ok?oid=${merchantOid}`,
         merchantFailUrl: `${baseUrl}/api/paytr/return/fail?oid=${merchantOid}`,
+        noInstallment: cfg.noInstallment,
+        maxInstallment: cfg.maxInstallment,
+        context: {
+          vkn: effectiveVkn,
+          module: "ariza",
+          entityId: String(ticket.id),
+          source: "public_ariza_form",
+        },
       });
 
       if (!tokenRes.success || !tokenRes.token) {
-        return res.status(400).json({ success: false, error: tokenRes.error || "PayTR ödeme başlatılamadı." });
+        const errMsg = tokenRes.error || "PayTR ödeme başlatılamadı.";
+        const errCode = tokenRes.errorCode || "PAYTR_TOKEN_FAILED";
+        await recordPaytrCheckoutFailure({
+          vkn: effectiveVkn,
+          module: "ariza",
+          entityId: String(ticket.id),
+          customerId: String(ticket.customerId || ""),
+          customerName,
+          customerEmail,
+          customerPhone,
+          customerAddress,
+          title: ticketTitle,
+          description: ticketDesc,
+          amount,
+          currency,
+          merchantOid,
+          linkId,
+          hostedLinkUrl,
+          basket,
+          testMode: cfg.testMode,
+          errorMessage: errMsg,
+          errorCode: errCode,
+          diagnostics: tokenRes.diagnostics,
+          source: "public_ariza_form",
+        });
+        return res.status(400).json({
+          success: false,
+          error: errMsg,
+          errorCode: errCode,
+          merchantOid,
+          diagnostics: tokenRes.diagnostics
+            ? {
+                stage: tokenRes.diagnostics.stage,
+                testMode: tokenRes.diagnostics.testMode,
+                httpStatus: tokenRes.diagnostics.httpStatus,
+                timestamp: tokenRes.diagnostics.timestamp,
+              }
+            : undefined,
+        });
       }
 
       const nowIso = new Date().toISOString();
       await savePaytrPayment({
         id: `PAYTR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        vkn,
+        vkn: effectiveVkn,
         linkId,
         merchantOid,
         module: "ariza",
@@ -5579,18 +6013,18 @@ async function startServer() {
         customerEmail: String(customer?.email || ""),
         customerPhone: String(customer?.phone || ""),
         customerAddress: String(customer?.address || ""),
-        title: `Arıza / Servis #${ticket.id} Ödemesi`,
-        description: `${ticket.deviceType || "Cihaz"} teknik servis bedeli`,
+        title: ticketTitle,
+        description: ticketDesc,
         amount,
         paidAmount: 0,
-        currency: cfg.currency || "TL",
+        currency,
         status: "pending",
         paymentType: "",
         installmentCount: 0,
         paytrToken: tokenRes.token,
         paytrLinkId: "",
         paytrLinkUrl: "",
-        hostedLinkUrl: `${baseUrl}/odeme/${linkId}`,
+        hostedLinkUrl,
         basket,
         failedReason: "",
         testMode: cfg.testMode,
@@ -5606,7 +6040,21 @@ async function startServer() {
         merchantOid,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: String(error?.message || error) });
+      const errMsg = String(error?.message || error || "PayTR ödeme başlatılırken beklenmeyen hata oluştu.");
+      console.error(
+        `[PayTR][Ariza Public Checkout Exception] ${JSON.stringify({
+          ticketId,
+          vkn,
+          userIp: clientIp,
+          error: errMsg,
+          timestamp: new Date().toISOString(),
+        })}`
+      );
+      return res.status(500).json({
+        success: false,
+        error: errMsg,
+        errorCode: "PAYTR_UNEXPECTED_ERROR",
+      });
     }
   });
 
@@ -5623,9 +6071,23 @@ async function startServer() {
       const receivedHash = String(body.hash || "").trim();
       const paymentType = String(body.payment_type || "card").trim();
       const installmentCount = Number(body.installment_count || 0) || 0;
-      const failedReason = String(body.failed_reason_msg || body.failed_reason_code || "").trim();
+      const failedReasonCode = String(body.failed_reason_code || "").trim();
+      const failedReasonMsg = String(body.failed_reason_msg || "").trim();
+      const failedReason = [failedReasonMsg, failedReasonCode ? `(Kod: ${failedReasonCode})` : ""]
+        .filter(Boolean)
+        .join(" ");
 
       if (!lookupRef || !status || !totalAmount || !receivedHash) {
+        console.warn(
+          `[PayTR][Callback Warning] ${JSON.stringify({
+            stage: "missing_parameters",
+            hasLookupRef: Boolean(lookupRef),
+            hasStatus: Boolean(status),
+            hasTotalAmount: Boolean(totalAmount),
+            hasHash: Boolean(receivedHash),
+            timestamp: new Date().toISOString(),
+          })}`
+        );
         return res.status(400).type("text/plain").send("PAYTR notification failed: missing parameters");
       }
 
@@ -5645,6 +6107,14 @@ async function startServer() {
             (rawCallbackId && (p.merchant_oid === rawCallbackId || p.id === rawCallbackId))
         );
         if (!saasPayment) {
+          console.warn(
+            `[PayTR][Callback Warning] ${JSON.stringify({
+              stage: "unknown_order",
+              lookupRef,
+              status,
+              timestamp: new Date().toISOString(),
+            })}`
+          );
           return res.status(404).type("text/plain").send("PAYTR notification failed: unknown order");
         }
         const merchantKey = process.env.PAYTR_MERCHANT_KEY || "";
@@ -5662,6 +6132,14 @@ async function startServer() {
           receivedHash,
         });
         if (!isSaasHashValid) {
+          console.warn(
+            `[PayTR][Callback Warning] ${JSON.stringify({
+              stage: "saas_bad_hash",
+              lookupRef,
+              status,
+              timestamp: new Date().toISOString(),
+            })}`
+          );
           return res.status(403).type("text/plain").send("PAYTR notification failed: bad hash");
         }
         if (status === "success") {
@@ -5697,6 +6175,17 @@ async function startServer() {
       });
 
       if (!isValidHash) {
+        console.warn(
+          `[PayTR][Callback Warning] ${JSON.stringify({
+            stage: "bad_hash",
+            vkn: payment.vkn,
+            module: payment.module,
+            entityId: payment.entityId,
+            merchantOid: payment.merchantOid,
+            status,
+            timestamp: new Date().toISOString(),
+          })}`
+        );
         return res.status(403).type("text/plain").send("PAYTR notification failed: bad hash");
       }
 
@@ -5729,32 +6218,265 @@ async function startServer() {
         await savePaytrPayment(updatedPayment);
         await applyVerifiedPaytrPaymentEffects(updatedPayment, cfg, updatedPayment.paidAmount);
       } else {
+        const formattedCallbackReason = formatPaytrFailureLog(
+          failedReason || "Kart tahsilatı başarısız oldu.",
+          {
+            stage: "callback_failed",
+            merchantId: cfg.merchantId || "(bos)",
+            testMode: cfg.testMode,
+            currency: payment.currency,
+            amountKurus: Number(totalAmount) || Math.round((payment.amount || 0) * 100),
+            merchantOid: payment.merchantOid,
+          }
+        );
+        console.error(
+          `[PayTR][Callback Failed] ${JSON.stringify({
+            vkn: payment.vkn,
+            module: payment.module,
+            entityId: payment.entityId,
+            merchantOid: payment.merchantOid,
+            status,
+            failedReasonCode: failedReasonCode || undefined,
+            failedReasonMsg: failedReasonMsg || undefined,
+            testMode: cfg.testMode,
+            timestamp: nowIso,
+          })}`
+        );
         await savePaytrPayment({
           ...payment,
           status: "failed",
-          failedReason: failedReason || "Ödeme başarısız oldu.",
+          failedReason: formattedCallbackReason,
           updatedAt: nowIso,
         });
       }
 
       return res.status(200).type("text/plain").send("OK");
     } catch (error: any) {
-      console.error("PayTR callback error:", error);
+      console.error("[PayTR][Callback Exception]", String(error?.message || error));
       return res.status(500).type("text/plain").send("PAYTR notification error");
     }
   });
 
   // --- PayTR Return URLs (rendered inside iFrame or redirect) ---
-  app.get("/api/paytr/return/ok", (req, res) => {
+  app.get("/api/paytr/return/ok", async (req, res) => {
     const oid = String(req.query.oid || "").replace(/[^A-Za-z0-9_-]/g, "");
     const safeOid = escapeHtml(oid);
+
+    let payment: PaytrPaymentRecord | null = null;
+    let companyName = "";
+    let companyPhone = "";
+    let companyEmail = "";
+    try {
+      if (oid) {
+        payment = await findPaytrPaymentByOid(oid);
+        if (payment?.vkn) {
+          const company = await resolvePublicCompanySettings(payment.vkn);
+          companyName = company.companyName || "";
+          companyPhone = company.phone || "";
+          companyEmail = company.email || "";
+        }
+      }
+    } catch {
+      // Render clean generic confirmation if lookup fails
+    }
+
+    const moduleLabels: Record<string, string> = {
+      ariza: "Teknik Servis / Arıza Ödemesi",
+      teklif: "Teklif Ödemesi",
+      hizlisatis: "Hızlı Satış Tahsilatı",
+      cari: "Cari Hesap Tahsilatı",
+      genel: "Online Ödeme",
+    };
+
+    const amountVal = payment
+      ? Number(payment.paidAmount > 0 ? payment.paidAmount : payment.amount || 0)
+      : 0;
+    const currencyCode = String(payment?.currency || "TL").toUpperCase();
+    const currencySymbol =
+      currencyCode === "USD" ? "$" : currencyCode === "EUR" ? "€" : currencyCode === "GBP" ? "£" : "₺";
+    const formattedAmount = amountVal > 0
+      ? `${amountVal.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currencySymbol}`
+      : "";
+
+    const rawDate = payment?.paidAt || payment?.updatedAt || new Date().toISOString();
+    const dateObj = new Date(rawDate);
+    const formattedDate = Number.isNaN(dateObj.getTime())
+      ? new Date().toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })
+      : dateObj.toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+    const paymentTypeBase =
+      String(payment?.paymentType || "").toLowerCase() === "eft"
+        ? "Havale / EFT"
+        : "Kredi / Banka Kartı";
+    const instCount = Number(payment?.installmentCount || 0);
+    const paymentMethodText =
+      instCount > 1
+        ? `${paymentTypeBase} · ${instCount} Taksit`
+        : instCount === 1
+          ? `${paymentTypeBase} · Tek Çekim`
+          : paymentTypeBase;
+
+    const moduleLabel = payment ? (moduleLabels[payment.module] || "Online Ödeme") : "";
+    const safeTitle = escapeHtml(payment?.title || "");
+    const safeCustomer = escapeHtml(payment?.customerName || "");
+    const safeEntityId = escapeHtml(payment?.entityId || "");
+    const safeCompany = escapeHtml(companyName);
+    const safeCompanyContact = escapeHtml([companyPhone, companyEmail].filter(Boolean).join(" · "));
+
+    const detailItems: Array<{ label: string; value: string; mono?: boolean }> = [];
+    if (safeOid) detailItems.push({ label: "İşlem Referans No", value: safeOid, mono: true });
+    detailItems.push({ label: "İşlem Tarihi", value: escapeHtml(formattedDate), mono: true });
+    detailItems.push({ label: "Ödeme Yöntemi", value: escapeHtml(paymentMethodText) });
+    if (safeCustomer) detailItems.push({ label: "Ödeyen / Müşteri", value: safeCustomer });
+    if (moduleLabel) detailItems.push({ label: "İşlem Türü", value: escapeHtml(moduleLabel) });
+    if (safeEntityId) detailItems.push({ label: "Belge / Form No", value: `#${safeEntityId}`, mono: true });
+
+    const basketItems = Array.isArray(payment?.basket) ? payment!.basket.slice(0, 12) : [];
+    const basketHtml = basketItems.length > 0
+      ? `<div class="section">
+          <div class="section-label">Ödeme Kalemleri</div>
+          <table class="ledger">
+            <thead><tr><th>Kalem</th><th class="num">Adet</th><th class="num">Tutar</th></tr></thead>
+            <tbody>
+              ${basketItems
+                .map((it) => {
+                  const lineTotal = Number((it.price || 0) * (it.quantity || 1)).toLocaleString("tr-TR", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  });
+                  return `<tr><td>${escapeHtml(it.name)}</td><td class="num mono">${Number(it.quantity || 1)}</td><td class="num mono">${escapeHtml(lineTotal)} ${escapeHtml(currencySymbol)}</td></tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>`
+      : "";
+
+    const postMessagePayload = JSON.stringify({
+      type: "PAYTR_RESULT",
+      status: "success",
+      merchantOid: oid,
+      amount: amountVal || undefined,
+      currency: payment?.currency || undefined,
+      paidAt: rawDate,
+      paymentType: payment?.paymentType || undefined,
+      installmentCount: instCount || undefined,
+    }).replace(/</g, "\\u003c");
+
     res.type("text/html; charset=utf-8").send(`<!DOCTYPE html>
-<html lang="tr"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Ödeme Başarılı</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f0fdf4;color:#14532d;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}.card{background:#fff;border:1px solid #bbf7d0;border-radius:16px;padding:32px;max-width:420px;width:100%;text-align:center;box-shadow:0 10px 25px rgba(0,0,0,.06)}.icon{width:56px;height:56px;border-radius:999px;background:#dcfce7;color:#16a34a;display:inline-flex;align-items:center;justify-content:center;font-size:28px;margin-bottom:14px}h1{margin:0 0 8px;font-size:20px}p{margin:0;font-size:14px;color:#475569;line-height:1.5}.oid{margin-top:12px;font-family:monospace;font-size:12px;background:#f8fafc;padding:6px 10px;border-radius:8px;display:inline-block;color:#334155}</style>
-</head><body><div class="card"><div class="icon">&#10003;</div><h1>Ödemeniz Başarıyla Alındı</h1><p>PayTR işleminiz onaylandı. Sistem kayıtlarınız otomatik olarak güncellenmektedir.</p>${safeOid ? `<div class="oid">İşlem No: ${safeOid}</div>` : ""}</div>
-<script>try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:"PAYTR_RESULT",status:"success",merchantOid:${JSON.stringify(oid)}},window.location.origin);}}catch(e){}</script>
-</body></html>`);
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Ödeme Onaylandı${safeOid ? ` · ${safeOid}` : ""}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&subset=latin-ext&display=swap" rel="stylesheet" />
+<style>
+  *{box-sizing:border-box}
+  body{font-family:'Manrope',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8fafc;color:#0f172a;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;-webkit-font-smoothing:antialiased}
+  .receipt{background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;max-width:600px;width:100%;overflow:hidden}
+  .top{padding:28px 28px 24px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px}
+  .top-left{display:flex;align-items:flex-start;gap:14px;min-width:0;flex:1}
+  .mark{width:46px;height:46px;border-radius:12px;background:#059669;color:#ffffff;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  .kicker{font-size:12px;font-weight:600;color:#047857;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .kicker .sep{color:#cbd5e1}
+  .kicker .muted{color:#64748b;font-weight:500}
+  h1{margin:4px 0 0;font-size:20px;font-weight:800;letter-spacing:-0.02em;color:#0f172a;line-height:1.25}
+  .subtitle{margin:4px 0 0;font-size:13px;color:#475569;line-height:1.45}
+  .amount-box{text-align:right;flex-shrink:0}
+  .amount-label{font-size:11px;font-weight:600;color:#64748b}
+  .amount{margin-top:2px;font-size:28px;font-weight:800;letter-spacing:-0.02em;color:#0f172a;font-variant-numeric:tabular-nums}
+  .section{padding:22px 28px;border-bottom:1px solid #f1f5f9}
+  .section-label{font-size:12px;font-weight:600;color:#64748b;margin-bottom:12px}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px}
+  .item-label{font-size:11px;color:#64748b}
+  .item-val{margin-top:3px;font-size:13px;font-weight:600;color:#0f172a;word-break:break-word}
+  .mono{font-family:'IBM Plex Mono',ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums}
+  .ledger{width:100%;border-collapse:collapse;font-size:13px}
+  .ledger th{text-align:left;font-size:11px;font-weight:600;color:#64748b;padding:0 0 8px;border-bottom:1px solid #e2e8f0}
+  .ledger td{padding:9px 0;border-bottom:1px solid #f1f5f9;color:#1e293b}
+  .ledger tr:last-child td{border-bottom:none}
+  .ledger .num{text-align:right;white-space:nowrap}
+  .merchant-row{padding:16px 28px;border-bottom:1px solid #e2e8f0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:#475569}
+  .merchant-name{font-weight:700;color:#0f172a}
+  .sync-note{color:#047857;font-weight:600}
+  .footer{padding:16px 28px;background:#f8fafc;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+  .ssl{font-size:11px;color:#64748b}
+  .actions{display:flex;flex-wrap:wrap;gap:8px}
+  .btn{appearance:none;border:1px solid #cbd5e1;background:#ffffff;color:#1e293b;font-family:inherit;font-size:12px;font-weight:600;padding:8px 14px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease}
+  .btn:hover{background:#f1f5f9;border-color:#94a3b8}
+  .btn:focus-visible{outline:2px solid #059669;outline-offset:2px}
+  @media (max-width:520px){.top,.section,.merchant-row,.footer{padding-left:20px;padding-right:20px}.grid{grid-template-columns:1fr}.amount-box{text-align:left;width:100%;padding-top:12px;border-top:1px solid #e2e8f0}}
+  @media print{body{background:#fff;padding:0}.receipt{border:1px solid #e2e8f0;max-width:100%}.actions{display:none!important}}
+</style>
+</head>
+<body>
+  <main class="receipt">
+    <header class="top">
+      <div class="top-left">
+        <div class="mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </div>
+        <div>
+          <div class="kicker">
+            <span>Ödeme Onaylandı</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span class="muted">PayTR 3D Secure</span>
+            ${payment?.testMode ? '<span class="sep" aria-hidden="true">·</span><span style="color:#b45309">Test Modu</span>' : ""}
+          </div>
+          <h1>Ödemeniz Başarıyla Alındı</h1>
+          <p class="subtitle">${safeTitle || "İşleminiz onaylandı ve sistem kayıtları otomatik olarak güncellenmektedir."}</p>
+        </div>
+      </div>
+      ${formattedAmount ? `<div class="amount-box"><div class="amount-label">Ödenen Tutar</div><div class="amount">${escapeHtml(formattedAmount)}</div></div>` : ""}
+    </header>
+
+    <section class="section">
+      <div class="section-label">İşlem Özeti ve Makbuz Bilgileri</div>
+      <div class="grid">
+        ${detailItems
+          .map(
+            (d) => `<div><div class="item-label">${d.label}</div><div class="item-val${d.mono ? " mono" : ""}">${d.value}</div></div>`
+          )
+          .join("")}
+      </div>
+    </section>
+
+    ${basketHtml}
+
+    <div class="merchant-row">
+      <div>${safeCompany ? `<span class="merchant-name">${safeCompany}</span>${safeCompanyContact ? ` · ${safeCompanyContact}` : ""}` : "Dijital Ödeme Makbuzu"}</div>
+      <div class="sync-note">Cari ve kasa kayıtları güncellendi</div>
+    </div>
+
+    <footer class="footer">
+      <span class="ssl">256-Bit SSL &amp; PayTR 3D Secure doğrulaması</span>
+      <div class="actions">
+        <button type="button" class="btn" onclick="window.print()">Makbuzu Yazdır</button>
+        ${safeOid ? `<button type="button" class="btn" id="copyRefBtn" onclick="copyOid()">Referansı Kopyala</button>` : ""}
+      </div>
+    </footer>
+  </main>
+  <script>
+    function copyOid(){
+      var v=${JSON.stringify(oid).replace(/</g, "\\u003c")};
+      if(!v)return;
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(v).then(function(){
+          var b=document.getElementById('copyRefBtn');
+          if(b){b.textContent='Kopyalandı';setTimeout(function(){b.textContent='Referansı Kopyala';},2000);}
+        }).catch(function(){});
+      }
+    }
+    try{
+      if(window.parent&&window.parent!==window){
+        window.parent.postMessage(${postMessagePayload},window.location.origin);
+      }
+    }catch(e){}
+  </script>
+</body>
+</html>`);
   });
 
   app.get("/api/paytr/return/fail", (req, res) => {
@@ -6607,37 +7329,39 @@ async function startServer() {
   });
 
   app.get("/api/products", async (req, res) => {
-    const vkn = (req.headers["x-tenant-id"] as string) || "1111111111";
+    const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
     if (
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
     )
-      return res.json(
-        getFallbackTable(
-          "products",
-          (req.headers["x-tenant-id"] as string) || "1111111111",
-        ),
-      );
+      return res.json(getFallbackTable("products", vkn));
     try {
       const pool = getPool();
       const [rows] = await pool.query("SELECT * FROM products WHERE vkn = ?", [
-        (req.headers["x-tenant-id"] as string) || "1111111111",
+        vkn,
       ]);
       res.json(
         (rows as any[]).map((row: any) => ({
           ...row,
+          aisle: row.aisle || "",
+          shelf: row.shelf || "",
           showInQuickSale: Boolean(row.showInQuickSale),
           warehouseStocks:
             typeof row.warehouseStocks === "string"
               ? (() => { try { return JSON.parse(row.warehouseStocks); } catch { return []; } })()
-              : row.warehouseStocks || [],
+              : Array.isArray(row.warehouseStocks) ? row.warehouseStocks : [],
           variants:
             typeof row.variants === "string"
               ? (() => { try { return JSON.parse(row.variants); } catch { return []; } })()
-              : row.variants || [],
+              : Array.isArray(row.variants) ? row.variants : [],
+          serials:
+            typeof row.serials === "string"
+              ? (() => { try { return JSON.parse(row.serials); } catch { return []; } })()
+              : Array.isArray(row.serials) ? row.serials : [],
         })),
       );
     } catch (e) {
+      console.error("GET /api/products error:", e);
       res.json(getFallbackTable("products", vkn));
     }
   });
@@ -6948,8 +7672,65 @@ async function startServer() {
 
   app.post("/api/stock_transfers", async (req, res) => {
     const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
-    
-    const data = req.body;
+    const data = req.body || {};
+    const qty = Number(data.quantity);
+    if (!data.productId || !data.sourceWarehouse || !data.targetWarehouse) {
+      return res.status(400).json({ error: "Ürün, kaynak depo ve hedef depo zorunludur." });
+    }
+    if (data.sourceWarehouse === data.targetWarehouse) {
+      return res.status(400).json({ error: "Kaynak ve hedef depo aynı olamaz." });
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return res.status(400).json({ error: "Transfer miktarı sıfırdan büyük olmalıdır." });
+    }
+
+    const transferId = sanitizeRecordId(data.id) || String(Date.now());
+    const rawDate = data.date ? String(data.date) : new Date().toISOString();
+    const mysqlDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(rawDate)
+      ? rawDate.slice(0, 19).replace("T", " ")
+      : rawDate;
+
+    const applyTransferToWarehouseStocks = (
+      existingStocks: any,
+      primaryWarehouse: string | undefined,
+      primaryStock: number | undefined,
+    ) => {
+      let wStocks: any[] = [];
+      if (typeof existingStocks === "string") {
+        try { wStocks = JSON.parse(existingStocks); } catch { wStocks = []; }
+      } else if (Array.isArray(existingStocks)) {
+        wStocks = existingStocks.map((entry: any) => ({ ...entry }));
+      }
+
+      // Preserve legacy single-warehouse stock before first multi-warehouse transfer
+      if (wStocks.length === 0 && primaryWarehouse && Number.isFinite(Number(primaryStock))) {
+        wStocks.push({
+          warehouseId: primaryWarehouse,
+          stock: Number(primaryStock) || 0,
+        });
+      }
+
+      const sourceWhIndex = wStocks.findIndex((w: any) => w.warehouseId === data.sourceWarehouse);
+      if (sourceWhIndex > -1) {
+        wStocks[sourceWhIndex].stock = (Number(wStocks[sourceWhIndex].stock) || 0) - qty;
+      } else {
+        wStocks.push({
+          warehouseId: data.sourceWarehouse,
+          stock: -qty,
+        });
+      }
+
+      const targetWhIndex = wStocks.findIndex((w: any) => w.warehouseId === data.targetWarehouse);
+      if (targetWhIndex > -1) {
+        wStocks[targetWhIndex].stock = (Number(wStocks[targetWhIndex].stock) || 0) + qty;
+      } else {
+        wStocks.push({
+          warehouseId: data.targetWarehouse,
+          stock: qty,
+        });
+      }
+      return wStocks;
+    };
 
     if (
       !process.env.DATABASE_URL ||
@@ -6961,39 +7742,16 @@ async function startServer() {
         return res.status(400).json({ error: `Pasif durumdaki ürün (${product.name || product.id}) için stok transferi yapılamaz.` });
       }
       if (product) {
-        if (!product.warehouseStocks) product.warehouseStocks = [];
-
-        const sourceWhIndex = product.warehouseStocks.findIndex(
-          (w: any) => w.warehouseId === data.sourceWarehouse,
-        );
-        if (sourceWhIndex > -1) {
-          product.warehouseStocks[sourceWhIndex].stock -= data.quantity;
-        } else {
-          product.warehouseStocks.push({
-            warehouseId: data.sourceWarehouse,
-            stock: -data.quantity,
-          });
-        }
-
-        const targetWhIndex = product.warehouseStocks.findIndex(
-          (w: any) => w.warehouseId === data.targetWarehouse,
-        );
-        if (targetWhIndex > -1) {
-          product.warehouseStocks[targetWhIndex].stock += data.quantity;
-        } else {
-          product.warehouseStocks.push({
-            warehouseId: data.targetWarehouse,
-            stock: data.quantity,
-          });
-        }
-
+        const nextStocks = applyTransferToWarehouseStocks(product.warehouseStocks, product.warehouse, product.stock);
+        const totalStock = nextStocks.reduce((sum: number, w: any) => sum + (Number(w.stock) || 0), 0);
         updateFallbackRow("products", data.productId, vkn, {
-          warehouseStocks: product.warehouseStocks,
+          warehouseStocks: nextStocks,
+          stock: totalStock,
         });
       }
 
-      insertFallbackRow("stock_transfers", { ...data, vkn });
-      return res.json({ id: data.id, ...data });
+      insertFallbackRow("stock_transfers", { ...data, id: transferId, quantity: qty, date: rawDate, vkn });
+      return res.json({ ...data, id: transferId, quantity: qty, date: rawDate });
     }
 
     try {
@@ -7001,14 +7759,14 @@ async function startServer() {
       let rows: any[] = [];
       try {
         const [r] = (await pool.query(
-          "SELECT warehouseStocks, name, status FROM products WHERE id = ? AND vkn = ?",
+          "SELECT warehouseStocks, warehouse, stock, name, status FROM products WHERE id = ? AND vkn = ?",
           [data.productId, vkn],
         )) as any;
         rows = r || [];
       } catch (colErr: any) {
         if (colErr?.code === "ER_BAD_FIELD_ERROR") {
           const [r] = (await pool.query(
-            "SELECT warehouseStocks, name FROM products WHERE id = ? AND vkn = ?",
+            "SELECT warehouseStocks, warehouse, stock, name FROM products WHERE id = ? AND vkn = ?",
             [data.productId, vkn],
           )) as any;
           rows = r || [];
@@ -7020,52 +7778,64 @@ async function startServer() {
         if (rows[0].status === "Pasif") {
           return res.status(400).json({ error: `Pasif durumdaki ürün (${rows[0].name || data.productId}) için stok transferi yapılamaz.` });
         }
-        let wStocks = rows[0].warehouseStocks;
-        if (typeof wStocks === "string") wStocks = JSON.parse(wStocks);
-        if (!wStocks) wStocks = [];
-
-        const sourceWhIndex = wStocks.findIndex(
-          (w: any) => w.warehouseId === data.sourceWarehouse,
+        const nextStocks = applyTransferToWarehouseStocks(
+          rows[0].warehouseStocks,
+          rows[0].warehouse,
+          rows[0].stock,
         );
-        if (sourceWhIndex > -1) wStocks[sourceWhIndex].stock -= data.quantity;
-        else
-          wStocks.push({
-            warehouseId: data.sourceWarehouse,
-            stock: -data.quantity,
-          });
-
-        const targetWhIndex = wStocks.findIndex(
-          (w: any) => w.warehouseId === data.targetWarehouse,
-        );
-        if (targetWhIndex > -1) wStocks[targetWhIndex].stock += data.quantity;
-        else
-          wStocks.push({
-            warehouseId: data.targetWarehouse,
-            stock: data.quantity,
-          });
+        const totalStock = nextStocks.reduce((sum: number, w: any) => sum + (Number(w.stock) || 0), 0);
 
         await pool.query(
-          "UPDATE products SET warehouseStocks = ? WHERE id = ? AND vkn = ?",
-          [JSON.stringify(wStocks), data.productId, vkn],
+          "UPDATE products SET warehouseStocks = ?, stock = ? WHERE id = ? AND vkn = ?",
+          [JSON.stringify(nextStocks), totalStock, data.productId, vkn],
         );
+        try {
+          updateFallbackRow("products", data.productId, vkn, {
+            warehouseStocks: nextStocks,
+            stock: totalStock,
+          });
+        } catch {}
       }
 
-      const q =
-        "INSERT INTO stock_transfers (id, vkn, productId, productName, sourceWarehouse, targetWarehouse, quantity, date, personnelName) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
-      await pool.query(q, [
-        data.id,
+      const insertWithBranchSql =
+        "INSERT INTO stock_transfers (id, vkn, productId, productName, sourceWarehouse, targetWarehouse, quantity, date, personnelName, branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+      const insertWithBranchParams = [
+        transferId,
         vkn,
         data.productId,
-        data.productName,
+        data.productName || "",
         data.sourceWarehouse,
         data.targetWarehouse,
-        data.quantity,
-        data.date,
-        data.personnelName,
-      ]);
+        qty,
+        mysqlDate,
+        data.personnelName || "",
+        data.branch || "",
+      ];
+      try {
+        await pool.query(insertWithBranchSql, insertWithBranchParams);
+      } catch (colErr: any) {
+        if (colErr?.code === "ER_BAD_FIELD_ERROR") {
+          await pool.query("ALTER TABLE stock_transfers ADD COLUMN branch VARCHAR(255)").catch(() => {});
+          try {
+            await pool.query(insertWithBranchSql, insertWithBranchParams);
+          } catch {
+            await pool.query(
+              "INSERT INTO stock_transfers (id, vkn, productId, productName, sourceWarehouse, targetWarehouse, quantity, date, personnelName) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              insertWithBranchParams.slice(0, 9),
+            );
+          }
+        } else {
+          throw colErr;
+        }
+      }
 
-      res.json({ id: data.id, ...data });
+      try {
+        insertFallbackRow("stock_transfers", { ...data, id: transferId, quantity: qty, date: rawDate, vkn });
+      } catch {}
+
+      res.json({ ...data, id: transferId, quantity: qty, date: rawDate });
     } catch (err) {
+      console.error("POST /api/stock_transfers error:", err);
       res.status(500).json({ error: String(err) });
     }
   });
@@ -7329,6 +8099,7 @@ async function startServer() {
       "ALTER TABLE products ADD COLUMN subCategory VARCHAR(255)",
       "ALTER TABLE products ADD COLUMN aisle VARCHAR(100)",
       "ALTER TABLE products ADD COLUMN shelf VARCHAR(100)",
+      "ALTER TABLE products ADD COLUMN warehouseStocks JSON",
       "ALTER TABLE products ADD COLUMN variants JSON",
       "ALTER TABLE products ADD COLUMN serials JSON",
       "ALTER TABLE products ADD COLUMN minStock DECIMAL(15,2) DEFAULT 0",
@@ -7344,16 +8115,32 @@ async function startServer() {
 
   app.put("/api/products/:id", async (req, res) => {
     const vkn = sanitizeTenantId(req.headers["x-tenant-id"]);
+    const id = sanitizeRecordId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Geçersiz ürün kimliği." });
+    }
     const normalizedStatus = req.body?.status === "Pasif" ? "Pasif" : "Aktif";
+    const normalizedAisle = String(req.body?.aisle || "").trim();
+    const normalizedShelf = String(req.body?.shelf || "").trim();
 
     if (
       !process.env.DATABASE_URL ||
       !process.env.DATABASE_URL.startsWith("mysql")
     ) {
-      updateFallbackRow("products", req.params.id, vkn, { ...req.body, status: normalizedStatus });
-      return res.json({ id: req.params.id, ...req.body, status: normalizedStatus });
+      updateFallbackRow("products", id, vkn, {
+        ...req.body,
+        aisle: normalizedAisle,
+        shelf: normalizedShelf,
+        status: normalizedStatus,
+      });
+      return res.json({
+        ...req.body,
+        id,
+        aisle: normalizedAisle,
+        shelf: normalizedShelf,
+        status: normalizedStatus,
+      });
     }
-    const { id } = req.params;
     const {
       code,
       name,
@@ -7363,8 +8150,6 @@ async function startServer() {
       category,
       subCategory,
       warehouse,
-      aisle,
-      shelf,
       barcode,
       description,
       brand,
@@ -7386,6 +8171,9 @@ async function startServer() {
       const n = Number(val);
       return Number.isFinite(n) ? n : fallback;
     };
+    const normalizedWarehouseStocks = Array.isArray(warehouseStocks) ? warehouseStocks : [];
+    const normalizedVariants = Array.isArray(variants) ? variants : [];
+    const normalizedSerials = Array.isArray(serials) ? serials : [];
     const updateParams = [
       code || "",
       name || "",
@@ -7394,15 +8182,15 @@ async function startServer() {
       category || "",
       subCategory || "",
       warehouse || "",
-      aisle || "",
-      shelf || "",
+      normalizedAisle,
+      normalizedShelf,
       barcode || "",
       description || "",
       brand || "",
       safeNum(taxRate, 20),
-      JSON.stringify(Array.isArray(warehouseStocks) ? warehouseStocks : []),
-      JSON.stringify(Array.isArray(variants) ? variants : []),
-      JSON.stringify(Array.isArray(serials) ? serials : []),
+      JSON.stringify(normalizedWarehouseStocks),
+      JSON.stringify(normalizedVariants),
+      JSON.stringify(normalizedSerials),
       safeNum(purchasePrice, 0),
       showInQuickSale ? 1 : 0,
       supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== "" ? safeNum(supplierPrice, 0) : null,
@@ -7421,19 +8209,46 @@ async function startServer() {
       const pool = getPool();
       const updateSql =
         "UPDATE products SET code = ?, name = ?, price = ?, stock = ?, category = ?, `subCategory` = ?, warehouse = ?, `aisle` = ?, `shelf` = ?, barcode = ?, description = ?, brand = ?, `taxRate` = ?, `warehouseStocks` = ?, `variants` = ?, `serials` = ?, `purchasePrice` = ?, `showInQuickSale` = ?, `supplierPrice` = ?, `image` = ?, `unit` = ?, `status` = ?, `minStock` = ?, `currency` = ?, `hasSerialTracking` = ?, `hasLotTracking` = ?, `hasExpirationTracking` = ? WHERE id = ? AND vkn = ?";
+      let updateResult: any;
       try {
-        await pool.query(updateSql, updateParams);
+        [updateResult] = await pool.query(updateSql, updateParams);
       } catch (colErr: any) {
         if (colErr?.code === "ER_BAD_FIELD_ERROR") {
           await ensureProductExtendedColumns(pool);
-          await pool.query(updateSql, updateParams);
+          [updateResult] = await pool.query(updateSql, updateParams);
         } else {
           throw colErr;
         }
       }
-      try { updateFallbackRow("products", id, vkn, { ...req.body, status: normalizedStatus }); } catch {}
-      res.json({ id, ...req.body, status: normalizedStatus });
+
+      // If row did not yet exist in MySQL for this tenant (e.g. fallback-only record), insert it so the write actually persists
+      if (!updateResult || Number(updateResult.affectedRows || 0) === 0) {
+        const [existingRows]: any = await pool.query(
+          "SELECT id FROM products WHERE id = ? AND vkn = ? LIMIT 1",
+          [id, vkn],
+        );
+        if (!Array.isArray(existingRows) || existingRows.length === 0) {
+          const upsertSql =
+            "INSERT INTO products (vkn, id, code, name, price, stock, category, `subCategory`, warehouse, `aisle`, `shelf`, barcode, description, brand, `taxRate`, `warehouseStocks`, `variants`, `serials`, `purchasePrice`, `showInQuickSale`, `supplierPrice`, `image`, `unit`, `status`, `minStock`, `currency`, `hasSerialTracking`, `hasLotTracking`, `hasExpirationTracking`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE code = VALUES(code), name = VALUES(name), price = VALUES(price), stock = VALUES(stock), category = VALUES(category), `subCategory` = VALUES(`subCategory`), warehouse = VALUES(warehouse), `aisle` = VALUES(`aisle`), `shelf` = VALUES(`shelf`), barcode = VALUES(barcode), description = VALUES(description), brand = VALUES(brand), `taxRate` = VALUES(`taxRate`), `warehouseStocks` = VALUES(`warehouseStocks`), `variants` = VALUES(`variants`), `serials` = VALUES(`serials`), `purchasePrice` = VALUES(`purchasePrice`), `showInQuickSale` = VALUES(`showInQuickSale`), `supplierPrice` = VALUES(`supplierPrice`), `image` = VALUES(`image`), `unit` = VALUES(`unit`), `status` = VALUES(`status`), `minStock` = VALUES(`minStock`), `currency` = VALUES(`currency`), `hasSerialTracking` = VALUES(`hasSerialTracking`), `hasLotTracking` = VALUES(`hasLotTracking`), `hasExpirationTracking` = VALUES(`hasExpirationTracking`)";
+          const upsertParams = [vkn, id, ...updateParams.slice(0, 27)];
+          await pool.query(upsertSql, upsertParams);
+        }
+      }
+
+      const persistedPayload = {
+        ...req.body,
+        id,
+        aisle: normalizedAisle,
+        shelf: normalizedShelf,
+        warehouseStocks: normalizedWarehouseStocks,
+        variants: normalizedVariants,
+        serials: normalizedSerials,
+        status: normalizedStatus,
+      };
+      try { updateFallbackRow("products", id, vkn, persistedPayload); } catch {}
+      res.json(persistedPayload);
     } catch (e) {
+      console.error(`PUT /api/products/${id} error:`, e);
       res.status(500).json({ error: String(e) });
     }
   });
@@ -10127,7 +10942,11 @@ async function startServer() {
         products = pRows;
       }
 
-      res.json({ success: true, record, customer, settings, products });
+      const publicSettings = await resolvePublicCompanySettings(t, settings);
+      const paytrCfg = await getPaytrConfig(sanitizeTenantId(t));
+      const paytrReady = Boolean(paytrCfg.enabled && paytrCfg.merchantId && paytrCfg.merchantKey && paytrCfg.merchantSalt);
+
+      res.json({ success: true, record, customer, settings: publicSettings, products, t, paytrReady });
     } catch (e) {
       res.status(500).json({ error: String(e) });
     }
@@ -10245,15 +11064,20 @@ async function startServer() {
         products = pRows;
       }
 
+      const publicSettings = await resolvePublicCompanySettings(t, settings);
+      const paytrCfg = await getPaytrConfig(sanitizeTenantId(t));
+      const paytrReady = Boolean(paytrCfg.enabled && paytrCfg.merchantId && paytrCfg.merchantKey && paytrCfg.merchantSalt);
+
       res.json({
         success: true,
         record,
         customer,
-        settings,
+        settings: publicSettings,
         products,
         type,
         id,
         t,
+        paytrReady,
       });
     } catch (e) {
       res.status(500).json({ error: String(e) });
@@ -10771,7 +11595,24 @@ async function startServer() {
         if (data.id) delete data.id; // Don't update id
         if (data.vkn) delete data.vkn; // Don't update vkn
 
-        const validCols = await getTableColumns(pool, table);
+        let validCols = await getTableColumns(pool, table);
+        if (table === "orders" && validCols) {
+          const lowerCols = validCols.map((c: any) => String(c).toLowerCase());
+          const missingCargoCols: string[] = [];
+          if ("cargoProvider" in data && !lowerCols.includes("cargoprovider")) {
+            missingCargoCols.push("ALTER TABLE orders ADD COLUMN cargoProvider VARCHAR(255)");
+          }
+          if ("cargoTrackingNumber" in data && !lowerCols.includes("cargotrackingnumber")) {
+            missingCargoCols.push("ALTER TABLE orders ADD COLUMN cargoTrackingNumber VARCHAR(255)");
+          }
+          if (missingCargoCols.length > 0) {
+            for (const ddl of missingCargoCols) {
+              await pool.query(ddl).catch(() => {});
+            }
+            delete tableColumnsCache[table];
+            validCols = await getTableColumns(pool, table);
+          }
+        }
         if (validCols) {
            for (const k of Object.keys(data)) {
                if (!validCols.map((c: any) => c.toLowerCase()).includes(k.toLowerCase())) {

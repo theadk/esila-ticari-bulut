@@ -180,12 +180,19 @@ export const api = {
     return await response.json();
   },
   async updateProduct(id: string, product: Product): Promise<Product> {
-    const response = await apiFetch(`/api/products/${id}`, {
+    const response = await apiFetch(`/api/products/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(product),
     });
-    if (!response.ok) throw new Error('Network response was not ok');
+    if (!response.ok) {
+      let msg = 'Ürün veritabanına kaydedilemedi.';
+      try {
+        const errBody = await response.json();
+        if (errBody?.error) msg = String(errBody.error);
+      } catch {}
+      throw new Error(msg);
+    }
     invalidateApiCache('/api/products');
     return await response.json();
   },
@@ -231,8 +238,33 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(transfer),
     });
-    if (!response.ok) throw new Error('Network response was not ok');
+    if (!response.ok) {
+      let msg = 'Stok transferi kaydedilemedi.';
+      try {
+        const errBody = await response.json();
+        if (errBody?.error) msg = String(errBody.error);
+      } catch {}
+      throw new Error(msg);
+    }
     invalidateApiCache('/api/stock_transfers');
+    invalidateApiCache('/api/products');
+    return await response.json();
+  },
+  async updateOrder(id: string, order: Record<string, any>): Promise<any> {
+    const response = await apiFetch(`/api/orders/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(order),
+    });
+    if (!response.ok) {
+      let msg = 'Sipariş veritabanına kaydedilemedi.';
+      try {
+        const errBody = await response.json();
+        if (errBody?.error) msg = String(errBody.error);
+      } catch {}
+      throw new Error(msg);
+    }
+    invalidateApiCache('/api/orders');
     return await response.json();
   }
 };

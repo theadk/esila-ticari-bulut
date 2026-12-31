@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Bell, Search, User, LogOut, Settings as SettingsIcon, Package, ShoppingCart, Users, Menu, LifeBuoy, X, Maximize, Minimize, Command, ChevronRight } from 'lucide-react';
 import { useAppStore } from '../lib/store';
-import { hasPermission } from '../lib/permissions';
+import { hasPermission, isAdminUser } from '../lib/permissions';
 import { toast } from 'react-hot-toast';
 
 const PAGE_TITLES: Record<string, string> = {
@@ -256,12 +256,10 @@ export const Header: React.FC<HeaderProps> = ({
   const currentPageTitle = PAGE_TITLES[activePage] || 'Yönetim Paneli';
   const displayUserName = currentUser?.name || store.settings?.companyName || 'Yönetici';
   const displayUserEmail = currentUser?.email || store.settings?.email || '';
-  const normalizedRole = String(currentUser?.role || '').toLowerCase();
   const canViewSettings =
-    normalizedRole === 'admin' ||
-    normalizedRole === 'superadmin' ||
-    !currentUser?.permissions ||
-    hasPermission(currentUser, 'ayarlar', 'view');
+    isAdminUser(currentUser) ||
+    hasPermission(currentUser, 'ayarlar', 'view') ||
+    hasPermission(currentUser, 'paytr', 'view');
 
   return (
     <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-4 md:px-8 print:hidden relative z-30 gap-2 sm:gap-4 shrink-0">

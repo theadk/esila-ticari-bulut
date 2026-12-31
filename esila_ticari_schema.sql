@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS settings (
     email VARCHAR(255),
     taxOffice VARCHAR(255),
     taxNumber VARCHAR(255),
+    bankName VARCHAR(255),
+    iban VARCHAR(100),
     companyLogo LONGTEXT,
     smtp_host VARCHAR(255),
     smtp_port VARCHAR(50),
@@ -290,7 +292,8 @@ CREATE TABLE IF NOT EXISTS stock_transfers (
     targetWarehouse VARCHAR(255),
     quantity DECIMAL(15,2),
     date DATETIME,
-    personnelName VARCHAR(255)
+    personnelName VARCHAR(255),
+    branch VARCHAR(255)
 );
 
 -- Örnek Veriler (Opsiyonel)

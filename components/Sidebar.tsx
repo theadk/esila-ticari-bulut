@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
-import { hasPermission } from '../lib/permissions';
+import { hasPermission, isAdminUser } from '../lib/permissions';
 import { OrderStatus } from '../types';
 
 interface SidebarProps {
@@ -167,11 +167,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
       }
 
       if (item.id !== 'dashboard') {
-        const normalizedRole = String(currentUser?.role || '').toLowerCase();
-        const isAdmin = normalizedRole === 'admin' || normalizedRole === 'superadmin';
+        const isAdmin = isAdminUser(currentUser);
         if (!isAdmin) {
           const moduleName = permissionMap[item.id];
-          if (moduleName && currentUser?.permissions) {
+          if (moduleName) {
             if (!hasPermission(currentUser, moduleName as any, 'view')) return false;
           }
         }
@@ -188,10 +187,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, setActivePage, ten
   }, [allMenuItems, allowedModules, currentUser, menuQuery]);
 
   const canViewSettings = useMemo(() => {
-    const normalizedRole = String(currentUser?.role || '').toLowerCase();
-    if (normalizedRole === 'admin' || normalizedRole === 'superadmin') return true;
-    if (!currentUser?.permissions) return true;
-    return hasPermission(currentUser, 'ayarlar' as any, 'view');
+    if (isAdminUser(currentUser)) return true;
+    return (
+      hasPermission(currentUser, 'ayarlar', 'view') ||
+      hasPermission(currentUser, 'paytr', 'view')
+    );
   }, [currentUser]);
 
   const toggleGroup = (group: string) => {

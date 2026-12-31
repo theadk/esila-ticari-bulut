@@ -709,6 +709,24 @@ export async function initDb() {
           }
         }
       },
+      {
+        name: '033_add_settings_bank_iban_columns',
+        up: async () => {
+          const statements = [
+            "ALTER TABLE settings ADD COLUMN bankName VARCHAR(255);",
+            "ALTER TABLE settings ADD COLUMN iban VARCHAR(100);",
+          ];
+          for (const stmt of statements) {
+            try {
+              await client.query(stmt);
+            } catch (e: any) {
+              if (e?.code !== 'ER_DUP_FIELDNAME' && e?.errno !== 1060 && e?.code !== 'ER_NO_SUCH_TABLE' && e?.errno !== 1146) {
+                console.warn('033_add_settings_bank_iban_columns skipped:', e?.message);
+              }
+            }
+          }
+        }
+      },
 
       {
         name: '020_add_verification_logs_and_tenant_columns',

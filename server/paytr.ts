@@ -122,13 +122,41 @@ export function generatePublicLinkId(): string {
   return crypto.randomBytes(12).toString('hex');
 }
 
-export function extractClientIpv4(reqIp?: string, forwardedFor?: string | string[]): string {
-  const raw = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor || reqIp || '';
-  const first = String(raw).split(',')[0].trim();
-  const cleaned = first.replace(/^::ffff:/, '');
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(cleaned)) {
-    return cleaned;
+function isPrivateIpv4(ip: string): boolean {
+  if (ip === '127.0.0.1' || ip === '0.0.0.0') return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) return true;
+  const parts = ip.split('.').map(Number);
+  if (parts.length === 4 && parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  return false;
+}
+
+export function extractClientIpv4(
+  reqIp?: string,
+  forwardedFor?: string | string[],
+  extraHeaders?: { cfConnectingIp?: string | string[]; realIp?: string | string[] }
+): string {
+  const rawSources = [
+    extraHeaders?.cfConnectingIp,
+    extraHeaders?.realIp,
+    forwardedFor,
+    reqIp,
+  ];
+  const candidates: string[] = [];
+  for (const src of rawSources) {
+    if (!src) continue;
+    const list = Array.isArray(src) ? src : [src];
+    for (const entry of list) {
+      for (const part of String(entry).split(',')) {
+        const cleaned = part.trim().replace(/^::ffff:/i, '');
+        if (/^\d{1,3}(\.\d{1,3}){3}$/.test(cleaned)) {
+          candidates.push(cleaned);
+        }
+      }
+    }
   }
+  const publicIp = candidates.find((ip) => !isPrivateIpv4(ip));
+  if (publicIp) return publicIp;
+  if (candidates.length > 0) return candidates[0];
   return '127.0.0.1';
 }
 
@@ -148,10 +176,15 @@ export function resolveBaseUrl(req: any, callbackOverride?: string): string {
   return `${proto}://${host}`.replace(/\/+$/, '');
 }
 
+function cleanPaytrCredential(raw?: unknown): string {
+  return String(raw ?? '').replace(/\s+/g, '');
+}
+
 function getDefaultPaytrConfig(vkn: string): PaytrConfigRecord {
-  const envMerchantId = String(process.env.PAYTR_MERCHANT_ID || '').trim();
-  const envMerchantKey = String(process.env.PAYTR_MERCHANT_KEY || '').trim();
-  const envMerchantSalt = String(process.env.PAYTR_MERCHANT_SALT || '').trim();
+  const rawEnvId = cleanPaytrCredential(process.env.PAYTR_MERCHANT_ID);
+  const envMerchantId = /^\d+$/.test(rawEnvId) ? rawEnvId : '';
+  const envMerchantKey = envMerchantId ? cleanPaytrCredential(process.env.PAYTR_MERCHANT_KEY) : '';
+  const envMerchantSalt = envMerchantId ? cleanPaytrCredential(process.env.PAYTR_MERCHANT_SALT) : '';
   const envTestMode = String(process.env.PAYTR_TEST_MODE ?? '1').trim() !== '0';
 
   return {
@@ -173,12 +206,15 @@ function getDefaultPaytrConfig(vkn: string): PaytrConfigRecord {
 function normalizeConfigRow(vkn: string, row: any): PaytrConfigRecord {
   const def = getDefaultPaytrConfig(vkn);
   if (!row) return def;
+  const rowMerchantId = cleanPaytrCredential(row.merchantId);
+  const rowMerchantKey = cleanPaytrCredential(row.merchantKey);
+  const rowMerchantSalt = cleanPaytrCredential(row.merchantSalt);
   return {
     vkn,
-    enabled: Boolean(row.enabled),
-    merchantId: String(row.merchantId || def.merchantId || '').trim(),
-    merchantKey: String(row.merchantKey || def.merchantKey || '').trim(),
-    merchantSalt: String(row.merchantSalt || def.merchantSalt || '').trim(),
+    enabled: row.enabled === undefined ? true : Boolean(row.enabled),
+    merchantId: rowMerchantId || def.merchantId,
+    merchantKey: rowMerchantKey || def.merchantKey,
+    merchantSalt: rowMerchantSalt || def.merchantSalt,
     testMode: row.testMode === undefined ? def.testMode : Boolean(row.testMode),
     noInstallment: Boolean(row.noInstallment),
     maxInstallment: Math.max(0, Math.min(12, Number(row.maxInstallment) || 0)),
@@ -191,20 +227,41 @@ function normalizeConfigRow(vkn: string, row: any): PaytrConfigRecord {
 }
 
 export async function getPaytrConfig(vkn: string): Promise<PaytrConfigRecord> {
+  let mysqlRow: any = null;
   if (isMysqlActive()) {
     try {
       const pool = getPool();
       const [rows]: any = await pool.query('SELECT * FROM paytr_configs WHERE vkn = ? LIMIT 1', [vkn]);
       if (Array.isArray(rows) && rows.length > 0) {
-        return normalizeConfigRow(vkn, rows[0]);
+        mysqlRow = rows[0];
       }
     } catch {
       // Fallback below
     }
   }
   const fallbackRows = getFallbackTable('paytr_configs', vkn);
-  if (fallbackRows.length > 0) {
-    return normalizeConfigRow(vkn, fallbackRows[0]);
+  const fbRow = fallbackRows.length > 0 ? fallbackRows[0] : null;
+
+  if (mysqlRow) {
+    const hasMysqlCreds = Boolean(
+      cleanPaytrCredential(mysqlRow.merchantId) &&
+        cleanPaytrCredential(mysqlRow.merchantKey) &&
+        cleanPaytrCredential(mysqlRow.merchantSalt)
+    );
+    if (hasMysqlCreds || !fbRow) {
+      return normalizeConfigRow(vkn, mysqlRow);
+    }
+    // If MySQL row is incomplete while fallbackDb holds saved credentials, merge them
+    return normalizeConfigRow(vkn, {
+      ...fbRow,
+      ...mysqlRow,
+      merchantId: cleanPaytrCredential(mysqlRow.merchantId) || fbRow.merchantId,
+      merchantKey: cleanPaytrCredential(mysqlRow.merchantKey) || fbRow.merchantKey,
+      merchantSalt: cleanPaytrCredential(mysqlRow.merchantSalt) || fbRow.merchantSalt,
+    });
+  }
+  if (fbRow) {
+    return normalizeConfigRow(vkn, fbRow);
   }
   return getDefaultPaytrConfig(vkn);
 }
@@ -216,8 +273,8 @@ export async function savePaytrConfig(
   const existing = await getPaytrConfig(vkn);
 
   // Preserve existing secrets if frontend submits empty or masked placeholder
-  const rawKey = String(input.merchantKey ?? '').trim();
-  const rawSalt = String(input.merchantSalt ?? '').trim();
+  const rawKey = cleanPaytrCredential(input.merchantKey);
+  const rawSalt = cleanPaytrCredential(input.merchantSalt);
   const nextKey = rawKey && !rawKey.includes('•') ? rawKey : existing.merchantKey;
   const nextSalt = rawSalt && !rawSalt.includes('•') ? rawSalt : existing.merchantSalt;
 
@@ -225,7 +282,7 @@ export async function savePaytrConfig(
     vkn,
     enabled: input.enabled !== undefined ? Boolean(input.enabled) : existing.enabled,
     merchantId:
-      input.merchantId !== undefined ? String(input.merchantId).trim() : existing.merchantId,
+      input.merchantId !== undefined ? cleanPaytrCredential(input.merchantId) : existing.merchantId,
     merchantKey: nextKey,
     merchantSalt: nextSalt,
     testMode: input.testMode !== undefined ? Boolean(input.testMode) : existing.testMode,
@@ -672,6 +729,40 @@ export async function attachPaytrAccountingStatus(
   });
 }
 
+export interface PaytrErrorDiagnostics {
+  stage: string;
+  httpStatus?: number;
+  paytrStatus?: string;
+  rawReason?: string;
+  merchantId?: string;
+  testMode: boolean;
+  currency: string;
+  amountKurus: number;
+  userIp: string;
+  merchantOid: string;
+  module?: string;
+  entityId?: string;
+  source?: string;
+  timestamp: string;
+}
+
+export function formatPaytrFailureLog(reason: string, diag?: Partial<PaytrErrorDiagnostics>): string {
+  const parts: string[] = [String(reason || 'PayTR işlemi başarısız').trim()];
+  if (diag) {
+    const meta: string[] = [];
+    if (diag.stage) meta.push(`Aşama:${diag.stage}`);
+    if (diag.merchantId) meta.push(`Mağaza:${diag.merchantId}`);
+    if (diag.testMode !== undefined) meta.push(`Mod:${diag.testMode ? 'Test' : 'Canlı'}`);
+    if (diag.httpStatus) meta.push(`HTTP:${diag.httpStatus}`);
+    if (diag.userIp) meta.push(`IP:${diag.userIp}`);
+    if (diag.amountKurus) meta.push(`Tutar:${(diag.amountKurus / 100).toFixed(2)} ${diag.currency || 'TL'}`);
+    if (meta.length > 0) {
+      parts.push(`[${meta.join(' · ')}]`);
+    }
+  }
+  return parts.join(' ').slice(0, 500);
+}
+
 /**
  * Calls PayTR official iFrame API (`https://www.paytr.com/odeme/api/get-token`).
  */
@@ -691,21 +782,85 @@ export async function requestPaytrIframeToken(params: {
   noInstallment?: boolean;
   maxInstallment?: number;
   timeoutLimit?: number;
-}): Promise<{ success: boolean; token?: string; iframeUrl?: string; error?: string }> {
-  const { config } = params;
-  if (!config.merchantId || !config.merchantKey || !config.merchantSalt) {
+  context?: {
+    vkn?: string;
+    module?: PaytrModule;
+    entityId?: string;
+    source?: string;
+  };
+}): Promise<{
+  success: boolean;
+  token?: string;
+  iframeUrl?: string;
+  error?: string;
+  errorCode?: string;
+  diagnostics?: PaytrErrorDiagnostics;
+}> {
+  const { config, context } = params;
+  const merchantId = cleanPaytrCredential(config.merchantId);
+  const merchantKey = cleanPaytrCredential(config.merchantKey);
+  const merchantSalt = cleanPaytrCredential(config.merchantSalt);
+  const currency = normalizePaytrCurrency(params.currency || config.currency);
+  const paymentAmountKurus = Math.round(Number(params.amount) * 100);
+  const nowIso = new Date().toISOString();
+
+  const buildDiag = (stage: string, extra?: Partial<PaytrErrorDiagnostics>): PaytrErrorDiagnostics => ({
+    stage,
+    merchantId: merchantId || '(bos)',
+    testMode: Boolean(config.testMode),
+    currency,
+    amountKurus: Number.isFinite(paymentAmountKurus) ? paymentAmountKurus : 0,
+    userIp: params.userIp,
+    merchantOid: params.merchantOid,
+    module: context?.module,
+    entityId: context?.entityId,
+    source: context?.source,
+    timestamp: nowIso,
+    ...extra,
+  });
+
+  const logPaytrFailure = (errorCode: string, diag: PaytrErrorDiagnostics) => {
+    console.error('[PayTR][iFrame Error]', JSON.stringify({
+      errorCode,
+      vkn: context?.vkn || config.vkn,
+      ...diag,
+    }));
+  };
+
+  if (!merchantId || !merchantKey || !merchantSalt) {
+    const diag = buildDiag('credentials_missing', {
+      rawReason: `missing:${[!merchantId ? 'merchantId' : '', !merchantKey ? 'merchantKey' : '', !merchantSalt ? 'merchantSalt' : ''].filter(Boolean).join(',')}`,
+    });
+    logPaytrFailure('PAYTR_CREDENTIALS_MISSING', diag);
     return {
       success: false,
+      errorCode: 'PAYTR_CREDENTIALS_MISSING',
+      diagnostics: diag,
       error: 'PayTR Mağaza No, Merchant Key ve Merchant Salt ayarları eksik. Ayarlar > PayTR Sanal POS sekmesinden bilgilerinizi kaydedin.',
     };
   }
-
-  const paymentAmountKurus = Math.round(Number(params.amount) * 100);
-  if (!Number.isFinite(paymentAmountKurus) || paymentAmountKurus <= 0) {
-    return { success: false, error: 'Ödeme tutarı 0’dan büyük olmalıdır.' };
+  if (!/^\d+$/.test(merchantId)) {
+    const diag = buildDiag('invalid_merchant_id', { rawReason: 'merchant_id_not_numeric' });
+    logPaytrFailure('PAYTR_INVALID_MERCHANT_ID', diag);
+    return {
+      success: false,
+      errorCode: 'PAYTR_INVALID_MERCHANT_ID',
+      diagnostics: diag,
+      error: 'PayTR Mağaza No (merchant_id) yalnızca rakamlardan oluşmalıdır. Ayarlar > PayTR Sanal POS sekmesinden kontrol edin.',
+    };
   }
 
-  const currency = normalizePaytrCurrency(params.currency || config.currency);
+  if (!Number.isFinite(paymentAmountKurus) || paymentAmountKurus <= 0) {
+    const diag = buildDiag('invalid_amount', { rawReason: `amount=${params.amount}` });
+    logPaytrFailure('PAYTR_INVALID_AMOUNT', diag);
+    return {
+      success: false,
+      errorCode: 'PAYTR_INVALID_AMOUNT',
+      diagnostics: diag,
+      error: 'Ödeme tutarı 0’dan büyük olmalıdır.',
+    };
+  }
+
   const noInstallmentStr = (params.noInstallment ?? config.noInstallment) ? '1' : '0';
   const maxInstallmentStr = String(
     Math.max(0, Math.min(12, params.maxInstallment ?? config.maxInstallment ?? 0))
@@ -713,11 +868,14 @@ export async function requestPaytrIframeToken(params: {
   const testModeStr = config.testMode ? '1' : '0';
   const debugOnStr = config.testMode ? '1' : '0';
 
+  const validBasket = Array.isArray(params.basket)
+    ? params.basket.filter((item) => item && Number.isFinite(Number(item.price)) && Number(item.price) >= 0)
+    : [];
   const safeBasketItems =
-    Array.isArray(params.basket) && params.basket.length > 0
-      ? params.basket.map((item) => [
-          String(item.name || 'Ürün / Hizmet').slice(0, 120),
-          (Number(item.price) || 0).toFixed(2),
+    validBasket.length > 0
+      ? validBasket.map((item) => [
+          String(item.name || 'Ürün / Hizmet').trim().slice(0, 120) || 'Ürün / Hizmet',
+          Math.max(0, Number(item.price) || 0).toFixed(2),
           Math.max(1, Math.round(Number(item.quantity) || 1)),
         ])
       : [['Ödeme / Tahsilat', Number(params.amount).toFixed(2), 1]];
@@ -735,14 +893,14 @@ export async function requestPaytrIframeToken(params: {
       .replace(/[^0-9+]/g, '')
       .slice(0, 20) || '05000000000';
 
-  const hashStr = `${config.merchantId}${params.userIp}${params.merchantOid}${safeEmail}${paymentAmountKurus}${userBasketB64}${noInstallmentStr}${maxInstallmentStr}${currency}${testModeStr}`;
+  const hashStr = `${merchantId}${params.userIp}${params.merchantOid}${safeEmail}${paymentAmountKurus}${userBasketB64}${noInstallmentStr}${maxInstallmentStr}${currency}${testModeStr}`;
   const paytrToken = crypto
-    .createHmac('sha256', config.merchantKey)
-    .update(`${hashStr}${config.merchantSalt}`)
+    .createHmac('sha256', merchantKey)
+    .update(`${hashStr}${merchantSalt}`)
     .digest('base64');
 
   const form = new URLSearchParams({
-    merchant_id: config.merchantId,
+    merchant_id: merchantId,
     user_ip: params.userIp,
     merchant_oid: params.merchantOid,
     email: safeEmail,
@@ -779,8 +937,15 @@ export async function requestPaytrIframeToken(params: {
     try {
       data = JSON.parse(rawText);
     } catch {
+      const diag = buildDiag('invalid_json_response', {
+        httpStatus: response.status,
+        rawReason: rawText.slice(0, 180),
+      });
+      logPaytrFailure('PAYTR_INVALID_RESPONSE', diag);
       return {
         success: false,
+        errorCode: 'PAYTR_INVALID_RESPONSE',
+        diagnostics: diag,
         error: `PayTR API beklenmeyen yanıt döndü (HTTP ${response.status}).`,
       };
     }
@@ -793,17 +958,40 @@ export async function requestPaytrIframeToken(params: {
       };
     }
 
+    const rawReason = String(data?.reason || 'PayTR iFrame token alınamadı.');
+    const isMerchantInactive = /aktif değil|gecersiz istek|geçersiz istek/i.test(rawReason);
+    const errorCode = isMerchantInactive ? 'PAYTR_MERCHANT_INACTIVE_OR_INVALID' : 'PAYTR_API_REJECTED';
+    const diag = buildDiag('paytr_api_rejected', {
+      httpStatus: response.status,
+      paytrStatus: String(data?.status || 'failed'),
+      rawReason,
+    });
+    logPaytrFailure(errorCode, diag);
+
+    const friendlyReason = isMerchantInactive
+      ? `${rawReason} — Ayarlar > PayTR Sanal POS bölümünden Mağaza No, Parola, Gizli Anahtar ve Test/Canlı mod ayarlarını kontrol edin; PayTR panelinde mağazanızın onaylı ve aktif olduğundan emin olun.`
+      : rawReason;
+
     return {
       success: false,
-      error: String(data?.reason || 'PayTR iFrame token alınamadı.'),
+      errorCode,
+      diagnostics: diag,
+      error: friendlyReason,
     };
   } catch (err: any) {
+    const isTimeout = err?.name === 'AbortError';
+    const errorCode = isTimeout ? 'PAYTR_TIMEOUT' : 'PAYTR_NETWORK_ERROR';
+    const diag = buildDiag(isTimeout ? 'timeout' : 'network_error', {
+      rawReason: String(err?.message || err).slice(0, 200),
+    });
+    logPaytrFailure(errorCode, diag);
     return {
       success: false,
-      error:
-        err?.name === 'AbortError'
-          ? 'PayTR sunucusuna bağlanılırken zaman aşımı oluştu.'
-          : `PayTR bağlantı hatası: ${err?.message || err}`,
+      errorCode,
+      diagnostics: diag,
+      error: isTimeout
+        ? 'PayTR sunucusuna bağlanılırken zaman aşımı oluştu.'
+        : `PayTR bağlantı hatası: ${err?.message || err}`,
     };
   }
 }

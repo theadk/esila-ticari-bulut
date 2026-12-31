@@ -139,6 +139,13 @@ export async function createPaytrIframe(payload: {
   testMode?: boolean;
   payment?: PaytrPaymentItem;
   error?: string;
+  errorCode?: string;
+  diagnostics?: {
+    stage?: string;
+    testMode?: boolean;
+    httpStatus?: number;
+    timestamp?: string;
+  };
 }> {
   const res = await apiFetch('/api/paytr/create-iframe', {
     method: 'POST',

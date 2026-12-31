@@ -38,15 +38,41 @@ import {
   List,
   ChevronLeft,
   ChevronRight,
+  LayoutGrid,
+  Table as TableIcon,
+  ArrowUpDown,
+  RotateCcw,
+  Users,
+  UserPlus,
+  CheckSquare,
+  Calculator,
+  Receipt,
+  TrendingUp,
+  Eye,
 } from "lucide-react";
 import { PuantajMaasView } from "../components/PuantajMaasView";
 import { EmployeePortal } from "../components/EmployeePortal";
 import { MaasBordrosuView } from "../components/MaasBordrosuView";
 import { KPIView } from "../components/KPIView";
-import { Personnel, PersonnelRecord, Payroll } from "../types";
+import {
+  PersonnelAnalyticsPanel,
+  calculateTenureLabel,
+  formatSafeDateTR,
+} from "../components/PersonnelAnalyticsPanel";
+import { PersonnelDetailDrawer } from "../components/PersonnelDetailDrawer";
+import { PersonnelFormModal } from "../components/PersonnelFormModal";
+import { Personnel, PersonnelRecord, Payroll, ServiceTicketStatus } from "../types";
 import { sendSMS } from "../src/utils/smsRequest";
 import { WhatsAppSendModal } from "../components/WhatsAppSendModal";
 import { buildPersonelWhatsAppMessage } from "../lib/whatsapp";
+
+const escapeHtml = (value: unknown): string =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 const INITIAL_FORM: Personnel = {
   id: "",
@@ -98,6 +124,18 @@ export const Personel: React.FC = () => {
   const { personnel, setPersonnel, salaryAdjustments, setSalaryAdjustments } =
     store;
   const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState<
+    "ALL" | "Aktif" | "İzinde" | "Ayrıldı"
+  >("ALL");
+  const [departmentFilter, setDepartmentFilter] = useState<string>("ALL");
+  const [branchFilter, setBranchFilter] = useState<string>("ALL");
+  const [sortBy, setSortBy] = useState<
+    "name_asc" | "start_desc" | "start_asc" | "salary_desc" | "department"
+  >("name_asc");
+  const [directoryView, setDirectoryView] = useState<"table" | "cards">("table");
+  const [drawerPersonnelId, setDrawerPersonnelId] = useState<string | null>(
+    null,
+  );
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState<Personnel>(INITIAL_FORM);
@@ -171,30 +209,132 @@ export const Personel: React.FC = () => {
     }
   };
 
-  const filteredPersonnel = personnel.filter((p) => {
-    if (currentUser?.role !== "Admin" && currentUser?.branch) {
-      if (p.branch !== currentUser.branch) return false;
-    }
-    return (
-      `${p.firstName} ${p.lastName}`
-        .toLowerCase()
-        .includes(searchTerm.toLowerCase()) ||
-      p.tcNo.includes(searchTerm) ||
-      p.department.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.position.toLowerCase().includes(searchTerm.toLowerCase())
-    );
-  });
+  const scopedPersonnel = React.useMemo(() => {
+    return personnel.filter((p) => {
+      if (currentUser?.role !== "Admin" && currentUser?.branch) {
+        if (p.branch !== currentUser.branch) return false;
+      }
+      return true;
+    });
+  }, [personnel, currentUser]);
+
+  const availableDepartments = React.useMemo(() => {
+    const set = new Set<string>();
+    scopedPersonnel.forEach((p) => {
+      const d = String(p.department || "").trim();
+      if (d) set.add(d);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "tr"));
+  }, [scopedPersonnel]);
+
+  const availableBranches = React.useMemo(() => {
+    const set = new Set<string>();
+    scopedPersonnel.forEach((p) => {
+      const b = String(p.branch || "").trim();
+      if (b) set.add(b);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "tr"));
+  }, [scopedPersonnel]);
+
+  const filteredPersonnel = React.useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const list = scopedPersonnel.filter((p) => {
+      const status = p.employmentStatus || "Aktif";
+      if (statusFilter !== "ALL" && status !== statusFilter) return false;
+      if (
+        departmentFilter !== "ALL" &&
+        (String(p.department || "Belirtilmemiş").trim() || "Belirtilmemiş") !==
+          departmentFilter
+      ) {
+        return false;
+      }
+      if (
+        branchFilter !== "ALL" &&
+        String(p.branch || "").trim() !== branchFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        `${p.firstName || ""} ${p.lastName || ""}`.toLowerCase().includes(q) ||
+        String(p.tcNo || "").toLowerCase().includes(q) ||
+        String(p.department || "").toLowerCase().includes(q) ||
+        String(p.position || "").toLowerCase().includes(q) ||
+        String(p.phone || "").toLowerCase().includes(q) ||
+        String(p.email || "").toLowerCase().includes(q) ||
+        String(p.id || "").toLowerCase().includes(q)
+      );
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === "start_desc") {
+        return (
+          (new Date(b.startDate || 0).getTime() || 0) -
+          (new Date(a.startDate || 0).getTime() || 0)
+        );
+      }
+      if (sortBy === "start_asc") {
+        return (
+          (new Date(a.startDate || 0).getTime() || 0) -
+          (new Date(b.startDate || 0).getTime() || 0)
+        );
+      }
+      if (sortBy === "salary_desc") {
+        return (Number(b.salary) || 0) - (Number(a.salary) || 0);
+      }
+      if (sortBy === "department") {
+        return String(a.department || "").localeCompare(
+          String(b.department || ""),
+          "tr",
+        );
+      }
+      return `${a.firstName || ""} ${a.lastName || ""}`.localeCompare(
+        `${b.firstName || ""} ${b.lastName || ""}`,
+        "tr",
+      );
+    });
+  }, [
+    scopedPersonnel,
+    searchTerm,
+    statusFilter,
+    departmentFilter,
+    branchFilter,
+    sortBy,
+  ]);
+
+  const drawerPersonnel = React.useMemo(
+    () =>
+      drawerPersonnelId
+        ? personnel.find((p) => p.id === drawerPersonnelId) || null
+        : null,
+    [drawerPersonnelId, personnel],
+  );
+
+  const hasActiveFilters =
+    searchTerm.trim() !== "" ||
+    statusFilter !== "ALL" ||
+    departmentFilter !== "ALL" ||
+    branchFilter !== "ALL";
+
+  const resetFilters = () => {
+    setSearchTerm("");
+    setStatusFilter("ALL");
+    setDepartmentFilter("ALL");
+    setBranchFilter("ALL");
+  };
 
   const exportToExcel = () => {
     const data = filteredPersonnel.map((p) => ({
       ID: p.id,
-      "Ad Soyad": `${p.firstName} ${p.lastName}`,
-      "TC No": p.tcNo,
-      Departman: p.department,
-      Pozisyon: p.position,
-      "İşe Giriş": new Date(p.startDate).toLocaleDateString("tr-TR"),
-      Telefon: p.phone,
-      "E-posta": p.email,
+      "Ad Soyad": `${p.firstName || ""} ${p.lastName || ""}`.trim(),
+      "TC No": p.tcNo || "",
+      Departman: p.department || "",
+      Pozisyon: p.position || "",
+      Şube: p.branch || "",
+      Durum: p.employmentStatus || "Aktif",
+      "İşe Giriş": formatSafeDateTR(p.startDate),
+      Telefon: p.phone || "",
+      "E-posta": p.email || "",
     }));
     const worksheet = XLSX.utils.json_to_sheet(data);
     const workbook = XLSX.utils.book_new();
@@ -208,13 +348,13 @@ export const Personel: React.FC = () => {
     doc.text("Personel Listesi", 40, 40);
     const data = filteredPersonnel.map((p) => [
       p.id,
-      `${p.firstName} ${p.lastName}`,
-      p.tcNo,
-      p.department,
-      p.position,
-      new Date(p.startDate).toLocaleDateString("tr-TR"),
-      p.phone,
-      p.email,
+      `${p.firstName || ""} ${p.lastName || ""}`.trim(),
+      p.tcNo || "-",
+      p.department || "-",
+      p.position || "-",
+      formatSafeDateTR(p.startDate),
+      p.phone || "-",
+      p.email || "-",
     ]);
     autoTable(doc, {
       head: [
@@ -451,7 +591,7 @@ export const Personel: React.FC = () => {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm]);
+  }, [searchTerm, statusFilter, departmentFilter, branchFilter, sortBy]);
 
   const handleAddNew = () => {
     const nextId = `${store.settings.prefix_personnel || "PER"}-${store.settings.next_personnel_id || 1001}-${Math.random().toString(36).substr(2, 3).toUpperCase()}`;
@@ -464,12 +604,14 @@ export const Personel: React.FC = () => {
     e.preventDefault();
     if (isEditing) {
       setPersonnel(personnel.map((p) => (p.id === formData.id ? formData : p)));
+      toast.success("Personel bilgileri güncellendi.");
     } else {
       setPersonnel([...personnel, formData]);
       store.setSettings({
         ...store.settings,
         next_personnel_id: (store.settings.next_personnel_id || 1001) + 1,
       });
+      toast.success("Yeni personel kaydı oluşturuldu.");
     }
     setIsModalOpen(false);
   };
@@ -478,6 +620,8 @@ export const Personel: React.FC = () => {
     e.stopPropagation();
     if (await confirmAction("Bu personeli silmek istediğinize emin misiniz?")) {
       setPersonnel(personnel.filter((p) => p.id !== id));
+      if (drawerPersonnelId === id) setDrawerPersonnelId(null);
+      toast.success("Personel kaydı silindi.");
     }
   };
 
@@ -915,12 +1059,12 @@ export const Personel: React.FC = () => {
             <h1 style="text-align: center; border-bottom: 2px solid #ccc; padding-bottom: 10px;">Maaş Bordrosu</h1>
             <table style="width: 100%; margin-bottom: 20px;">
               <tr>
-                <td><strong>Firma:</strong> ${store.settings.companyName || ""}</td>
-                <td style="text-align: right;"><strong>Dönem:</strong> ${payroll.date}</td>
+                <td><strong>Firma:</strong> ${escapeHtml(store.settings.companyName || "")}</td>
+                <td style="text-align: right;"><strong>Dönem:</strong> ${escapeHtml(payroll.date)}</td>
               </tr>
               <tr>
-                <td><strong>Personel:</strong> ${selectedPersonnel.firstName} ${selectedPersonnel.lastName}</td>
-                <td style="text-align: right;"><strong>TC No:</strong> ${selectedPersonnel.tcNo}</td>
+                <td><strong>Personel:</strong> ${escapeHtml(selectedPersonnel.firstName)} ${escapeHtml(selectedPersonnel.lastName)}</td>
+                <td style="text-align: right;"><strong>TC No:</strong> ${escapeHtml(selectedPersonnel.tcNo)}</td>
               </tr>
             </table>
             
@@ -1080,345 +1224,720 @@ export const Personel: React.FC = () => {
     return <EmployeePortal currentUser={currentUser} />;
   }
 
+  const pendingLeaveCount = React.useMemo(
+    () =>
+      scopedPersonnel.reduce(
+        (acc, p) =>
+          acc +
+          (p.leaveRecords?.filter((l) => l.status === "Bekliyor").length || 0),
+        0,
+      ),
+    [scopedPersonnel],
+  );
+
+  const serviceOpenOnlyCount = React.useMemo(
+    () =>
+      (store.serviceTickets || []).filter(
+        (t) =>
+          Boolean(t.personnelId) &&
+          t.status !== ServiceTicketStatus.COMPLETED &&
+          t.status !== ServiceTicketStatus.CANCELLED,
+      ).length,
+    [store.serviceTickets],
+  );
+
+  const openTaskCount = React.useMemo(() => {
+    const manualOpen = (store.personnelTasks || []).filter(
+      (t) => t.status !== "Tamamlandı" && t.status !== "İptal",
+    ).length;
+    return manualOpen + serviceOpenOnlyCount;
+  }, [store.personnelTasks, serviceOpenOnlyCount]);
+
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center sm:flex-row flex-col gap-4">
-        <h2 className="text-2xl font-bold text-gray-800">Personel Yönetimi</h2>
-        <div className="flex gap-2">
-          <button
-            onClick={() => setActiveTab("Personeller")}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "Personeller" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-          >
-            Personel Listesi
-          </button>
-          <button
-            onClick={() => setActiveTab("İşe Alım")}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "İşe Alım" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-          >
-            İşe Alım Süreçleri
-          </button>
-          {canViewLeave && (
-            <button
-              onClick={() => setActiveTab("İzin Yönetimi")}
-              className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "İzin Yönetimi" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-            >
-              İzin Yönetimi
-            </button>
+    <div className="space-y-5">
+      {/* Page Header & Responsive Module Tabs */}
+      <div className="bg-white rounded-xl border border-slate-200/80 overflow-hidden">
+        <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+              Personel & İnsan Kaynakları Yönetimi
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {scopedPersonnel.filter((p) => !p.employmentStatus || p.employmentStatus === "Aktif").length}{" "}
+              aktif çalışan · {availableDepartments.length} departman
+            </p>
+          </div>
+
+          {activeTab === "Personeller" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const withPhones = filteredPersonnel.filter((p) =>
+                    Boolean(p.phone),
+                  );
+                  if (withPhones.length === 0) {
+                    toast.error("Telefon numarası kayıtlı personel bulunamadı.");
+                    return;
+                  }
+                  setWaBulkPersonnelOpen(true);
+                }}
+                className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-2 rounded-lg flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <MessageCircle size={15} />
+                <span>Toplu WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                onClick={exportToExcel}
+                className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-3 py-2 rounded-lg flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <Download size={15} className="text-emerald-600" />
+                <span>Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={exportToPDF}
+                className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-3 py-2 rounded-lg flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <Download size={15} className="text-rose-600" />
+                <span>PDF</span>
+              </button>
+              {canCreate && (
+                <button
+                  type="button"
+                  onClick={handleAddNew}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-lg flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  <Plus size={16} />
+                  <span>Yeni Personel</span>
+                </button>
+              )}
+            </div>
           )}
-          <button
-            onClick={() => setActiveTab("Görev Takibi")}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "Görev Takibi" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-          >
-            Görev Takibi
-          </button>
-          <button
-            onClick={() => setActiveTab("Puantaj & Maaş")}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "Puantaj & Maaş" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-          >
-            Puantaj & Maaş
-          </button>
-          <button
-            onClick={() => setActiveTab("Maaş Bordrosu")}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "Maaş Bordrosu" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-          >
-            Maaş Bordrosu
-          </button>
-          <button
-            onClick={() => setActiveTab("KPI & Performans")}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === "KPI & Performans" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`}
-          >
-            KPI & Performans
-          </button>
+        </div>
+
+        <div className="px-3 flex items-center gap-1 overflow-x-auto bg-slate-50/60">
+          {[
+            {
+              id: "Personeller" as const,
+              label: "Personel Listesi",
+              icon: Users,
+              count: scopedPersonnel.length,
+              alert: false,
+              show: true,
+            },
+            {
+              id: "İşe Alım" as const,
+              label: "İşe Alım",
+              icon: UserPlus,
+              count: 0,
+              alert: false,
+              show: true,
+            },
+            {
+              id: "İzin Yönetimi" as const,
+              label: "İzin Yönetimi",
+              icon: Calendar,
+              count: pendingLeaveCount,
+              alert: pendingLeaveCount > 0,
+              show: canViewLeave,
+            },
+            {
+              id: "Görev Takibi" as const,
+              label: "Görev Takibi",
+              icon: CheckSquare,
+              count: openTaskCount,
+              alert: false,
+              show: true,
+            },
+            {
+              id: "Puantaj & Maaş" as const,
+              label: "Puantaj & Maaş",
+              icon: Calculator,
+              count: 0,
+              alert: false,
+              show: true,
+            },
+            {
+              id: "Maaş Bordrosu" as const,
+              label: "Maaş Bordrosu",
+              icon: Receipt,
+              count: 0,
+              alert: false,
+              show: true,
+            },
+            {
+              id: "KPI & Performans" as const,
+              label: "KPI & Performans",
+              icon: TrendingUp,
+              count: 0,
+              alert: false,
+              show: true,
+            },
+          ]
+            .filter((t) => t.show)
+            .map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3.5 py-3 text-xs font-semibold flex items-center gap-2 whitespace-nowrap border-b-2 transition-colors ${
+                    isActive
+                      ? "border-emerald-600 text-emerald-700 bg-white"
+                      : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/70"
+                  }`}
+                >
+                  <Icon size={15} />
+                  <span>{tab.label}</span>
+                  {tab.count > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 text-[11px] font-bold rounded tabular-nums ${
+                        tab.alert
+                          ? "bg-amber-100 text-amber-800"
+                          : isActive
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-slate-200/70 text-slate-600"
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
         </div>
       </div>
 
       {activeTab === "Personeller" && (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 flex items-center justify-between">
-              <div>
-                <p className="text-gray-500 text-sm font-medium">
-                  Toplam Personel
-                </p>
-                <p className="text-2xl font-bold text-gray-800">
-                  {
-                    personnel.filter(
-                      (p) =>
-                        !p.employmentStatus || p.employmentStatus === "Aktif",
-                    ).length
-                  }
-                </p>
-              </div>
-              <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center">
-                <User size={24} />
-              </div>
-            </div>
+          <PersonnelAnalyticsPanel
+            personnel={scopedPersonnel}
+            tasks={store.personnelTasks || []}
+            serviceTicketOpenCount={serviceOpenOnlyCount}
+            selectedDepartment={departmentFilter}
+            onSelectDepartment={setDepartmentFilter}
+            onNavigateTab={setActiveTab}
+            onOpenPersonnel={(p) => setDrawerPersonnelId(p.id)}
+            canViewLeave={canViewLeave}
+          />
 
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 flex items-center justify-between">
-              <div>
-                <p className="text-gray-500 text-sm font-medium">
-                  İzindeki Personel
-                </p>
-                <p className="text-2xl font-bold text-gray-800">
-                  {
-                    personnel.filter((p) =>
-                      p.leaveRecords?.some(
-                        (l) =>
-                          l.status === "Onaylandı" &&
-                          new Date(l.startDate) <= new Date() &&
-                          new Date(l.endDate) >= new Date(),
-                      ),
-                    ).length
-                  }
-                </p>
-              </div>
-              <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center">
-                <Calendar size={24} />
-              </div>
-            </div>
-
-            <div
-              className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50 transition-colors"
-              onClick={() => setActiveTab("İzin Yönetimi")}
-            >
-              <div>
-                <p className="text-gray-500 text-sm font-medium">
-                  Onay Bekleyen İzinler
-                </p>
-                <p className="text-2xl font-bold text-amber-600">
-                  {personnel.reduce(
-                    (acc, p) =>
-                      acc +
-                      (p.leaveRecords?.filter((l) => l.status === "Bekliyor")
-                        .length || 0),
-                    0,
-                  )}
-                </p>
-              </div>
-              <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center">
-                <FileText size={24} />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap justify-end gap-3 mb-4">
-            <button
-              onClick={() => {
-                const withPhones = filteredPersonnel.filter((p) => Boolean(p.phone));
-                if (withPhones.length === 0) {
-                  toast.error("Telefon numarası kayıtlı personel bulunamadı.");
-                  return;
-                }
-                setWaBulkPersonnelOpen(true);
-              }}
-              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm whitespace-nowrap font-medium"
-            >
-              <MessageCircle size={18} />
-              <span>Toplu WhatsApp</span>
-            </button>
-            <button
-              onClick={exportToExcel}
-              className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm whitespace-nowrap"
-            >
-              <Download size={20} />
-              <span>Excel</span>
-            </button>
-            <button
-              onClick={exportToPDF}
-              className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm whitespace-nowrap"
-            >
-              <Download size={20} />
-              <span>PDF</span>
-            </button>
-            {canCreate && (
-              <button
-                onClick={handleAddNew}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors shadow-sm"
-              >
-                <Plus size={20} />
-                <span>Yeni Personel</span>
-              </button>
-            )}
-          </div>
-
-          <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-x-auto">
-            <div className="p-4 border-b border-gray-100">
-              <div className="relative max-w-full sm:max-w-md">
-                <Search
-                  className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"
-                  size={20}
-                />
-                <input
-                  type="text"
-                  placeholder="İsim, TC, Departman veya Pozisyon ara..."
-                  className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead className="bg-gray-50 text-gray-600 font-medium text-sm">
-                  <tr>
-                    <th className="px-6 py-4">Personel Bilgileri</th>
-                    <th className="px-6 py-4">İletişim</th>
-                    <th className="px-6 py-4">Görev / Departman</th>
-                    <th className="px-6 py-4">İşe Başlama</th>
-                    <th className="px-6 py-4">Durum</th>
-                    <th className="px-6 py-4 text-right">İşlemler</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {paginatedPersonnel.map((p) => (
-                    <tr
-                      key={p.id}
-                      className="hover:bg-gray-50 transition-colors cursor-pointer group"
-                      onClick={() => handleOpenRecords(p)}
+          <div className="bg-white rounded-xl border border-slate-200/80 overflow-hidden">
+            {/* Search, Filter & View Controls */}
+            <div className="p-4 border-b border-slate-100 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                {/* Search */}
+                <div className="relative flex-1 max-w-full lg:max-w-md">
+                  <Search
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    size={17}
+                  />
+                  <input
+                    type="text"
+                    placeholder="İsim, TC, telefon, e-posta, departman veya görev ara..."
+                    className="w-full pl-9 pr-8 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                  />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchTerm("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      title="Aramayı temizle"
                     >
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="h-10 w-10 bg-emerald-100 rounded-full flex items-center justify-center text-emerald-700 font-bold shrink-0">
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Filters & View Toggle */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Status Segmented Control */}
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                    {(["ALL", "Aktif", "İzinde", "Ayrıldı"] as const).map(
+                      (st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setStatusFilter(st)}
+                          className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                            statusFilter === st
+                              ? "bg-white text-slate-900 shadow-xs"
+                              : "text-slate-500 hover:text-slate-800"
+                          }`}
+                        >
+                          {st === "ALL" ? "Tümü" : st}
+                        </button>
+                      ),
+                    )}
+                  </div>
+
+                  {/* Department Select */}
+                  <select
+                    value={departmentFilter}
+                    onChange={(e) => setDepartmentFilter(e.target.value)}
+                    className="text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  >
+                    <option value="ALL">Tüm Departmanlar</option>
+                    {availableDepartments.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Branch Select (when branches exist) */}
+                  {availableBranches.length > 0 && (
+                    <select
+                      value={branchFilter}
+                      onChange={(e) => setBranchFilter(e.target.value)}
+                      className="text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    >
+                      <option value="ALL">Tüm Şubeler</option>
+                      {availableBranches.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {/* Sort Select */}
+                  <div className="relative flex items-center">
+                    <ArrowUpDown
+                      size={13}
+                      className="absolute left-2.5 text-slate-400 pointer-events-none"
+                    />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as any)}
+                      className="text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg pl-7 pr-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    >
+                      <option value="name_asc">İsim (A-Z)</option>
+                      <option value="start_desc">En Yeni Giriş</option>
+                      <option value="start_asc">En Kıdemli</option>
+                      <option value="salary_desc">Maaş (Yüksek-Düşük)</option>
+                      <option value="department">Departman (A-Z)</option>
+                    </select>
+                  </div>
+
+                  {/* Table / Card Switcher */}
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setDirectoryView("table")}
+                      className={`p-1.5 rounded-md transition-colors ${
+                        directoryView === "table"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                      title="Tablo Görünümü"
+                    >
+                      <TableIcon size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDirectoryView("cards")}
+                      className={`p-1.5 rounded-md transition-colors ${
+                        directoryView === "cards"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                      title="Kart Görünümü"
+                    >
+                      <LayoutGrid size={15} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span className="tabular-nums">
+                  <strong className="text-slate-800">
+                    {filteredPersonnel.length}
+                  </strong>{" "}
+                  personel listeleniyor
+                  {hasActiveFilters && ` (toplam ${scopedPersonnel.length})`}
+                </span>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="text-emerald-700 hover:text-emerald-800 font-semibold flex items-center gap-1"
+                  >
+                    <RotateCcw size={12} />
+                    Filtreleri Temizle
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {paginatedPersonnel.length === 0 ? (
+              <div className="py-16 px-6 text-center">
+                <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                  <Users size={24} />
+                </div>
+                <h3 className="text-sm font-semibold text-slate-800">
+                  {hasActiveFilters
+                    ? "Filtrelere uygun personel bulunamadı"
+                    : "Henüz personel kaydı eklenmemiş"}
+                </h3>
+                <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+                  {hasActiveFilters
+                    ? "Arama terimini veya departman/durum filtrelerini değiştirerek tekrar deneyebilirsiniz."
+                    : "İlk personelinizi ekleyerek özlük, izin, puantaj ve zimmet süreçlerini yönetmeye başlayın."}
+                </p>
+                <div className="mt-4 flex items-center justify-center gap-2">
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-50"
+                    >
+                      Filtreleri Sıfırla
+                    </button>
+                  )}
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={handleAddNew}
+                      className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1.5"
+                    >
+                      <Plus size={15} />
+                      Yeni Personel Ekle
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : directoryView === "table" ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50/80 text-slate-500 font-semibold text-xs uppercase tracking-wider border-b border-slate-100">
+                    <tr>
+                      <th className="px-5 py-3.5">Personel</th>
+                      <th className="px-5 py-3.5">İletişim</th>
+                      <th className="px-5 py-3.5">Görev & Departman</th>
+                      <th className="px-5 py-3.5">Başlangıç & Kıdem</th>
+                      <th className="px-5 py-3.5">Durum</th>
+                      <th className="px-5 py-3.5 text-right">İşlemler</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {paginatedPersonnel.map((p) => {
+                      const status = p.employmentStatus || "Aktif";
+                      const tenure = calculateTenureLabel(
+                        p.startDate,
+                        p.endDate,
+                      );
+                      const pendingLeaves =
+                        p.leaveRecords?.filter((l) => l.status === "Bekliyor")
+                          .length || 0;
+                      return (
+                        <tr
+                          key={p.id}
+                          className="hover:bg-slate-50/90 transition-colors cursor-pointer group"
+                          onClick={() => setDrawerPersonnelId(p.id)}
+                        >
+                          <td className="px-5 py-3.5">
+                            <div className="flex items-center gap-3">
+                              <div className="h-10 w-10 bg-emerald-50 border border-emerald-100 rounded-lg flex items-center justify-center text-emerald-700 font-bold text-sm shrink-0">
+                                {p.firstName?.[0] || ""}
+                                {p.lastName?.[0] || ""}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm text-slate-900 group-hover:text-emerald-700 transition-colors truncate">
+                                  {p.firstName} {p.lastName}
+                                </div>
+                                <div className="text-xs text-slate-500 tabular-nums flex items-center gap-1.5">
+                                  <span>TC: {p.tcNo || "-"}</span>
+                                  {p.branch && (
+                                    <>
+                                      <span className="text-slate-300">·</span>
+                                      <span className="truncate">{p.branch}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="flex items-center gap-1.5 text-xs text-slate-700 mb-1 tabular-nums">
+                              <Phone size={13} className="text-slate-400 shrink-0" />
+                              <span>{p.phone || "-"}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                              <Mail size={13} className="text-slate-400 shrink-0" />
+                              <span className="truncate max-w-[190px]">
+                                {p.email || "-"}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="text-sm text-slate-800 font-medium">
+                              {p.position || "-"}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {p.department || "Departman belirtilmemiş"}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="text-xs font-medium text-slate-700 tabular-nums">
+                              {formatSafeDateTR(p.startDate)}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                              {tenure}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${
+                                  status === "Aktif"
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : status === "İzinde"
+                                      ? "bg-blue-50 text-blue-700 border-blue-200"
+                                      : "bg-rose-50 text-rose-700 border-rose-200"
+                                }`}
+                              >
+                                {status}
+                              </span>
+                              {pendingLeaves > 0 && (
+                                <span className="text-[11px] font-medium text-amber-700 tabular-nums">
+                                  {pendingLeaves} bekleyen izin
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDrawerPersonnelId(p.id);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+                                title="360° Personel Profili"
+                              >
+                                <Eye size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenLeave(p);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-purple-700 hover:bg-purple-50 rounded-lg transition-colors"
+                                title="İzin Yönetimi"
+                              >
+                                <Calendar size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenPayroll(p);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+                                title="Puantaj & Bordro"
+                              >
+                                <DollarSign size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenRecords(p);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                                title="Özlük Dosyası"
+                              >
+                                <FileText size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenFixtures(p);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-orange-700 hover:bg-orange-50 rounded-lg transition-colors"
+                                title="Zimmetler"
+                              >
+                                <Package size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setWaPersonnelModal(p);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+                                title="WhatsApp Mesaj Gönder"
+                              >
+                                <MessageCircle size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  exportPersonnelDossier(p);
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
+                                title="PDF Özlük Raporu"
+                              >
+                                <Printer size={16} />
+                              </button>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => openEditModal(p, e)}
+                                  className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors"
+                                  title="Düzenle"
+                                >
+                                  <Edit2 size={16} />
+                                </button>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleDelete(p.id, e)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
+                                  title="Sil"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              /* Responsive HR Directory Card View */
+              <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/40">
+                {paginatedPersonnel.map((p) => {
+                  const status = p.employmentStatus || "Aktif";
+                  const tenure = calculateTenureLabel(p.startDate, p.endDate);
+                  return (
+                    <div
+                      key={p.id}
+                      onClick={() => setDrawerPersonnelId(p.id)}
+                      className="bg-white rounded-xl border border-slate-200/80 hover:border-emerald-300 transition-colors p-4 cursor-pointer flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="h-11 w-11 rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-700 font-bold text-sm flex items-center justify-center shrink-0">
                             {p.firstName?.[0] || ""}
                             {p.lastName?.[0] || ""}
                           </div>
-                          <div>
-                            <div className="font-semibold text-gray-800">
+                          <div className="min-w-0">
+                            <h4 className="font-semibold text-sm text-slate-900 truncate">
                               {p.firstName} {p.lastName}
-                            </div>
-                            <div className="text-xs text-gray-500">
-                              TC: {p.tcNo}
-                            </div>
+                            </h4>
+                            <p className="text-xs text-slate-600 truncate">
+                              {p.position || "Pozisyon yok"}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {p.department || "Departman yok"}
+                              {p.branch ? ` · ${p.branch}` : ""}
+                            </p>
                           </div>
                         </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-2 text-sm text-gray-600 mb-1">
-                          <Phone size={14} className="text-emerald-500" />{" "}
-                          {p.phone}
-                        </div>
-                        <div className="flex items-center gap-2 text-sm text-gray-600">
-                          <Mail size={14} className="text-emerald-500" />{" "}
-                          {p.email}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-2 text-sm text-gray-800 font-medium">
-                          <Briefcase size={14} className="text-gray-400" />{" "}
-                          {p.position}
-                        </div>
-                        <div className="text-sm text-gray-500 ml-5">
-                          {p.department}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600">
-                        <div className="flex items-center gap-2">
-                          <Calendar size={14} className="text-gray-400" />
-                          {new Date(p.startDate).toLocaleDateString("tr-TR")}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
                         <span
-                          className={`px-3 py-1 rounded-full text-xs font-medium ${
-                            p.employmentStatus === "Aktif"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : p.employmentStatus === "İzinde"
-                                ? "bg-blue-100 text-blue-700"
-                                : "bg-red-100 text-red-700"
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border shrink-0 ${
+                            status === "Aktif"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : status === "İzinde"
+                                ? "bg-blue-50 text-blue-700 border-blue-200"
+                                : "bg-rose-50 text-rose-700 border-rose-200"
                           }`}
                         >
-                          {p.employmentStatus}
+                          {status}
                         </span>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2 transition-opacity">
+                      </div>
+
+                      <div className="space-y-1.5 text-xs text-slate-600 pt-2 border-t border-slate-100">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 truncate tabular-nums">
+                            <Phone size={12} className="text-slate-400 shrink-0" />
+                            {p.phone || "-"}
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                            Kıdem: {tenure}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 truncate text-slate-500">
+                          <Mail size={12} className="text-slate-400 shrink-0" />
+                          <span className="truncate">{p.email || "-"}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2.5 border-t border-slate-100">
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                          <span>Özlük: {p.records?.length || 0}</span>
+                          <span>·</span>
+                          <span>Zimmet: {p.fixtures?.length || 0}</span>
+                        </div>
+                        <div className="flex items-center gap-1">
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               setWaPersonnelModal(p);
                             }}
-                            className="p-2 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
-                            title="WhatsApp Business Mesaj Gönder"
+                            className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md"
+                            title="WhatsApp"
                           >
-                            <MessageCircle size={18} />
+                            <MessageCircle size={15} />
                           </button>
                           <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              exportPersonnelDossier(p);
-                            }}
-                            className="p-2 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
-                            title="PDF Dosyası Yazdır"
-                          >
-                            <Printer size={18} />
-                          </button>
-                          <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleOpenLeave(p);
                             }}
-                            className="p-2 text-purple-600 bg-purple-50 hover:bg-purple-100 rounded-lg transition-colors"
-                            title="İzin Yönetimi"
+                            className="p-1.5 text-slate-500 hover:text-purple-700 hover:bg-purple-50 rounded-md"
+                            title="İzin"
                           >
-                            <Calendar size={18} />
+                            <Calendar size={15} />
                           </button>
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleOpenPayroll(p);
                             }}
-                            className="p-2 text-emerald-600 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
-                            title="Puantaj & Bordro"
+                            className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md"
+                            title="Bordro"
                           >
-                            <DollarSign size={18} />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenRecords(p);
-                            }}
-                            className="p-2 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors"
-                            title="Özlük Dosyası"
-                          >
-                            <FileText size={18} />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenFixtures(p);
-                            }}
-                            className="p-2 text-orange-600 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors"
-                            title="Zimmetler"
-                          >
-                            <Package size={18} />
+                            <DollarSign size={15} />
                           </button>
                           {canEdit && (
                             <button
+                              type="button"
                               onClick={(e) => openEditModal(p, e)}
-                              className="p-2 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                              className="p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-md"
                               title="Düzenle"
                             >
-                              <Edit2 size={18} />
-                            </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              onClick={(e) => handleDelete(p.id, e)}
-                              className="p-2 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors"
-                              title="Sil"
-                            >
-                              <Trash2 size={18} />
+                              <Edit2 size={15} />
                             </button>
                           )}
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {activeTab === "Personeller" && (
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeTab === "Personeller" && filteredPersonnel.length > 0 && (
               <Pagination
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -1431,434 +1950,18 @@ export const Personel: React.FC = () => {
           </div>
 
           {/* Personel Ekle/Düzenle Modal */}
-          {isModalOpen && (
-            <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-              <div className="bg-white rounded-xl shadow-2xl w-full max-w-full sm:max-w-4xl max-h-[90vh] overflow-y-auto">
-                <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between z-10">
-                  <h3 className="text-lg font-bold text-gray-800">
-                    {isEditing ? "Personel Düzenle" : "Yeni Personel Ekle"}
-                  </h3>
-                  <button
-                    onClick={() => setIsModalOpen(false)}
-                    className="text-gray-400 hover:text-gray-600"
-                  >
-                    <X size={24} />
-                  </button>
-                </div>
-
-                <form onSubmit={handleSave} className="p-4 sm:p-6">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:p-8 relative">
-                    {/* Kişisel Bilgiler */}
-                    <div className="space-y-4">
-                      <h4 className="font-semibold text-emerald-700 flex items-center gap-2 border-b pb-2">
-                        <User size={18} /> Kişisel Bilgiler
-                      </h4>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Ad <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="text"
-                            value={formData.firstName || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                firstName: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Soyad <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="text"
-                            value={formData.lastName || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                lastName: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            TC Kimlik No <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="text"
-                            maxLength={11}
-                            value={formData.tcNo || ""}
-                            onChange={(e) =>
-                              setFormData({ ...formData, tcNo: e.target.value })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Doğum Tarihi
-                          </label>
-                          <input
-                            type="date"
-                            value={formData.birthDate || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                birthDate: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Cinsiyet
-                          </label>
-                          <select
-                            value={formData.gender}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                gender: e.target.value as any,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                          >
-                            <option value="Erkek">Erkek</option>
-                            <option value="Kadın">Kadın</option>
-                            <option value="Diğer">Diğer</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Şube
-                          </label>
-                          <input
-                            type="text"
-                            value={formData.branch || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                branch: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                            placeholder="Örn: Merkez Şube"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Kan Grubu
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="Örn: A Rh+"
-                            value={formData.bloodType || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                bloodType: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Telefon <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="tel"
-                            value={formData.phone || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                phone: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            E-Posta
-                          </label>
-                          <input
-                            type="email"
-                            value={formData.email || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                email: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                          Adres
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={formData.address || ""}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              address: e.target.value,
-                            })
-                          }
-                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 resize-none"
-                        ></textarea>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Acil Kişi Adı
-                          </label>
-                          <input
-                            type="text"
-                            value={formData.emergencyContactName || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                emergencyContactName: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Acil Kişi Tel
-                          </label>
-                          <input
-                            type="tel"
-                            value={formData.emergencyContactPhone || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                emergencyContactPhone: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="hidden md:block absolute left-1/2 top-0 bottom-0 w-px bg-gray-200"></div>
-
-                    {/* İş ve Kurum Bilgileri */}
-                    <div className="space-y-4">
-                      <h4 className="font-semibold text-emerald-700 flex items-center gap-2 border-b pb-2">
-                        <Briefcase size={18} /> İstihdam Bilgileri
-                      </h4>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Departman <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="text"
-                            value={formData.department}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                department: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Görev / Pozisyon{" "}
-                            <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="text"
-                            value={formData.position}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                position: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            İşe Başlama Tarihi{" "}
-                            <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            required
-                            type="date"
-                            value={formData.startDate}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                startDate: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            İşten Çıkış Tarihi
-                          </label>
-                          <input
-                            type="date"
-                            value={formData.endDate || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                endDate: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Çalışma Durumu
-                          </label>
-                          <select
-                            value={formData.employmentStatus}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                employmentStatus: e.target.value as any,
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-white"
-                          >
-                            <option value="Aktif">Aktif</option>
-                            <option value="Ayrıldı">Ayrıldı</option>
-                            <option value="İzinde">İzinde</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Maaş (Net)
-                          </label>
-                          <input
-                            type="number"
-                            value={formData.salary}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                salary: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
-                            Aylık Avans Limiti (₺)
-                          </label>
-                          <input
-                            type="number"
-                            value={formData.advanceLimit || 0}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                advanceLimit: Number(e.target.value),
-                              })
-                            }
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                            placeholder="Limit Yok"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                          Banka IBAN
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="TR..."
-                          value={formData.iban}
-                          onChange={(e) =>
-                            setFormData({ ...formData, iban: e.target.value })
-                          }
-                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 uppercase"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                          SGK Sicil No
-                        </label>
-                        <input
-                          type="text"
-                          value={formData.socialSecurityNo}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              socialSecurityNo: e.target.value,
-                            })
-                          }
-                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-8 flex justify-end gap-3 pt-6 border-t border-gray-100">
-                    <button
-                      type="button"
-                      onClick={() => setIsModalOpen(false)}
-                      className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
-                    >
-                      İptal
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors flex items-center gap-2"
-                    >
-                      <Save size={18} /> Kaydet
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          )}
+          <PersonnelFormModal
+            key={`${isModalOpen ? "open" : "closed"}-${formData.id || "new"}`}
+            isOpen={isModalOpen}
+            isEditing={isEditing}
+            formData={formData}
+            setFormData={setFormData}
+            existingDepartments={availableDepartments}
+            existingBranches={availableBranches}
+            companyName={store.settings?.companyName}
+            onClose={() => setIsModalOpen(false)}
+            onSubmit={handleSave}
+          />
 
           {/* Zimmet Modal */}
           {isFixtureModalOpen && selectedPersonnel && (
@@ -3522,6 +3625,22 @@ export const Personel: React.FC = () => {
             }))}
         />
       )}
+      {/* 360° Personnel Profile Drawer */}
+      <PersonnelDetailDrawer
+        personnel={drawerPersonnel}
+        tasks={store.personnelTasks || []}
+        canEdit={canEdit}
+        canDelete={canDelete}
+        onClose={() => setDrawerPersonnelId(null)}
+        onEdit={openEditModal}
+        onDelete={handleDelete}
+        onOpenRecords={(p) => handleOpenRecords(p)}
+        onOpenLeave={(p) => handleOpenLeave(p)}
+        onOpenPayroll={(p) => handleOpenPayroll(p)}
+        onOpenFixtures={(p) => handleOpenFixtures(p)}
+        onExportDossier={(p) => exportPersonnelDossier(p)}
+        onOpenWhatsApp={(p) => setWaPersonnelModal(p)}
+      />
     </div>
   );
 };
