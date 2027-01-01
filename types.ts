@@ -125,6 +125,7 @@ export interface CustomerTransaction {
   description: string;
   paymentMethod?: string;
   status?: 'Bekliyor' | 'Onaylandı' | 'Reddedildi';
+  orderId?: string;
 }
 
 export interface CustomerInstallment {
@@ -246,6 +247,7 @@ export interface CashTransaction {
   description: string;
   customerId?: string; // If related to a customer
   personnelId?: string; // If related to an employee
+  orderId?: string; // If related to an order
 }
 
 export interface PersonnelRecord {

@@ -9,6 +9,7 @@ import {
 import { hasPermission } from '../lib/permissions';
 import { ShoppingBag, FileCheck, CheckSquare, Plus, CheckCircle, PackageSearch, ListChecks, Download, Trash2, Edit2, X } from 'lucide-react';
 import { PurchaseRequest, PurchaseRequestStatus, PurchaseRequestItem } from '../types';
+import { QuantityInput } from '../components/QuantityInput';
 import toast from 'react-hot-toast';
 
 export const SatinAlma: React.FC = () => {
@@ -466,11 +467,17 @@ export const SatinAlma: React.FC = () => {
                             <option value="">Ürün Seçin...</option>
                             {activeProducts.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                          </select>
-                         <input type="number" min="1" placeholder="Miktar" required value={item.quantity} onChange={e => {
-                            const newItems = [...formData.items];
-                            newItems[idx].quantity = Number(e.target.value);
-                            setFormData({...formData, items: newItems});
-                         }} className="w-24 border rounded-lg px-3 py-2 text-sm" />
+                         <QuantityInput
+                           value={item.quantity}
+                           onChange={(next) => {
+                             const newItems = [...formData.items];
+                             newItems[idx].quantity = next;
+                             setFormData({ ...formData, items: newItems });
+                           }}
+                           min={0.01}
+                           size="md"
+                           ariaLabel="Talep miktarı"
+                         />
                          <button type="button" onClick={() => {
                             const newItems = formData.items.filter((_, i) => i !== idx);
                             setFormData({...formData, items: newItems});
@@ -540,11 +547,17 @@ export const SatinAlma: React.FC = () => {
                             <option value="">Ürün Seçin...</option>
                             {activeProducts.map(p => <option key={p.id} value={p.id}>{p.name} (Stok: {p.stock})</option>)}
                          </select>
-                         <input type="number" min="1" placeholder="Adet" required value={item.quantity} onChange={e => {
-                            const newItems = [...malKabulForm.items];
-                            newItems[idx].quantity = Number(e.target.value);
-                            setMalKabulForm({...malKabulForm, items: newItems});
-                         }} className="w-24 border rounded-lg px-3 py-2 text-sm" />
+                         <QuantityInput
+                           value={item.quantity}
+                           onChange={(next) => {
+                             const newItems = [...malKabulForm.items];
+                             newItems[idx].quantity = next;
+                             setMalKabulForm({ ...malKabulForm, items: newItems });
+                           }}
+                           min={0.01}
+                           size="md"
+                           ariaLabel="Mal kabul miktarı"
+                         />
                          <input type="number" min="0" step="0.01" placeholder="Birim Fiyat" value={item.price} onChange={e => {
                             const newItems = [...malKabulForm.items];
                             newItems[idx].price = Number(e.target.value);

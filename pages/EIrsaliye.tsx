@@ -30,6 +30,7 @@ import {
 import toast from 'react-hot-toast';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAppStore } from '../lib/store';
+import { QuantityInput } from '../components/QuantityInput';
 import {
   EDespatch,
   EDespatchDriver,
@@ -2752,20 +2753,18 @@ export const EIrsaliye: React.FC = () => {
                         />
                       </div>
                       <div className="col-span-4 sm:col-span-2">
-                        <input
-                          type="number"
-                          min="0.001"
-                          step="any"
+                        <QuantityInput
                           value={it.quantity}
-                          onChange={(e) =>
+                          onChange={(next) =>
                             setFormItems((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? { ...row, quantity: Number(e.target.value) || 0 } : row
-                              )
+                              prev.map((row, i) => (i === idx ? { ...row, quantity: next } : row))
                             )
                           }
-                          placeholder="Miktar"
-                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-right"
+                          min={0.001}
+                          size="xs"
+                          className="w-full"
+                          inputClassName="flex-1 w-10"
+                          ariaLabel="Sevk miktarı"
                         />
                       </div>
                       <div className="col-span-4 sm:col-span-2">

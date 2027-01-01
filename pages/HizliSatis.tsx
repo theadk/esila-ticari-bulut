@@ -29,6 +29,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
+import { QuantityInput } from '../components/QuantityInput';
 import { hasPermission } from '../lib/permissions';
 import {
   isProductActive,
@@ -555,27 +556,33 @@ export const HizliSatis: React.FC = () => {
     toast.success(`"${newProduct.name}" oluşturuldu ve sepete eklendi.`);
   };
 
-  const updateQuantity = (productId: string, delta: number) => {
+  const setExactQuantity = (productId: string, nextValue: number) => {
     const targetItem = cartRef.current.find(item => item.product.id === productId);
     if (!targetItem) return;
-    const availableStock = getAvailableStock(targetItem.product);
-    const nextQ = targetItem.quantity + delta;
-    if (nextQ <= 0) {
+    const cleanQ = Math.round(nextValue * 10000) / 10000;
+    if (cleanQ <= 0) {
       const nextCart = cartRef.current.filter(item => item.product.id !== productId);
       cartRef.current = nextCart;
       setCart(nextCart);
       return;
     }
-    if (nextQ > availableStock) {
+    const availableStock = getAvailableStock(targetItem.product);
+    if (cleanQ > availableStock) {
       toast.error(`Stok yetersiz! Mevcut stok: ${availableStock}`);
       return;
     }
-
     const nextCart = cartRef.current.map(item =>
-      item.product.id === productId ? { ...item, quantity: nextQ } : item
+      item.product.id === productId ? { ...item, quantity: cleanQ } : item
     );
     cartRef.current = nextCart;
     setCart(nextCart);
+  };
+
+  const updateQuantity = (productId: string, delta: number) => {
+    const targetItem = cartRef.current.find(item => item.product.id === productId);
+    if (!targetItem) return;
+    const nextQ = Math.round((targetItem.quantity + delta) * 10000) / 10000;
+    setExactQuantity(productId, nextQ);
   };
 
   const removeFromCart = (productId: string) => {
@@ -694,6 +701,10 @@ export const HizliSatis: React.FC = () => {
     }
 
     const totalAmount = calculateTotal();
+    const tenantId = localStorage.getItem('esila_tenant_id') || '1111111111';
+    const timestampSuffix = Date.now().toString(36).toUpperCase();
+    const randomPart = Math.random().toString(36).substr(2, 4).toUpperCase();
+    const newOrderId = `${tenantId}-SIP-HS-${timestampSuffix}-${randomPart}`;
 
     // 1. Create Cash Transaction only if not Cari (idempotent ID if PayTR verified)
     if (paymentMethod !== 'Cari' && paymentMethod !== 'Taksit') {
@@ -706,9 +717,11 @@ export const HizliSatis: React.FC = () => {
         type: 'Gelir' as const,
         category: paytrMeta?.merchantOid ? 'PayTR Sanal POS' : 'Satış',
         amount: totalAmount,
+        customerId: currentCustomer.id,
+        orderId: newOrderId,
         description: paytrMeta?.merchantOid
-          ? `Hızlı Satış (PayTR) - ${currentCustomer.name} [${paytrMeta.merchantOid}]`
-          : `Hızlı Satış - ${currentCustomer.name}`,
+          ? `Hızlı Satış (PayTR) - ${currentCustomer.name} [${paytrMeta.merchantOid}] (${newOrderId})`
+          : `Hızlı Satış - ${currentCustomer.name} (${newOrderId})`,
         paymentMethod: paytrMeta?.merchantOid ? 'Kredi Kartı (PayTR)' : paymentMethod
       };
       store.setCashTransactions((prev: any) => {
@@ -746,11 +759,8 @@ export const HizliSatis: React.FC = () => {
     store.setProducts(newProducts);
     
     // 2.5 Create Order
-    const tenantId = localStorage.getItem('esila_tenant_id') || '1111111111';
-    const timestampSuffix = Date.now().toString(36).toUpperCase();
-    const randomPart = Math.random().toString(36).substr(2, 4).toUpperCase();
     const newOrder = {
-       id: `${tenantId}-SIP-HS-${timestampSuffix}-${randomPart}`,
+       id: newOrderId,
        customerId: currentCustomer!.id,
        customerName: currentCustomer.name,
        date: new Date().toISOString(),
@@ -775,10 +785,11 @@ export const HizliSatis: React.FC = () => {
       const tx2 = {
         id: `CTX-INV-${Date.now()}`,
         customerId: currentCustomer.id,
+        orderId: newOrder.id,
         date: new Date().toISOString().split('T')[0],
         type: 'Borç' as const,
         amount: totalAmount,
-        description: `Hızlı Satış Faturası`
+        description: `Hızlı Satış Faturası (${newOrder.id})`
       };
       newTransactions.push(tx2);
       finalBalanceDelta += totalAmount;
@@ -795,12 +806,13 @@ export const HizliSatis: React.FC = () => {
           const tx1 = {
             id: paytrCtxId,
             customerId: currentCustomer.id,
+            orderId: newOrder.id,
             date: new Date().toISOString().split('T')[0],
             type: 'Tahsilat' as const,
             amount: -Math.abs(totalAmount),
             description: paytrMeta?.merchantOid
-              ? `Hızlı Satış Tahsilatı (PayTR) [${paytrMeta.merchantOid}]`
-              : `Hızlı Satış Tahsilatı (${paymentMethod})`
+              ? `Hızlı Satış Tahsilatı (PayTR) [${paytrMeta.merchantOid}] (${newOrder.id})`
+              : `Hızlı Satış Tahsilatı (${paymentMethod}) (${newOrder.id})`
           };
           newTransactions.push(tx1);
           finalBalanceDelta -= totalAmount;
@@ -1450,28 +1462,28 @@ export const HizliSatis: React.FC = () => {
                       {(getProductPrice(item.product) || 0).toLocaleString('tr-TR')} ₺
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 w-full mt-2 sm:mt-0">
-                      <div className="flex items-center gap-2 bg-white border border-gray-200 rounded-md shrink-0 w-fit">
-                        <button onClick={() => updateQuantity(item.product.id, Math.floor(item.quantity) === item.quantity ? -1 : -item.quantity + Math.floor(item.quantity))} className="p-1 lg:px-2 hover:bg-gray-100 text-gray-600 rounded-l-md w-8 lg:w-auto flex justify-center items-center h-8">-</button>
-                        <input 
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          value={item.quantity}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value);
-                            if (!isNaN(val)) {
-                              setCart(prev => prev.map(cartItem => 
-                                cartItem.product.id === item.product.id 
-                                  ? { ...cartItem, quantity: val }
-                                  : cartItem
-                              ));
-                            }
-                          }}
-                          className="w-12 lg:w-16 text-center font-medium border-none focus:ring-0 text-sm p-0 h-8"
-                        />
-                        <span className="text-[10px] lg:text-xs text-gray-400 pr-1 lg:pr-2 select-none border-l pl-1 lg:pl-2 border-gray-100 flex items-center h-8">{item.product.unit || 'Adet'}</span>
-                        <button onClick={() => updateQuantity(item.product.id, Math.floor(item.quantity) === item.quantity ? 1 : Math.ceil(item.quantity) - item.quantity)} className="p-1 lg:px-2 hover:bg-gray-100 text-gray-600 rounded-r-md flex justify-center items-center h-8 w-8 lg:w-auto">+</button>
-                      </div>
+                      <QuantityInput
+                        value={item.quantity}
+                        onChange={(next) => setExactQuantity(item.product.id, next)}
+                        onStep={(dir) => {
+                          const cur = Math.round(item.quantity * 10000) / 10000;
+                          const next =
+                            dir === 1
+                              ? Number.isInteger(cur)
+                                ? cur + 1
+                                : Math.floor(cur) + 1
+                              : Number.isInteger(cur)
+                                ? cur - 1
+                                : Math.ceil(cur) - 1;
+                          setExactQuantity(item.product.id, Math.max(0, next));
+                        }}
+                        min={0.01}
+                        allowZeroOnDecrement
+                        unit={item.product.unit || 'Adet'}
+                        size="sm"
+                        className="shrink-0"
+                        ariaLabel={`${item.product.name} miktarı`}
+                      />
                       
                       <div className="flex items-center gap-1 shrink-0 w-fit">
                          <span className="text-[10px] lg:text-xs text-gray-500" title="Kısayol: F3">% İskonto</span>

@@ -32,6 +32,7 @@ interface OrderDetailDrawerProps {
   onOpenDespatch: (order: Order) => void;
   onIssueEArsiv: (order: Order) => void;
   onCancel: (order: Order) => void;
+  onDelete: (order: Order) => void;
 }
 
 const PIPELINE_STEPS: {
@@ -63,6 +64,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
   onOpenDespatch,
   onIssueEArsiv,
   onCancel,
+  onDelete,
 }) => {
   if (!order) return null;
 
@@ -405,16 +407,26 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
             )}
           </div>
 
-          {!isCancelled && (
+          <div className="flex items-center gap-2">
+            {!isCancelled && (
+              <button
+                type="button"
+                onClick={() => onCancel(order)}
+                className="px-3 py-2 rounded-lg text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 hover:bg-amber-100 inline-flex items-center gap-1.5 transition-colors"
+              >
+                <XCircle size={14} />
+                İptal Et
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onCancel(order)}
-              className="px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 inline-flex items-center gap-1.5 transition-colors"
+              onClick={() => onDelete(order)}
+              className="px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 inline-flex items-center gap-1.5 transition-colors"
             >
               <Trash2 size={14} />
-              İptal Et
+              Siparişi Sil
             </button>
-          )}
+          </div>
         </div>
       </div>
     </div>

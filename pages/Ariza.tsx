@@ -24,13 +24,15 @@ import {
   CreditCard,
   ShoppingCart,
   Landmark,
-  Check
+  Check,
+  Save
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { Pagination } from "../components/Pagination";
 import { WhatsAppSendModal } from "../components/WhatsAppSendModal";
 import { PaytrPaymentModal } from "../components/PaytrPaymentModal";
 import { ServiceTicketFormModal } from "../components/ServiceTicketFormModal";
+import { QuantityInput } from "../components/QuantityInput";
 import { buildArizaWhatsAppMessage } from "../lib/whatsapp";
 import {
   ServiceTicket,
@@ -61,6 +63,7 @@ import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import { defaultTemplates, parseEmailTemplate } from "../lib/emailUtils";
 import { copyToClipboard } from '../lib/utils';
+import { confirmAction } from '../lib/confirmDialog';
 import { useSpeechRecognition } from '../lib/useSpeechRecognition';
 
 const INITIAL_FORM: Partial<ServiceTicket> = {
@@ -203,6 +206,8 @@ export const Ariza: React.FC = () => {
   const [quantityToAdd, setQuantityToAdd] = useState(1);
   const [isPaid, setIsPaid] = useState(true);
   const [maintenancePeriod, setMaintenancePeriod] = useState<number | "">("");
+  const [hasUnsavedDetailChanges, setHasUnsavedDetailChanges] = useState(false);
+  const [detailSavedAt, setDetailSavedAt] = useState<string | null>(null);
 
   const { isListening, supported, listen, stop } = useSpeechRecognition();
 
@@ -499,10 +504,100 @@ export const Ariza: React.FC = () => {
   const openDetail = (ticket: ServiceTicket) => {
     setSelectedTicket({
       ...ticket,
-      materialsUsed: ticket.materialsUsed || [],
+      materialsUsed: (ticket.materialsUsed || []).map((m) => ({ ...m })),
+      plumbingChecklist: ticket.plumbingChecklist
+        ? ticket.plumbingChecklist.map((item) => ({ ...item }))
+        : undefined,
     });
     setIsDetailModalOpen(true);
     setMaintenancePeriod(ticket.maintenancePeriodMonths || "");
+    setHasUnsavedDetailChanges(false);
+    setDetailSavedAt(null);
+  };
+
+  const closeDetailModal = async () => {
+    if (
+      hasUnsavedDetailChanges &&
+      selectedTicket &&
+      selectedTicket.status !== ServiceTicketStatus.COMPLETED &&
+      selectedTicket.status !== ServiceTicketStatus.CANCELLED
+    ) {
+      const ok = await confirmAction(
+        "Arıza formunda kaydedilmemiş değişiklikler var. Kaydetmeden kapatmak istediğinize emin misiniz?",
+        { title: "Kaydedilmemiş Değişiklikler", variant: "amber" },
+      );
+      if (!ok) return;
+    }
+    setHasUnsavedDetailChanges(false);
+    setDetailSavedAt(null);
+    setIsDetailModalOpen(false);
+  };
+
+  const saveTicketForm = (options?: { silent?: boolean }): ServiceTicket | null => {
+    if (!selectedTicket) return null;
+    if (
+      selectedTicket.status === ServiceTicketStatus.COMPLETED ||
+      selectedTicket.status === ServiceTicketStatus.CANCELLED
+    ) {
+      return selectedTicket;
+    }
+
+    const materialsTotal = (selectedTicket.materialsUsed || []).reduce(
+      (acc, m) => acc + (Number(m.quantity) || 0) * (Number(m.unitPrice) || 0),
+      0,
+    );
+    const laborFee = Number(selectedTicket.laborFee) || 0;
+    const taxRate = Number(selectedTicket.taxRate ?? 20);
+    const subtotal = materialsTotal + laborFee;
+    const recalculatedTotal = subtotal + subtotal * (taxRate / 100);
+
+    const parsedMaintenance = Number(maintenancePeriod) || 0;
+    let nextMaintenanceDate = selectedTicket.nextMaintenanceDate;
+    if (parsedMaintenance > 0) {
+      const baseDate = selectedTicket.dateCreated
+        ? new Date(selectedTicket.dateCreated)
+        : new Date();
+      if (!Number.isNaN(baseDate.getTime())) {
+        baseDate.setMonth(baseDate.getMonth() + parsedMaintenance);
+        nextMaintenanceDate = baseDate.toISOString();
+      }
+    } else {
+      nextMaintenanceDate = undefined;
+    }
+
+    const nextStatus =
+      selectedTicket.status === ServiceTicketStatus.PENDING
+        ? ServiceTicketStatus.IN_PROGRESS
+        : selectedTicket.status;
+
+    const savedTicket: ServiceTicket = {
+      ...selectedTicket,
+      status: nextStatus,
+      laborFee,
+      taxRate,
+      totalCost: recalculatedTotal,
+      maintenancePeriodMonths: parsedMaintenance > 0 ? parsedMaintenance : undefined,
+      nextMaintenanceDate,
+    };
+
+    store.setServiceTickets(
+      serviceTickets.map((t) => (t.id === savedTicket.id ? savedTicket : t)),
+    );
+    setSelectedTicket(savedTicket);
+    setHasUnsavedDetailChanges(false);
+    setDetailSavedAt(
+      new Date().toLocaleTimeString("tr-TR", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    );
+
+    if (!options?.silent) {
+      toast.success(
+        "Arıza formu kaydedildi. Onarım bittiğinde 'Formu Tamamla' ile işlemi sonlandırabilirsiniz.",
+      );
+    }
+    return savedTicket;
   };
 
   const openEditTicket = (ticket: ServiceTicket) => {
@@ -587,14 +682,10 @@ export const Ariza: React.FC = () => {
     );
     const subtotal = materialsTotal + (updatedTicket.laborFee || 0);
     updatedTicket.totalCost =
-      subtotal + subtotal * (updatedTicket.taxRate / 100);
+      subtotal + subtotal * ((updatedTicket.taxRate ?? 20) / 100);
 
-    store.setServiceTickets(
-      serviceTickets.map((t) =>
-        t.id === selectedTicket.id ? updatedTicket : t,
-      ),
-    );
     setSelectedTicket(updatedTicket);
+    setHasUnsavedDetailChanges(true);
     setSelectedProductToAdd("");
     setQuantityToAdd(1);
   };
@@ -615,31 +706,28 @@ export const Ariza: React.FC = () => {
     );
     const subtotal = materialsTotal + (updatedTicket.laborFee || 0);
     updatedTicket.totalCost =
-      subtotal + subtotal * (updatedTicket.taxRate / 100);
+      subtotal + subtotal * ((updatedTicket.taxRate ?? 20) / 100);
 
-    store.setServiceTickets(
-      serviceTickets.map((t) =>
-        t.id === selectedTicket.id ? updatedTicket : t,
-      ),
-    );
     setSelectedTicket(updatedTicket);
+    setHasUnsavedDetailChanges(true);
   };
 
   const toggleChecklistItem = (index: number) => {
     if (!selectedTicket || !selectedTicket.plumbingChecklist) return;
-    const newList = [...selectedTicket.plumbingChecklist];
-    newList[index].isChecked = !newList[index].isChecked;
-    const updatedTicket = { ...selectedTicket, plumbingChecklist: newList };
-    store.setServiceTickets(
-      serviceTickets.map((t) =>
-        t.id === selectedTicket.id ? updatedTicket : t,
-      ),
+    const newList = selectedTicket.plumbingChecklist.map((item, idx) =>
+      idx === index ? { ...item, isChecked: !item.isChecked } : item,
     );
+    const updatedTicket = { ...selectedTicket, plumbingChecklist: newList };
     setSelectedTicket(updatedTicket);
+    setHasUnsavedDetailChanges(true);
   };
 
   const completeTicket = () => {
     if (!selectedTicket) return;
+    if (hasUnsavedDetailChanges) {
+      toast.error("Lütfen tamamlamadan önce 'Formu Kaydet' butonu ile formu kaydedin.");
+      return;
+    }
 
     // Check stock for materials and reduce them
     const newProducts = [...products];
@@ -745,12 +833,14 @@ export const Ariza: React.FC = () => {
           amount: selectedTicket.totalCost,
           description: `Servis / Sipariş Tahsilatı: ${selectedTicket.deviceType} (${linkedOrder?.id || selectedTicket.convertedOrderId || selectedTicket.id})`,
           customerId: selectedTicket.customerId,
+          orderId: linkedOrder?.id || selectedTicket.convertedOrderId || undefined,
         };
         store.setCashTransactions((prev: any) => [...(prev || []), cashTrx]);
 
         const paymentTrx: CustomerTransaction = {
           id: Math.random().toString(36).substr(2, 9),
           customerId: selectedTicket.customerId,
+          orderId: linkedOrder?.id || selectedTicket.convertedOrderId || undefined,
           date: new Date().toISOString(),
           type: "Tahsilat",
           amount: selectedTicket.totalCost,
@@ -797,7 +887,9 @@ export const Ariza: React.FC = () => {
       ),
     );
     setSelectedTicket(updatedTicket);
-    toast.success("Servis formu başarıyla tamamlandı.");
+    setHasUnsavedDetailChanges(false);
+    setDetailSavedAt(null);
+    toast.success("Arıza formu tamamlandı ve işlem sonlandırıldı.");
   };
 
   const round2 = (value: number) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -952,6 +1044,7 @@ export const Ariza: React.FC = () => {
       const customerTrx: CustomerTransaction = {
         id: Math.random().toString(36).substr(2, 9),
         customerId: ticket.customerId,
+        orderId: newOrder.id,
         date: new Date().toISOString().split("T")[0],
         type: "Satış",
         amount: total,
@@ -2104,10 +2197,24 @@ export const Ariza: React.FC = () => {
         <div className="fixed inset-0 bg-gray-500/75 flex items-center justify-center p-4 z-50 animate-fade-in">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-5xl max-h-[90vh] overflow-hidden flex flex-col">
             <div className="p-6 border-b border-gray-100 flex justify-between items-center bg-gray-50 flex-wrap gap-4">
-              <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
-                <Settings className="text-emerald-600" />
-                Arıza Formu Detayı
-              </h3>
+              <div className="flex items-center gap-3 flex-wrap">
+                <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                  <Settings className="text-emerald-600" />
+                  Arıza Formu Detayı
+                </h3>
+                {selectedTicket.status !== ServiceTicketStatus.COMPLETED &&
+                  selectedTicket.status !== ServiceTicketStatus.CANCELLED && (
+                    hasUnsavedDetailChanges ? (
+                      <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                        Kaydedilmemiş değişiklik
+                      </span>
+                    ) : detailSavedAt ? (
+                      <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                        Kaydedildi · {detailSavedAt}
+                      </span>
+                    ) : null
+                  )}
+              </div>
               <div className="flex flex-wrap items-center gap-3">
                 {selectedTicket.status !== ServiceTicketStatus.CANCELLED && (() => {
                   const linkedOrder = findConvertedOrder(selectedTicket);
@@ -2123,7 +2230,12 @@ export const Ariza: React.FC = () => {
                     </span>
                   ) : (
                     <button
-                      onClick={() => convertTicketToOrder(selectedTicket)}
+                      onClick={() => {
+                        const latest = hasUnsavedDetailChanges
+                          ? saveTicketForm({ silent: true }) || selectedTicket
+                          : selectedTicket;
+                        convertTicketToOrder(latest);
+                      }}
                       className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-colors shadow-sm"
                       title="Arıza formunu tüm ürün ve işçilik kalemleriyle siparişe dönüştür"
                     >
@@ -2151,7 +2263,12 @@ export const Ariza: React.FC = () => {
                   QR Kod
                 </button>
                 <button
-                  onClick={() => selectedTicket && openTicketWhatsApp(selectedTicket)}
+                  onClick={() => {
+                    const latest = hasUnsavedDetailChanges
+                      ? saveTicketForm({ silent: true }) || selectedTicket
+                      : selectedTicket;
+                    if (latest) openTicketWhatsApp(latest);
+                  }}
                   className="flex items-center gap-2 bg-green-50 hover:bg-green-100 text-green-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-green-200"
                   title="Müşteriye WhatsApp Business Mesajı Gönder"
                 >
@@ -2159,7 +2276,10 @@ export const Ariza: React.FC = () => {
                   WhatsApp
                 </button>
                 <button
-                  onClick={handleSendEmail}
+                  onClick={() => {
+                    if (hasUnsavedDetailChanges) saveTicketForm({ silent: true });
+                    handleSendEmail();
+                  }}
                   className="flex items-center gap-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-emerald-200"
                   title="Müşteriye E-Posta Gönder"
                 >
@@ -2167,28 +2287,40 @@ export const Ariza: React.FC = () => {
                   Mail Gönder
                 </button>
                 <button
-                  onClick={handleDownloadPdf}
+                  onClick={() => {
+                    if (hasUnsavedDetailChanges) saveTicketForm({ silent: true });
+                    handleDownloadPdf();
+                  }}
                   className="flex items-center gap-2 bg-blue-50 hover:bg-blue-100 text-blue-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-blue-200"
                 >
                   <Download size={16} />
                   PDF İndir
                 </button>
                 <button
-                  onClick={() => handlePrint("thermal")}
+                  onClick={() => {
+                    if (hasUnsavedDetailChanges) saveTicketForm({ silent: true });
+                    handlePrint("thermal");
+                  }}
                   className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-gray-200"
                 >
                   <Printer size={16} />
                   Fiş (80mm)
                 </button>
                 <button
-                  onClick={() => handlePrint("barcode")}
+                  onClick={() => {
+                    if (hasUnsavedDetailChanges) saveTicketForm({ silent: true });
+                    handlePrint("barcode");
+                  }}
                   className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-gray-200"
                 >
                   <Printer size={16} />
                   Barkod
                 </button>
                 <button
-                  onClick={() => handlePrint("a4")}
+                  onClick={() => {
+                    if (hasUnsavedDetailChanges) saveTicketForm({ silent: true });
+                    handlePrint("a4");
+                  }}
                   className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-gray-200"
                 >
                   <Printer size={16} />
@@ -2200,7 +2332,7 @@ export const Ariza: React.FC = () => {
                   {selectedTicket.status}
                 </span>
                 <button
-                  onClick={() => setIsDetailModalOpen(false)}
+                  onClick={closeDetailModal}
                   className="text-gray-400 hover:text-gray-600 ml-2"
                 >
                   <XCircle size={28} />
@@ -2367,15 +2499,13 @@ export const Ariza: React.FC = () => {
                               </optgroup>
                           )}
                         </select>
-                        <input
-                          type="number"
-                          className="w-20 p-2 rounded-lg border border-gray-200 outline-none text-center"
-                          min="0.01"
-                          step="0.01"
+                        <QuantityInput
                           value={quantityToAdd}
-                          onChange={(e) =>
-                            setQuantityToAdd(parseFloat(e.target.value) || 1)
-                          }
+                          onChange={setQuantityToAdd}
+                          min={0.01}
+                          size="md"
+                          className="shrink-0"
+                          ariaLabel="Kullanılan malzeme miktarı"
                         />
                         <button
                           onClick={addMaterialToTicket}
@@ -2461,14 +2591,17 @@ export const Ariza: React.FC = () => {
                        <button
                          type="button"
                          onClick={() => startListening('resolutionNotes', (text) => {
-                            const updated = {
-                              ...selectedTicket,
-                              resolutionNotes: selectedTicket.resolutionNotes ? `${selectedTicket.resolutionNotes} ${text}` : text
-                            };
-                            store.setServiceTickets(
-                              serviceTickets.map((t) => t.id === selectedTicket.id ? updated : t)
+                            setSelectedTicket((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    resolutionNotes: prev.resolutionNotes
+                                      ? `${prev.resolutionNotes} ${text}`
+                                      : text,
+                                  }
+                                : prev,
                             );
-                            setSelectedTicket(updated);
+                            setHasUnsavedDetailChanges(true);
                          })}
                          className={`p-1.5 rounded-full flex items-center justify-center transition-colors ${
                            isListening && activeSpeechField === 'resolutionNotes' ? 'bg-red-100 text-red-600 animate-pulse' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -2486,16 +2619,11 @@ export const Ariza: React.FC = () => {
                       placeholder="Yapılan işlemleri, kullanılan yöntemleri detaylıca açıklayınız..."
                       value={selectedTicket.resolutionNotes || ""}
                       onChange={(e) => {
-                        const updated = {
+                        setSelectedTicket({
                           ...selectedTicket,
                           resolutionNotes: e.target.value,
-                        };
-                        store.setServiceTickets(
-                          serviceTickets.map((t) =>
-                            t.id === selectedTicket.id ? updated : t,
-                          ),
-                        );
-                        setSelectedTicket(updated);
+                        });
+                        setHasUnsavedDetailChanges(true);
                       }}
                     />
                   ) : (
@@ -2527,7 +2655,7 @@ export const Ariza: React.FC = () => {
                               : selectedTicket.laborFee
                           }
                           onChange={(e) => {
-                            const fee = Number(e.target.value);
+                            const fee = Number(e.target.value) || 0;
                             const materialsTotal =
                               selectedTicket.materialsUsed.reduce(
                                 (acc, m) => acc + m.quantity * m.unitPrice,
@@ -2536,18 +2664,13 @@ export const Ariza: React.FC = () => {
                             const subtotal = materialsTotal + fee;
                             const newTotal =
                               subtotal +
-                              subtotal * (selectedTicket.taxRate / 100);
-                            const updated = {
+                              subtotal * ((selectedTicket.taxRate ?? 20) / 100);
+                            setSelectedTicket({
                               ...selectedTicket,
                               laborFee: fee,
                               totalCost: newTotal,
-                            };
-                            store.setServiceTickets(
-                              serviceTickets.map((t) =>
-                                t.id === selectedTicket.id ? updated : t,
-                              ),
-                            );
-                            setSelectedTicket(updated);
+                            });
+                            setHasUnsavedDetailChanges(true);
                           }}
                           placeholder="0.00"
                         />
@@ -2619,8 +2742,8 @@ export const Ariza: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-gray-100 bg-gray-50 flex justify-between items-center">
-              <div className="flex items-center gap-4">
+            <div className="px-6 py-4 border-t border-gray-100 bg-gray-50 flex flex-wrap justify-between items-center gap-3">
+              <div className="flex flex-wrap items-center gap-4">
                 {selectedTicket.status !== ServiceTicketStatus.COMPLETED &&
                   selectedTicket.status !== ServiceTicketStatus.CANCELLED && (
                     <label className="flex items-center gap-2 cursor-pointer text-sm font-medium text-gray-700 bg-white p-2 px-3 border border-gray-200 rounded-lg shadow-sm">
@@ -2645,9 +2768,10 @@ export const Ariza: React.FC = () => {
                       className="w-20 p-2 text-sm rounded-lg border border-gray-200 outline-none focus:border-emerald-500"
                       placeholder="Örn: 6"
                       value={maintenancePeriod}
-                      onChange={(e) =>
-                        setMaintenancePeriod(Number(e.target.value) || "")
-                      }
+                      onChange={(e) => {
+                        setMaintenancePeriod(Number(e.target.value) || "");
+                        setHasUnsavedDetailChanges(true);
+                      }}
                     />
                   </div>
                 ) : selectedTicket.maintenancePeriodMonths ? (
@@ -2660,18 +2784,25 @@ export const Ariza: React.FC = () => {
                   </div>
                 ) : null}
               </div>
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
-                  onClick={() => setPaytrTicketModal(selectedTicket)}
-                  className="px-4 py-2 bg-indigo-600 text-white hover:bg-indigo-700 rounded-lg transition-colors font-medium flex items-center gap-2 shadow-sm"
+                  type="button"
+                  onClick={() => {
+                    const latest = hasUnsavedDetailChanges
+                      ? saveTicketForm({ silent: true }) || selectedTicket
+                      : selectedTicket;
+                    setPaytrTicketModal(latest);
+                  }}
+                  className="px-3.5 py-2 bg-indigo-600 text-white hover:bg-indigo-700 rounded-lg transition-colors text-sm font-medium flex items-center gap-2 shadow-sm"
                   title="PayTR Sanal POS ile Tahsil Et veya Ödeme Linki Gönder"
                 >
-                  <CreditCard size={18} />
+                  <CreditCard size={17} />
                   PayTR Tahsilat / Link
                 </button>
                 <button
-                  onClick={() => setIsDetailModalOpen(false)}
-                  className="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded-lg transition-colors font-medium"
+                  type="button"
+                  onClick={closeDetailModal}
+                  className="px-3.5 py-2 text-gray-600 hover:bg-gray-200 rounded-lg transition-colors text-sm font-medium"
                 >
                   Kapat
                 </button>
@@ -2679,45 +2810,45 @@ export const Ariza: React.FC = () => {
                   selectedTicket.status !== ServiceTicketStatus.CANCELLED && (
                     <>
                       <button
-                        onClick={() => {
-                          const updated = {
-                            ...selectedTicket,
-                            status: ServiceTicketStatus.IN_PROGRESS,
-                          };
-                          store.setServiceTickets(
-                            serviceTickets.map((t) =>
-                              t.id === updated.id ? updated : t,
-                            ),
-                          );
-                          setSelectedTicket(updated);
-                        }}
-                        className={`px-4 py-2 rounded-lg transition-colors font-medium ${selectedTicket.status === ServiceTicketStatus.IN_PROGRESS ? "bg-blue-100 text-blue-800" : "bg-gray-200 text-gray-700 hover:bg-blue-100"}`}
+                        type="button"
+                        onClick={() => saveTicketForm()}
+                        className={`px-4 py-2 rounded-lg transition-colors text-sm font-semibold flex items-center gap-2 ${
+                          hasUnsavedDetailChanges
+                            ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
+                            : "bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200"
+                        }`}
+                        title="Formdaki tüm bilgileri tamamlamadan kaydet (işlemde olarak sakla)"
                       >
-                        İşleme Al
+                        <Save size={17} />
+                        {hasUnsavedDetailChanges ? "Formu Kaydet" : "Kaydet"}
                       </button>
                       <button
+                        type="button"
                         onClick={completeTicket}
                         disabled={
-                          selectedTicket.maintenancePeriodMonths
+                          hasUnsavedDetailChanges ||
+                          (selectedTicket.maintenancePeriodMonths
                             ? !maintenancePeriod ||
                               selectedTicket.plumbingChecklist?.some(
                                 (item) => !item.isChecked,
                               ) ||
                               false
-                            : false
+                            : false)
                         }
                         title={
-                          selectedTicket.maintenancePeriodMonths &&
-                          (!maintenancePeriod ||
-                            selectedTicket.plumbingChecklist?.some(
-                              (item) => !item.isChecked,
-                            ))
-                            ? "Lütfen tüm bakım maddelerini işaretleyin ve Periyodik Bakım Süresi'ni giriniz."
-                            : ""
+                          hasUnsavedDetailChanges
+                            ? "Önce 'Formu Kaydet' butonu ile formdaki değişiklikleri kaydedin."
+                            : selectedTicket.maintenancePeriodMonths &&
+                                (!maintenancePeriod ||
+                                  selectedTicket.plumbingChecklist?.some(
+                                    (item) => !item.isChecked,
+                                  ))
+                              ? "Lütfen tüm bakım maddelerini işaretleyin ve Periyodik Bakım Süresi'ni giriniz."
+                              : "Arıza onarımı bittiğinde formu tamamlayıp işlemi sonlandırın."
                         }
-                        className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium flex items-center gap-2"
+                        className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-semibold flex items-center gap-2"
                       >
-                        <CheckCircle size={20} />
+                        <CheckCircle size={18} />
                         Formu Tamamla
                       </button>
                     </>

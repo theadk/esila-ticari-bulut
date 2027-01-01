@@ -34,8 +34,14 @@ import {
 import { QuickEDespatchModal, QuickEDespatchPrefill } from '../components/QuickEDespatchModal';
 import { BulkEDespatchModal } from '../components/BulkEDespatchModal';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
+import { QuantityInput } from '../components/QuantityInput';
 import { useAppStore } from '../lib/store';
 import { confirmAction } from '../lib/confirmDialog';
+import {
+  buildOrderDeleteConfirmMessage,
+  cancelOrderWithFinancialCleanup,
+  deleteOrdersWithFinancialCleanup,
+} from '../lib/orderCleanup';
 import {
   isProductActive,
   isCustomerActive,
@@ -218,7 +224,8 @@ export const Siparisler: React.FC = () => {
       (sum, item) => sum + (item.price * item.quantity * (item.taxRate ?? 20)) / 100,
       0
     );
-    const totalUnits = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+    const totalUnits =
+      Math.round(cartItems.reduce((sum, item) => sum + item.quantity, 0) * 10000) / 10000;
     return { subTotal, taxTotal, total: subTotal + taxTotal, totalUnits };
   }, [cartItems]);
 
@@ -230,7 +237,8 @@ export const Siparisler: React.FC = () => {
     setCartItems((prev) => {
       const existing = prev.find((i) => i.productId === product.id);
       if (existing) {
-        return prev.map((i) => (i.productId === product.id ? { ...i, quantity: i.quantity + 1 } : i));
+        const nextQty = Math.round((existing.quantity + 1) * 10000) / 10000;
+        return prev.map((i) => (i.productId === product.id ? { ...i, quantity: nextQty } : i));
       }
       return [
         ...prev,
@@ -247,15 +255,10 @@ export const Siparisler: React.FC = () => {
     toast.success(`${product.name} sepete eklendi`);
   };
 
-  const updateQuantity = (productId: string, delta: number) => {
+  const setItemQuantity = (productId: string, quantity: number) => {
+    const clean = Math.max(0.01, Math.round(quantity * 10000) / 10000);
     setCartItems((prev) =>
-      prev.map((item) => {
-        if (item.productId === productId) {
-          const newQ = Math.max(1, item.quantity + delta);
-          return { ...item, quantity: newQ };
-        }
-        return item;
-      })
+      prev.map((item) => (item.productId === productId ? { ...item, quantity: clean } : item))
     );
   };
 
@@ -496,10 +499,11 @@ export const Siparisler: React.FC = () => {
         const newTx = {
           id: `CTX-ORD-${Date.now()}`,
           customerId: selectedCustomer.id,
+          orderId: newOrder.id,
           date: new Date().toISOString().split('T')[0],
           type: 'Borç' as const,
           amount: totalsSnapshot.total,
-          description: `Sipariş #${newOrder.id.substring(0, 8).toUpperCase()}`,
+          description: `Sipariş #${newOrder.id}`,
         };
 
         const currentBalance = Number(selectedCustomer.balance) || 0;
@@ -637,10 +641,7 @@ export const Siparisler: React.FC = () => {
     });
   }, [allOrders, historySearch, statusFilter, sortBy]);
 
-  const selectableOrders = useMemo(
-    () => filteredOrders.filter((o) => o.status !== OrderStatus.CANCELLED),
-    [filteredOrders]
-  );
+  const selectableOrders = useMemo(() => filteredOrders, [filteredOrders]);
 
   const allSelectableOrdersChecked =
     selectableOrders.length > 0 && selectableOrders.every((o) => selectedOrderIds.includes(o.id));
@@ -673,45 +674,100 @@ export const Siparisler: React.FC = () => {
   };
 
   const handleCancelOrder = async (order: Order) => {
+    if (order.status === OrderStatus.CANCELLED) return;
     if (
       !(await confirmAction(
-        'Bu siparişi iptal etmek istediğinize emin misiniz? Cari işlem iade edilecektir.'
+        `${order.id} numaralı siparişi iptal etmek istediğinize emin misiniz?\n\nBağlı cari hareketleri ve varsa kasa/banka tahsilatları temizlenip bakiyeler geri alınacaktır.`,
+        {
+          title: 'Siparişi İptal Et',
+          confirmLabel: 'Evet, İptal Et',
+          cancelLabel: 'Vazgeç',
+          variant: 'amber',
+        }
       ))
     )
       return;
 
-    const customer = store.customers?.find((c: any) => c.id === order.customerId);
-    if (customer) {
-      const refundTx = {
-        id: `CTX-REF-${Date.now()}`,
-        customerId: customer.id,
-        date: new Date().toISOString().split('T')[0],
-        type: 'Alacak' as const,
-        amount: order.total,
-        description: `İptal Edilen Sipariş #${order.id.substring(0, 8).toUpperCase()}`,
-      };
-      const currentBalance = Number(customer.balance) || 0;
-      store.setCustomers((prev: any) =>
-        prev.map((c: any) =>
-          c.id === customer.id ? { ...c, balance: currentBalance - order.total } : c
-        )
-      );
-      store.setTransactions((prev: any) => [refundTx, ...(prev || [])]);
-    }
-
-    store.setOrders((prev: Order[]) =>
-      prev.map((o) => (o.id === order.id ? { ...o, status: OrderStatus.CANCELLED } : o))
-    );
+    const result = cancelOrderWithFinancialCleanup(order, store, {
+      restoreStock: String(order.id || '').includes('-SIP-HS-'),
+    });
     setSelectedOrderId(null);
-    toast.success('Sipariş iptal edildi');
+    const details: string[] = [];
+    if (result.deletedCustomerTxCount > 0) details.push(`${result.deletedCustomerTxCount} cari`);
+    if (result.deletedCashTxCount > 0) details.push(`${result.deletedCashTxCount} kasa`);
+    toast.success(
+      details.length > 0
+        ? `Sipariş iptal edildi (${details.join(' ve ')} kaydı temizlendi).`
+        : 'Sipariş iptal edildi.'
+    );
+  };
+
+  const handleDeleteOrder = async (order: Order) => {
+    const confirmMsg = buildOrderDeleteConfirmMessage([order], store);
+    if (
+      !(await confirmAction(confirmMsg, {
+        title: 'Siparişi Kalıcı Olarak Sil',
+        confirmLabel: 'Evet, Siparişi Sil',
+        cancelLabel: 'Vazgeç',
+        variant: 'danger',
+      }))
+    )
+      return;
+
+    const result = deleteOrdersWithFinancialCleanup([order], store, {
+      restoreStockForPosOrders: true,
+    });
+    setSelectedOrderIds((prev) => prev.filter((id) => id !== order.id));
+    if (selectedOrderId === order.id) setSelectedOrderId(null);
+
+    const details: string[] = [];
+    if (result.deletedCustomerTxCount > 0) details.push(`${result.deletedCustomerTxCount} cari`);
+    if (result.deletedCashTxCount > 0) details.push(`${result.deletedCashTxCount} kasa`);
+    toast.success(
+      details.length > 0
+        ? `Sipariş silindi (${details.join(' ve ')} hareketi kaldırıldı, bakiyeler güncellendi).`
+        : 'Sipariş kalıcı olarak silindi.'
+    );
+  };
+
+  const handleBulkDeleteOrders = async () => {
+    const targets = allOrders.filter((o) => selectedOrderIds.includes(o.id));
+    if (targets.length === 0) return;
+
+    const confirmMsg = buildOrderDeleteConfirmMessage(targets, store);
+    if (
+      !(await confirmAction(confirmMsg, {
+        title: 'Seçili Siparişleri Sil',
+        confirmLabel: `Evet, ${targets.length} Siparişi Sil`,
+        cancelLabel: 'Vazgeç',
+        variant: 'danger',
+      }))
+    )
+      return;
+
+    const result = deleteOrdersWithFinancialCleanup(targets, store, {
+      restoreStockForPosOrders: true,
+    });
+    setSelectedOrderIds([]);
+    if (selectedOrderId && targets.some((o) => o.id === selectedOrderId)) {
+      setSelectedOrderId(null);
+    }
+    const details: string[] = [];
+    if (result.deletedCustomerTxCount > 0) details.push(`${result.deletedCustomerTxCount} cari`);
+    if (result.deletedCashTxCount > 0) details.push(`${result.deletedCashTxCount} kasa`);
+    toast.success(
+      details.length > 0
+        ? `${result.deletedOrderCount} sipariş silindi (${details.join(' ve ')} hareketi kaldırıldı).`
+        : `${result.deletedOrderCount} sipariş kalıcı olarak silindi.`
+    );
   };
 
   const hasHistoryFilters = historySearch.trim() !== '' || statusFilter !== 'ALL';
 
   return (
-    <div className="h-full flex flex-col bg-slate-50/70">
+    <div className="w-full space-y-5 pb-6">
       {/* Top Workspace Header */}
-      <div className="bg-white border-b border-slate-200 px-5 py-4 shrink-0">
+      <div className="bg-white rounded-xl border border-slate-200/80 px-5 py-4">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div className="flex items-center gap-3.5">
             <div className="w-10 h-10 bg-emerald-600 text-white rounded-xl flex items-center justify-center shrink-0">
@@ -752,7 +808,7 @@ export const Siparisler: React.FC = () => {
                   setActiveTab('create');
                   setSelectedOrderId(null);
                 }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                   activeTab === 'create'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -772,7 +828,7 @@ export const Siparisler: React.FC = () => {
                   setActiveTab('history');
                   setSelectedOrderId(null);
                 }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                   activeTab === 'history'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -789,11 +845,11 @@ export const Siparisler: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex-1 overflow-hidden">
+      <div>
         {activeTab === 'create' ? (
-          <div className="h-full flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* LEFT: Customer Picker & Visual Product Catalog */}
-            <div className="flex-1 flex flex-col lg:h-full lg:overflow-y-auto p-4 sm:p-5 space-y-5">
+            <div className="lg:col-span-7 flex flex-col space-y-5 min-w-0">
               {/* 1. Customer Selection Card */}
               <section className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -942,7 +998,7 @@ export const Siparisler: React.FC = () => {
               </section>
 
               {/* 2. Visual Product Catalog */}
-              <section className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 flex-1 flex flex-col min-h-[360px]">
+              <section className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 flex flex-col">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                   <div className="flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center">
@@ -1019,7 +1075,7 @@ export const Siparisler: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 overflow-y-auto pr-1 pb-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     {filteredProducts.map((p: any) => {
                       const inCartQty = cartQtyMap.get(p.id) || 0;
                       const stock = Number(p.stock) || 0;
@@ -1098,130 +1154,122 @@ export const Siparisler: React.FC = () => {
               </section>
             </div>
 
-            {/* RIGHT: Visual Order Summary & Cart */}
-            <div className="w-full lg:w-[400px] xl:w-[420px] bg-white lg:border-l border-t lg:border-t-0 border-slate-200 flex flex-col lg:h-full z-20 shrink-0">
-              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <ShoppingCart size={16} className="text-emerald-600" />
+            {/* RIGHT: Spacious Full-Height Order Summary & Cart (No Inner Scroll) */}
+            <div className="lg:col-span-5 w-full bg-white rounded-xl border border-slate-200/80 flex flex-col">
+              {/* Summary Header */}
+              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 rounded-t-xl flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <ShoppingCart size={18} className="text-emerald-600 shrink-0" />
                     Sipariş Özeti
                   </h2>
-                  <p className="text-[11px] text-slate-500 tabular-nums">
+                  <p className="text-xs text-slate-500 tabular-nums mt-0.5 truncate">
                     {cartItems.length} kalem · {totals.totalUnits} birim
+                    {customerInfo.name ? ` · ${customerInfo.name}` : ' · Müşteri seçilmedi'}
                   </p>
                 </div>
                 {cartItems.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setCartItems([])}
-                    className="text-xs font-semibold text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg transition-colors"
+                    className="text-xs font-semibold text-rose-600 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     Sepeti Temizle
                   </button>
                 )}
               </div>
 
-              {/* Cart Items List */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* Cart Items (Expands naturally — no vertical scroll box) */}
+              <div className="p-5 space-y-3">
                 {cartItems.length === 0 ? (
-                  <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-8">
-                    <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mb-3">
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 flex flex-col items-center justify-center text-center px-6 py-10">
+                    <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center mb-3">
                       <ShoppingCart size={22} />
                     </div>
                     <p className="text-sm font-semibold text-slate-700">Sepetiniz boş</p>
-                    <p className="text-xs text-slate-500 mt-1">
+                    <p className="text-xs text-slate-500 mt-1 max-w-xs">
                       Sol taraftaki ürün kataloğundan ürün seçerek siparişi oluşturmaya başlayın.
                     </p>
                   </div>
                 ) : (
-                  cartItems.map((item) => (
-                    <div
-                      key={item.productId}
-                      className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3 space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 leading-snug">
-                            {item.productName}
-                          </p>
-                          <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                            KDV %{item.taxRate ?? 20} · {item.unit || 'Adet'}
-                          </p>
+                  <div className="space-y-2.5">
+                    {cartItems.map((item) => (
+                      <div
+                        key={item.productId}
+                        className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 leading-snug">
+                              {item.productName}
+                            </p>
+                            <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                              KDV %{item.taxRate ?? 20} · {item.unit || 'Adet'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeFromCart(item.productId)}
+                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors shrink-0"
+                            title="Kaldır"
+                          >
+                            <X size={16} />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => removeFromCart(item.productId)}
-                          className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors shrink-0"
-                          title="Kaldır"
-                        >
-                          <X size={15} />
-                        </button>
-                      </div>
 
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            value={item.price}
-                            onChange={(e) =>
-                              updateItemPrice(item.productId, Number(e.target.value) || 0)
-                            }
-                            aria-label={`${item.productName} birim fiyat`}
-                            className="w-24 px-2 py-1 text-xs font-semibold tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500"
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={item.price}
+                              onChange={(e) =>
+                                updateItemPrice(item.productId, Number(e.target.value) || 0)
+                              }
+                              aria-label={`${item.productName} birim fiyat`}
+                              className="w-28 px-2.5 py-1.5 text-xs font-semibold tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500"
+                            />
+                            <span className="text-xs font-medium text-slate-500">₺</span>
+                          </div>
+
+                          <QuantityInput
+                            value={item.quantity}
+                            onChange={(next) => setItemQuantity(item.productId, next)}
+                            min={0.01}
+                            size="sm"
+                            ariaLabel={`${item.productName} miktarı`}
                           />
-                          <span className="text-xs text-slate-500">₺</span>
-                        </div>
 
-                        <div className="inline-flex items-center bg-white border border-slate-200 rounded-lg overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => updateQuantity(item.productId, -1)}
-                            className="px-2 py-1 text-slate-600 hover:bg-slate-100 transition-colors"
-                          >
-                            <Minus size={13} />
-                          </button>
-                          <span className="text-xs font-bold text-slate-900 w-7 text-center tabular-nums">
-                            {item.quantity}
+                          <span className="text-sm font-bold text-slate-900 tabular-nums ml-auto">
+                            {(item.price * item.quantity).toLocaleString('tr-TR', {
+                              minimumFractionDigits: 2,
+                            })}{' '}
+                            ₺
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => updateQuantity(item.productId, 1)}
-                            className="px-2 py-1 text-slate-600 hover:bg-slate-100 transition-colors"
-                          >
-                            <Plus size={13} />
-                          </button>
                         </div>
-
-                        <span className="text-xs font-bold text-slate-900 tabular-nums ml-auto">
-                          {(item.price * item.quantity).toLocaleString('tr-TR', {
-                            minimumFractionDigits: 2,
-                          })}{' '}
-                          ₺
-                        </span>
                       </div>
-                    </div>
-                  ))
+                    ))}
+                  </div>
                 )}
 
                 {/* Delivery Date & Order Notes */}
-                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                <div className="pt-4 border-t border-slate-100 space-y-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-600 mb-1 flex items-center gap-1">
-                      <Calendar size={12} className="text-slate-400" />
+                    <label className="text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1.5">
+                      <Calendar size={13} className="text-slate-400" />
                       Tahmini Teslim Tarihi (Opsiyonel)
                     </label>
                     <input
                       type="date"
                       value={expectedDeliveryDate}
                       onChange={(e) => setExpectedDeliveryDate(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500 bg-white"
+                      className="w-full px-3 py-2 text-xs tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500 bg-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-600 mb-1 flex items-center gap-1">
-                      <StickyNote size={12} className="text-slate-400" />
+                    <label className="text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1.5">
+                      <StickyNote size={13} className="text-slate-400" />
                       Sipariş Notu
                     </label>
                     <textarea
@@ -1229,28 +1277,28 @@ export const Siparisler: React.FC = () => {
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
                       placeholder="Sevkiyat, ödeme veya teslimat notu..."
-                      className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500 resize-none bg-white"
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500 resize-none bg-white"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Sticky Totals & Checkout CTA */}
-              <div className="p-4 border-t border-slate-200 bg-slate-50/90 space-y-3 shrink-0">
-                <div className="rounded-xl bg-slate-900 text-white p-3.5 space-y-1.5 text-xs">
+              {/* Totals & Checkout CTA */}
+              <div className="p-5 border-t border-slate-200 bg-slate-50/90 rounded-b-xl space-y-3.5">
+                <div className="rounded-xl bg-slate-900 text-white p-4 space-y-2 text-xs">
                   <div className="flex justify-between text-slate-300 tabular-nums">
                     <span>Ara Toplam</span>
-                    <span>
+                    <span className="font-medium">
                       {totals.subTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
                     </span>
                   </div>
                   <div className="flex justify-between text-slate-300 tabular-nums">
                     <span>KDV Toplamı</span>
-                    <span>
+                    <span className="font-medium">
                       {totals.taxTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
                     </span>
                   </div>
-                  <div className="flex justify-between items-baseline text-base font-bold pt-2 border-t border-white/15 tabular-nums">
+                  <div className="flex justify-between items-baseline text-lg font-bold pt-2.5 border-t border-white/15 tabular-nums">
                     <span>Genel Toplam</span>
                     <span className="text-emerald-400">
                       {totals.total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
@@ -1258,14 +1306,14 @@ export const Siparisler: React.FC = () => {
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                <label className="flex items-center gap-2.5 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={openDespatchAfterOrder}
                     onChange={(e) => setOpenDespatchAfterOrder(e.target.checked)}
                     className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                   />
-                  <Truck size={14} className="text-emerald-600 shrink-0" />
+                  <Truck size={15} className="text-emerald-600 shrink-0" />
                   <span>
                     Kayıt sonrası <strong>E-İrsaliye kes</strong> ekranını aç
                   </span>
@@ -1275,7 +1323,7 @@ export const Siparisler: React.FC = () => {
                   type="button"
                   onClick={handleCreateOrder}
                   disabled={isSubmitting || cartItems.length === 0 || !customerInfo.id}
-                  className={`w-full text-white rounded-xl py-3 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors ${
+                  className={`w-full text-white rounded-xl py-3.5 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors ${
                     autoEArsivActive
                       ? 'bg-emerald-600 hover:bg-emerald-700'
                       : 'bg-slate-900 hover:bg-slate-800'
@@ -1301,7 +1349,7 @@ export const Siparisler: React.FC = () => {
           </div>
         ) : (
           /* HISTORY / ORDER FULFILLMENT DASHBOARD */
-          <div className="h-full overflow-y-auto p-4 sm:p-6 space-y-5">
+          <div className="space-y-5">
             {/* Executive KPI Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
               <div className="bg-white rounded-xl border border-slate-200/80 p-4 flex items-start justify-between">
@@ -1573,6 +1621,14 @@ export const Siparisler: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        onClick={handleBulkDeleteOrders}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+                      >
+                        <Trash2 size={13} />
+                        Seçilenleri Sil
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setSelectedOrderIds([])}
                         className="px-2 py-1 rounded-md text-xs font-semibold text-slate-600 hover:bg-white transition-colors"
                       >
@@ -1682,10 +1738,9 @@ export const Siparisler: React.FC = () => {
                               <input
                                 type="checkbox"
                                 checked={isChecked}
-                                disabled={isCancelled}
                                 onChange={() => toggleSelectOrder(order.id)}
                                 aria-label={`Sipariş ${order.id} seç`}
-                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-40"
+                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                               />
                             </td>
                             <td className="px-5 py-3.5">
@@ -1830,16 +1885,14 @@ export const Siparisler: React.FC = () => {
                                     E-Arşiv
                                   </button>
                                 )}
-                                {!isCancelled && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCancelOrder(order)}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                                    title="Siparişi İptal Et"
-                                  >
-                                    <Trash2 size={15} />
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteOrder(order)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                  title="Siparişi Sil (Cari ve Kasa dahil)"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -1962,6 +2015,14 @@ export const Siparisler: React.FC = () => {
                                 )}
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteOrder(order)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title="Siparişi Sil (Cari ve Kasa dahil)"
+                            >
+                              <Trash2 size={15} />
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -1991,6 +2052,7 @@ export const Siparisler: React.FC = () => {
         onOpenDespatch={openEDespatchForOrder}
         onIssueEArsiv={handleDirectEArsivForOrder}
         onCancel={handleCancelOrder}
+        onDelete={handleDeleteOrder}
       />
 
       <QuickEDespatchModal

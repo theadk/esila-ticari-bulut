@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
+import { QuantityInput } from '../components/QuantityInput';
 import {
   Proposal,
   ProposalStatus,
@@ -1250,6 +1251,7 @@ export const Teklifler: React.FC = () => {
     const newCustomerTx = {
       id: `TX-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
       customerId: proposal.customerId,
+      orderId: newOrder.id,
       date: getTodayIso(),
       type: 'Satış' as const,
       amount: balanceAmountTry,
@@ -2854,13 +2856,14 @@ export const Teklifler: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">Miktar</label>
-                    <input
-                      type="number"
-                      min="0.01"
-                      step="0.01"
+                    <QuantityInput
                       value={quantityToAdd}
-                      onChange={(e) => setQuantityToAdd(parseFloat(e.target.value) || 1)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                      onChange={setQuantityToAdd}
+                      min={0.01}
+                      size="md"
+                      className="w-full"
+                      inputClassName="flex-1 w-full"
+                      ariaLabel="Eklenecek miktar"
                     />
                   </div>
                   <div>
@@ -2945,17 +2948,16 @@ export const Teklifler: React.FC = () => {
                               />
                             </td>
                             <td className="px-3 py-2">
-                              <input
-                                type="number"
-                                min="0.01"
-                                step="0.01"
+                              <QuantityInput
                                 value={item.quantity}
-                                onChange={(e) =>
-                                  handleUpdateCartItem(idx, {
-                                    quantity: Math.max(0.01, parseFloat(e.target.value) || 0.01),
-                                  })
+                                onChange={(next) =>
+                                  handleUpdateCartItem(idx, { quantity: next })
                                 }
-                                className="w-full px-2 py-1 text-right text-xs border border-slate-200 rounded-md focus:border-emerald-500 focus:outline-none"
+                                min={0.01}
+                                size="xs"
+                                className="w-full"
+                                inputClassName="flex-1 w-12"
+                                ariaLabel={`${item.productName} miktarı`}
                               />
                             </td>
                             <td className="px-3 py-2">

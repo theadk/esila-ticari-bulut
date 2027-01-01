@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppStore } from '../lib/store';
+import { QuantityInput } from './QuantityInput';
 import { EDespatch, EDespatchDriver, EDespatchItem } from '../types';
 
 export interface DespatchPrefixOption {
@@ -1097,19 +1098,18 @@ export const QuickEDespatchModal: React.FC<QuickEDespatchModalProps> = ({
                     />
                   </div>
                   <div className="col-span-4 sm:col-span-2">
-                    <input
-                      type="number"
-                      min="0.001"
-                      step="any"
+                    <QuantityInput
                       value={it.quantity}
-                      onChange={(e) =>
+                      onChange={(next) =>
                         setItems((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, quantity: Number(e.target.value) || 0 } : row
-                          )
+                          prev.map((row, i) => (i === idx ? { ...row, quantity: next } : row))
                         )
                       }
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-right"
+                      min={0.001}
+                      size="xs"
+                      className="w-full"
+                      inputClassName="flex-1 w-10"
+                      ariaLabel="İrsaliye miktarı"
                     />
                   </div>
                   <div className="col-span-4 sm:col-span-2">

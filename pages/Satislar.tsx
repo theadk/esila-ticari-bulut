@@ -2,6 +2,11 @@ import React, { useState, useMemo } from 'react';
 import { useAppStore } from '../lib/store';
 import { apiFetch, invalidateApiCache } from '../lib/api';
 import { confirmAction } from '../lib/confirmDialog';
+import {
+  buildOrderDeleteConfirmMessage,
+  cancelOrderWithFinancialCleanup,
+  deleteOrdersWithFinancialCleanup,
+} from '../lib/orderCleanup';
 import { 
   FileText, Search, Filter, ShoppingCart, ShoppingBag, ArrowUpRight, 
   Eye, Calendar, Box, Package, User, Hash, FileCheck, CircleDollarSign, X, RotateCcw,
@@ -397,59 +402,92 @@ export const Satislar: React.FC = () => {
 
   const handleCancelOrder = async (order: Order) => {
     if (order.status === OrderStatus.CANCELLED) return;
-    if (!(await confirmAction(`${order.id} numaralı satışı iptal etmek ve ürünleri stoğa geri eklemek istediğinize emin misiniz?`))) return;
-
-    // Restore stock
-    const products = [...store.products];
-    order.items.forEach(item => {
-      const idx = products.findIndex(p => p.id === item.productId);
-      if (idx >= 0) {
-        products[idx] = { ...products[idx], stock: (products[idx].stock || 0) + item.quantity };
-      }
-    });
-    store.setProducts(products);
-    
-    // Reverse customer balance if it was a sale that affected balance
-    if (order.customerId) {
-        const hasCustomer = (store.customers || []).some((c: any) => String(c.id) === String(order.customerId));
-        if (hasCustomer) {
-            store.setCustomers((prev: any) =>
-              (prev || []).map((c: any) =>
-                String(c.id) === String(order.customerId)
-                  ? { ...c, balance: (Number(c.balance) || 0) - order.total }
-                  : c
-              )
-            );
-            
-            const refundTx = {
-                id: `CTX-REF-${Date.now()}`,
-                customerId: order.customerId,
-                date: new Date().toISOString().split('T')[0],
-                type: 'Alacak' as const,
-                amount: order.total,
-                description: `İptal Edilen Satış/Sipariş #${order.id}`
-            };
-            store.setTransactions((prev: any) => [refundTx, ...(prev || [])]);
+    if (
+      !(await confirmAction(
+        `${order.id} numaralı satışı/siparişi iptal etmek istediğinize emin misiniz?\n\nÜrünler stoğa geri eklenecek, bağlı cari hareketleri ve kasa/banka tahsilatları temizlenip bakiyeler güncellenecektir.`,
+        {
+          title: 'Satışı / Siparişi İptal Et',
+          confirmLabel: 'Evet, İptal Et',
+          cancelLabel: 'Vazgeç',
+          variant: 'amber',
         }
-    }
+      ))
+    )
+      return;
 
-    // Cancel order
-    const orders = store.orders.map(o => {
-      if (o.id === order.id) {
-        return { ...o, status: OrderStatus.CANCELLED };
-      }
-      return o;
+    const result = cancelOrderWithFinancialCleanup(order, store, {
+      restoreStock: true,
     });
-    store.setOrders(orders);
+    const details: string[] = [];
+    if (result.deletedCustomerTxCount > 0) details.push(`${result.deletedCustomerTxCount} cari`);
+    if (result.deletedCashTxCount > 0) details.push(`${result.deletedCashTxCount} kasa`);
+    toast.success(
+      details.length > 0
+        ? `Satış iptal edildi (${details.join(' ve ')} kaydı temizlendi).`
+        : 'Satış iptal edildi ve stoklar geri eklendi.'
+    );
+  };
+
+  const handleDeleteOrder = async (order: Order) => {
+    const confirmMsg = buildOrderDeleteConfirmMessage([order], store);
+    if (
+      !(await confirmAction(confirmMsg, {
+        title: 'Siparişi Kalıcı Olarak Sil',
+        confirmLabel: 'Evet, Siparişi Sil',
+        cancelLabel: 'Vazgeç',
+        variant: 'danger',
+      }))
+    )
+      return;
+
+    const result = deleteOrdersWithFinancialCleanup([order], store, {
+      restoreStockForPosOrders: true,
+    });
+    setSelectedOrderIds((prev) => prev.filter((id) => id !== order.id));
+    if (selectedOrder?.id === order.id) setSelectedOrder(null);
+
+    const details: string[] = [];
+    if (result.deletedCustomerTxCount > 0) details.push(`${result.deletedCustomerTxCount} cari`);
+    if (result.deletedCashTxCount > 0) details.push(`${result.deletedCashTxCount} kasa`);
+    toast.success(
+      details.length > 0
+        ? `Sipariş silindi (${details.join(' ve ')} hareketi kaldırıldı, bakiyeler güncellendi).`
+        : 'Sipariş kalıcı olarak silindi.'
+    );
   };
 
   const handleBulkDelete = async () => {
     if (selectedOrderIds.length === 0) return;
-    if (!(await confirmAction(`Seçili ${selectedOrderIds.length} satışı kalıcı olarak silmek istediğinize emin misiniz?`))) return;
-    
-    const remainingOrders = store.orders.filter(o => !selectedOrderIds.includes(o.id));
-    store.setOrders(remainingOrders);
+    const targets = store.orders.filter((o) => selectedOrderIds.includes(o.id));
+    if (targets.length === 0) return;
+
+    const confirmMsg = buildOrderDeleteConfirmMessage(targets, store);
+    if (
+      !(await confirmAction(confirmMsg, {
+        title: 'Seçili Siparişleri Sil',
+        confirmLabel: `Evet, ${targets.length} Kaydı Sil`,
+        cancelLabel: 'Vazgeç',
+        variant: 'danger',
+      }))
+    )
+      return;
+
+    const result = deleteOrdersWithFinancialCleanup(targets, store, {
+      restoreStockForPosOrders: true,
+    });
     setSelectedOrderIds([]);
+    if (selectedOrder && targets.some((o) => o.id === selectedOrder.id)) {
+      setSelectedOrder(null);
+    }
+
+    const details: string[] = [];
+    if (result.deletedCustomerTxCount > 0) details.push(`${result.deletedCustomerTxCount} cari`);
+    if (result.deletedCashTxCount > 0) details.push(`${result.deletedCashTxCount} kasa`);
+    toast.success(
+      details.length > 0
+        ? `${result.deletedOrderCount} kayıt silindi (${details.join(' ve ')} hareketi kaldırıldı).`
+        : `${result.deletedOrderCount} kayıt kalıcı olarak silindi.`
+    );
   };
 
   const handleBulkExport = () => {
@@ -1870,12 +1908,19 @@ export const Satislar: React.FC = () => {
                           {order.status !== OrderStatus.CANCELLED && (
                             <button
                               onClick={() => handleCancelOrder(order)}
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                              className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
                               title="İptal Et / İade Al"
                             >
                               <RotateCcw className="w-4 h-4" />
                             </button>
                           )}
+                          <button
+                            onClick={() => handleDeleteOrder(order)}
+                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                            title="Siparişi Sil (Cari ve Kasa dahil)"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                           <button
                             onClick={() => setSelectedOrder(order)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"

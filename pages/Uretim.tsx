@@ -6,6 +6,7 @@ import { hasPermission } from '../lib/permissions';
 import { confirmAction } from '../lib/confirmDialog';
 import { Factory, Component, Wrench, Settings, Play, CheckCircle, ClipboardList, AlertTriangle, ShieldCheck, Hammer, BarChart as BarChartIcon } from 'lucide-react';
 import { BOM, WorkOrder, Product } from '../types';
+import { QuantityInput } from '../components/QuantityInput';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
 
 export const Uretim: React.FC = () => {
@@ -15,6 +16,7 @@ export const Uretim: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'receteler' | 'isemirleri' | 'kalite' | 'istasyon' | 'analiz'>('dashboard');
   const [selectedWoForAnalysis, setSelectedWoForAnalysis] = useState<string>('');
+  const [bomQtyToAdd, setBomQtyToAdd] = useState<number>(1);
 
   if (!canView) {
     return (
@@ -672,17 +674,22 @@ export const Uretim: React.FC = () => {
                                 <option value="">Ürün Seçin</option>
                                 {getActiveProducts(products).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                             </select>
-                            <input type="number" id="bomProductQty" className="w-20 border border-gray-300 rounded-lg p-2 text-sm" placeholder="Miktar" defaultValue="1" min="0.01" step="0.01" />
+                            <QuantityInput
+                              value={bomQtyToAdd}
+                              onChange={setBomQtyToAdd}
+                              min={0.01}
+                              size="md"
+                              ariaLabel="Bileşen miktarı"
+                            />
                             <button type="button" className="bg-indigo-100 text-indigo-700 px-3 py-2 rounded-lg text-sm font-medium" onClick={() => {
                                 const prodSelect = document.getElementById('bomProductSelect') as HTMLSelectElement;
-                                const qtyInput = document.getElementById('bomProductQty') as HTMLInputElement;
-                                if(prodSelect.value && qtyInput.value) {
+                                if(prodSelect.value && bomQtyToAdd > 0) {
                                     setBomForm({
                                         ...bomForm,
-                                        items: [...(bomForm.items || []), { productId: prodSelect.value, quantity: Number(qtyInput.value) }]
+                                        items: [...(bomForm.items || []), { productId: prodSelect.value, quantity: bomQtyToAdd }]
                                     });
                                     prodSelect.value = '';
-                                    qtyInput.value = '1';
+                                    setBomQtyToAdd(1);
                                 }
                             }}>Ekle</button>
                         </div>

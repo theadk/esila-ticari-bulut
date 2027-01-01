@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Customer, Product, Settings, Order } from '../types';
+import { QuantityInput } from './QuantityInput';
 import { apiFetch, invalidateApiCache } from '../lib/api';
 import {
   fetchTcmbRateForCurrency,
@@ -2622,13 +2623,14 @@ export const ManualEFaturaModal: React.FC<ManualEFaturaModalProps> = ({
                         </div>
                       </td>
                       <td className="p-2">
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="any"
+                        <QuantityInput
                           value={line.quantity}
-                          onChange={(e) => updateLine(line.id, { quantity: Number(e.target.value) })}
-                          className="w-full h-8 px-2 text-xs text-right font-mono tabular-nums border border-slate-200 rounded-md focus:outline-none focus:border-emerald-600"
+                          onChange={(next) => updateLine(line.id, { quantity: next })}
+                          min={0.01}
+                          size="sm"
+                          className="w-full"
+                          inputClassName="flex-1 w-12 font-mono"
+                          ariaLabel="Fatura kalem miktarı"
                         />
                       </td>
                       <td className="p-2">
