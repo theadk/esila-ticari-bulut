@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Bell, Search, User, LogOut, Settings as SettingsIcon, Package, ShoppingCart, Users, Menu, LifeBuoy, X, Maximize, Minimize, Command, ChevronRight } from 'lucide-react';
+import { Bell, Search, User, LogOut, Settings as SettingsIcon, Package, ShoppingCart, Users, Menu, LifeBuoy, X, Maximize, Minimize, Command, ChevronRight, Download } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { hasPermission, isAdminUser } from '../lib/permissions';
+import { usePWAInstall } from '../src/hooks/usePWAInstall';
 import { toast } from 'react-hot-toast';
 
 const PAGE_TITLES: Record<string, string> = {
@@ -51,6 +52,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCommandPalette,
 }) => {
   const store = useAppStore();
+  const { canInstall, promptInstall } = usePWAInstall();
   const [searchTerm, setSearchTerm] = useState('');
   const [showResults, setShowResults] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -382,6 +384,21 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
       
       <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+         {/* In-App PWA Install Button (hidden automatically once installed in standalone mode) */}
+         {canInstall && (
+           <button
+             type="button"
+             onClick={() => { promptInstall(); }}
+             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition-colors shrink-0"
+             title="Uygulamayı Cihaza Yükle"
+             aria-label="Uygulamayı Yükle"
+           >
+             <Download size={15} />
+             <span className="hidden sm:inline">Uygulamayı Yükle</span>
+             <span className="sm:hidden">Yükle</span>
+           </button>
+         )}
+
          {/* Fullscreen Toggle */}
          <button 
            onClick={toggleFullscreen}
@@ -485,6 +502,16 @@ export const Header: React.FC<HeaderProps> = ({
                >
                  <SettingsIcon size={16} /> Firma Ayarları
                </button>
+
+               {canInstall && (
+                 <button
+                   type="button"
+                   onClick={() => { setShowUserMenu(false); promptInstall(); }}
+                   className="w-full px-4 py-2 text-left text-sm text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 transition-colors font-medium"
+                 >
+                   <Download size={16} /> Uygulamayı Yükle
+                 </button>
+               )}
 
                <button 
                  onClick={() => { setShowSupportModal(true); setShowUserMenu(false); }}

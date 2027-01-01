@@ -15,35 +15,85 @@ export default defineConfig(({ mode }) => {
         react(),
         VitePWA({
           registerType: 'autoUpdate',
-          includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
+          includeAssets: [
+            'apple-touch-icon.png',
+            'pwa-192x192.png',
+            'pwa-512x512.png',
+            'pwa-maskable-512x512.png'
+          ],
           manifest: {
-            name: 'Esila Ticari',
-            short_name: 'Esila',
-            description: 'Esila Ticari Mobil Uygulaması',
-            theme_color: '#ffffff',
+            id: '/',
+            name: 'Esila Ticari - Ticaretin Bulut Hali',
+            short_name: 'Esila Ticari',
+            description: 'Esila Ticari Bulut Tabanlı Ön Muhasebe, Stok, Sipariş ve Cari Yönetim Uygulaması',
+            theme_color: '#10b981',
             background_color: '#ffffff',
             display: 'standalone',
+            orientation: 'any',
+            start_url: '/',
+            scope: '/',
+            lang: 'tr',
             icons: [
               {
-                src: 'pwa-192x192.png',
+                src: '/pwa-192x192.png',
                 sizes: '192x192',
-                type: 'image/png'
+                type: 'image/png',
+                purpose: 'any'
               },
               {
-                src: 'pwa-512x512.png',
-                sizes: '512x512',
-                type: 'image/png'
-              },
-              {
-                src: 'pwa-512x512.png',
+                src: '/pwa-512x512.png',
                 sizes: '512x512',
                 type: 'image/png',
-                purpose: 'any maskable'
+                purpose: 'any'
+              },
+              {
+                src: '/pwa-maskable-512x512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'maskable'
               }
             ]
           },
           workbox: {
-            maximumFileSizeToCacheInBytes: 15 * 1024 * 1024 /* 15MB */
+            maximumFileSizeToCacheInBytes: 15 * 1024 * 1024 /* 15MB */,
+            cleanupOutdatedCaches: true,
+            clientsClaim: true,
+            skipWaiting: true,
+            navigateFallbackDenylist: [/^\/api\//, /^\/resimler\//],
+            runtimeCaching: [
+              {
+                urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+                handler: 'CacheFirst',
+                options: {
+                  cacheName: 'google-fonts-cache',
+                  expiration: {
+                    maxEntries: 10,
+                    maxAgeSeconds: 60 * 60 * 24 * 365
+                  },
+                  cacheableResponse: {
+                    statuses: [0, 200]
+                  }
+                }
+              },
+              {
+                urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+                handler: 'CacheFirst',
+                options: {
+                  cacheName: 'gstatic-fonts-cache',
+                  expiration: {
+                    maxEntries: 10,
+                    maxAgeSeconds: 60 * 60 * 24 * 365
+                  },
+                  cacheableResponse: {
+                    statuses: [0, 200]
+                  }
+                }
+              }
+            ]
+          },
+          devOptions: {
+            enabled: true,
+            type: 'module'
           }
         })
       ],

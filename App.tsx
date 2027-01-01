@@ -371,6 +371,7 @@ const App: React.FC = () => {
       <>
         <Toaster position="top-right" />
         <Login onLogin={() => setIsAuthenticated(true)} />
+        <InstallPrompt />
       </>
     );
   }
